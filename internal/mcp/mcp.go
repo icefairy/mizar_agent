@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -267,9 +268,32 @@ func (t *StdioTransport) appendStderr(p []byte) {
 	}
 }
 
+// formatEnvPairs 把 env 键值对象展开成 "K=V" 切片（顺序稳定）。
+func formatEnvPairs(env map[string]string) []string {
+	keys := make([]string, 0, len(env))
+	for k := range env {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	out := make([]string, 0, len(keys))
+	for _, k := range keys {
+		out = append(out, k+"="+env[k])
+	}
+	return out
+}
+
 // NewStdioTransport 启动 MCP 服务器子进程。
 func NewStdioTransport(ctx context.Context, command string, args ...string) (*StdioTransport, error) {
+	return NewStdioTransportWithEnv(ctx, command, nil, args...)
+}
+
+// NewStdioTransportWithEnv 同 NewStdioTransport，额外给子进程追加 env 环境变量
+// （nil/空 = 继承 mizar 进程环境）。env 追加在继承环境之后，同名键以 env 为准。
+func NewStdioTransportWithEnv(ctx context.Context, command string, env map[string]string, args ...string) (*StdioTransport, error) {
 	cmd := exec.CommandContext(ctx, command, args...)
+	if len(env) > 0 {
+		cmd.Env = append(os.Environ(), formatEnvPairs(env)...)
+	}
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, err

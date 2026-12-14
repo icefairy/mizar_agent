@@ -471,6 +471,28 @@ func runMCPCommand(args string) (string, error) {
 		}
 		return fmt.Sprintf("✓ server %q 连通，%d 个工具可用", name, n), nil
 
+	case "scan":
+		return mcpScanText(scanMCPCandidates()), nil
+	case "import":
+		overwrite, sel := parseMCPImportArgs(fields[1:])
+		cands := scanMCPCandidates()
+		if len(sel) == 0 {
+			// 无参数：列出候选并给用法（TUI 下的多选由 tui.go 拦截 /mcp import 完成）
+			return mcpScanText(cands), nil
+		}
+		picks, err := resolveMCPImportPicks(cands, sel)
+		if err != nil {
+			return "", err
+		}
+		merged, imported, skipped := mcpImportPlan(servers, cands, picks, overwrite)
+		if len(imported) == 0 {
+			return fmt.Sprintf("未导入任何 server（跳过同名: %s；加 --overwrite 覆盖）", strings.Join(skipped, ", ")), nil
+		}
+		path, err := persistMCPServers(merged)
+		if err != nil {
+			return "", err
+		}
+		return mcpImportResultText(imported, skipped, path), nil
 	case "reload":
 		// 重新从配置文件加载，并真正重建运行时连接：
 		// 关闭旧的 stdio 子进程，下次 mcp_call 按新配置重新握手。
@@ -485,7 +507,7 @@ func runMCPCommand(args string) (string, error) {
 		return fmt.Sprintf("✓ MCP 配置已重新加载并重建连接（%s，%d 个 server: %s）", newSrc, len(newServers), mcpNames(newServers)), nil
 
 	default:
-		return "", fmt.Errorf("未知子命令 %q，支持: list/add/auth/unauth/remove/test/verify/reload（输入 /mcp 查看帮助）", cmd)
+		return "", fmt.Errorf("未知子命令 %q，支持: list/add/scan/import/auth/unauth/remove/test/verify/reload（输入 /mcp 查看帮助）", cmd)
 	}
 }
 
@@ -576,6 +598,8 @@ func mcpUsageText() string {
 	sb.WriteString("  /mcp list                         列出已配置的 server\n")
 	sb.WriteString("  /mcp add <name> <url> [--oauth]   添加 HTTP server（--oauth 表示自动走 OAuth 授权）\n")
 	sb.WriteString("  /mcp add <name> <command> [args]  添加 stdio server\n")
+	sb.WriteString("  /mcp scan                         扫描其它客户端（Claude Code/Cursor/Codex 等）的 MCP 配置\n")
+	sb.WriteString("  /mcp import [序号...|all] [--overwrite]  导入扫描到的 server（TUI 下不带参数弹多选）\n")
 	sb.WriteString("  /mcp auth <name>                  跑一次 OAuth 授权（起本地回调服务，浏览器点一下即完成）\n")
 	sb.WriteString("  /mcp auth <name> --manual         只给授权地址、不启回调（授权页点不动时用）\n")
 	sb.WriteString("  /mcp auth [<name>] --code '<x>'   用回调URL/授权码完成授权（省略 name 用最近一次）\n")
@@ -3522,7 +3546,7 @@ exit 2 = 拒绝（stderr 作为原因）；其它非零/超时 = 记日志放行
 	// DispatchAsync 默认 5s 会先报「执行超时」，用户在浏览器里点完授权回来只看到超时。
 	a.Commands.Register(agent.Command{
 		Name:        "mcp",
-		Description: "MCP server 管理（/mcp list 列出现状 ｜ /mcp add <name> <url|command> [args...] [--oauth] ｜ /mcp auth <name> 走 OAuth 授权 ｜ /mcp unauth <name> 清 token ｜ /mcp remove <name> ｜ /mcp test <name> ｜ /mcp verify <name> ｜ /mcp reload）",
+		Description: "MCP server 管理（/mcp list 列出现状 ｜ /mcp add <name> <url|command> [args...] [--oauth] ｜ /mcp scan 扫描其它客户端的 MCP 配置 ｜ /mcp import [序号...|all] [--overwrite] 导入 ｜ /mcp auth <name> 走 OAuth 授权 ｜ /mcp unauth <name> 清 token ｜ /mcp remove <name> ｜ /mcp test <name> ｜ /mcp verify <name> ｜ /mcp reload）",
 		Timeout:     6 * time.Minute,
 		Ack:         "MCP 操作中…（/mcp auth 会打开浏览器等待授权回调，最长 5 分钟）",
 		Run:         runMCPCommand,

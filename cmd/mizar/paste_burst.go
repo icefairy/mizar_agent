@@ -211,6 +211,8 @@ func (m *tuiModel) resyncScreen() {
 		m.renderCopyMode()
 	} else if m.modelPickerActive != nil {
 		m.renderModelPicker()
+	} else if m.mcpImportPickerActive != nil {
+		m.renderMCPImportPicker()
 	} else {
 		m.renderAllDirect()
 	}

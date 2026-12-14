@@ -30,6 +30,9 @@ type MCPServerConf struct {
 	URL     string   `json:"url,omitempty"`
 	// Headers HTTP 传输附加请求头（如 Authorization: Bearer ...）。
 	Headers map[string]string `json:"headers,omitempty"`
+	// Env stdio 传输给子进程追加的环境变量（外部客户端配置普遍带 env，
+	// 如 API key；导入时原样保留）。留空则继承 mizar 进程环境。
+	Env map[string]string `json:"env,omitempty"`
 	// Timeout 单次调用超时（秒），默认 30。
 	Timeout int `json:"timeout,omitempty"`
 	// Auth 鉴权方式，目前支持 "oauth"：自动发现 OAuth 配置、按需刷新 token。
@@ -64,6 +67,7 @@ func (s *MCPServerConf) UnmarshalJSON(data []byte) error {
 		Args    json.RawMessage   `json:"args"`
 		URL     string            `json:"url"`
 		Headers map[string]string `json:"headers"`
+		Env     json.RawMessage   `json:"env"`
 		Timeout json.RawMessage   `json:"timeout"`
 		Auth    string            `json:"auth"`
 		OAuth   *OAuthConf        `json:"oauth"`
@@ -75,6 +79,15 @@ func (s *MCPServerConf) UnmarshalJSON(data []byte) error {
 	s.Name, s.Command, s.URL, s.Headers = a.Name, a.Command, a.URL, a.Headers
 	s.Auth, s.OAuth = a.Auth, a.OAuth
 	s.Args, s.Timeout = nil, 0
+	if len(a.Env) > 0 && string(a.Env) != "null" {
+		env, err := parseEnvMap(a.Env)
+		if err != nil {
+			return fmt.Errorf("mcp server %q 的 env 需为键值对象: %w", a.Name, err)
+		}
+		s.Env = env
+	} else {
+		s.Env = nil
+	}
 	if len(a.Args) > 0 && string(a.Args) != "null" {
 		var arr []string
 		if err := json.Unmarshal(a.Args, &arr); err == nil {
@@ -128,6 +141,28 @@ func parseTimeoutSeconds(raw json.RawMessage) (int, error) {
 		return 0, fmt.Errorf("timeout 无法解析: %q", str)
 	}
 	return int(f * float64(mult) / float64(time.Second)), nil
+}
+
+// parseEnvMap 解析 env 键值对象。外部客户端（Claude Code / Cursor / Codex）
+// 的配置里 env 偶尔会写成数字或布尔，这里统一按字符串处理，不让一条 env
+// 拖垮整份配置的解析。
+func parseEnvMap(raw json.RawMessage) (map[string]string, error) {
+	var anyMap map[string]any
+	if err := json.Unmarshal(raw, &anyMap); err != nil {
+		return nil, fmt.Errorf("需为键值对象")
+	}
+	out := make(map[string]string, len(anyMap))
+	for k, v := range anyMap {
+		switch tv := v.(type) {
+		case string:
+			out[k] = tv
+		case nil:
+			out[k] = ""
+		default:
+			out[k] = fmt.Sprint(tv)
+		}
+	}
+	return out, nil
 }
 
 // MCPRegistry 持有已初始化的 MCP server 连接（惰性创建）。
@@ -358,7 +393,7 @@ func (r *MCPRegistry) get(name string, ctx context.Context) (*mcpClient, error) 
 		}
 	} else if conf.Command != "" {
 		cmdArgs := append([]string{}, conf.Args...)
-		tr, err = mcp.NewStdioTransport(ctx, conf.Command, cmdArgs...)
+		tr, err = mcp.NewStdioTransportWithEnv(ctx, conf.Command, conf.Env, cmdArgs...)
 		if err != nil {
 			return nil, fmt.Errorf("mcp_call: 启动 %s: %w", name, err)
 		}

@@ -906,6 +906,8 @@ chmod +x mizar
   # /config user_agent MyApp/1.0   自定义 User-Agent，立即生效并持久化（覆盖对话/列模型/MCP/插件请求）
   # /mcp list                      列出已配置的 MCP server 及其连接状态（别名 /mcp ls）
   # /mcp add <name> <url|command>  添加 MCP server（http 或 stdio，写入 ~/.mizar/mcp.json）
+  # /mcp scan                      扫描其它客户端（Claude Code/Desktop、Cursor、Windsurf、VS Code、Gemini、Codex、opencode）的 MCP 配置
+  # /mcp import [序号...|all] [--overwrite]  导入扫描到的 server（TUI 下不带参数弹多选；同名默认跳过）
   # /mcp test <name>               测试连接并列出工具
   # /mcp reload                    改完 mcp.json 后重载（重建连接，无需重启）
   # MCP 配置独立存放: ~/.mizar/mcp.json（写错也不影响 config.json 的渠道配置）

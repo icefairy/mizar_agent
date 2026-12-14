@@ -35,7 +35,7 @@ var (
 	providerArgs   = []string{"list", "add", "use", "del"}
 	pluginsSubArgs = []string{"list", "info", "enable", "disable", "reload"}
 	skillsSubArgs  = []string{"list", "stats", "enable", "disable"}
-	mcpSubArgs     = []string{"list", "add", "auth", "unauth", "remove", "test", "verify", "reload"}
+	mcpSubArgs     = []string{"list", "add", "scan", "import", "auth", "unauth", "remove", "test", "verify", "reload"}
 	zigSubArgs     = []string{"init", "path", "clean", "new-mcp", "new-wasm"}
 	sessionSubArgs = []string{"new", "current"}
 	memorySubArgs  = []string{"add", "rm", "clear", "list"}
@@ -176,6 +176,9 @@ func newCommandCompleters(d cmdCompleteDeps) map[string]func(args string) []stri
 	})
 
 	m["mcp"] = subArgs(mcpSubArgs, func(done []string) []string {
+		if len(done) == 1 && done[0] == "import" {
+			return []string{"all", "--overwrite"}
+		}
 		if len(done) != 1 || d.mcpServers == nil {
 			return nil
 		}

@@ -254,6 +254,10 @@ type tuiModel struct {
 	// 激活期间 ↑/↓/Enter/Esc 被选择器接管，聊天区暂切换为清单视图（同拷贝模式套路）。
 	modelPickerActive *modelPicker
 
+	// mcpImportPickerActive：/mcp import 弹出的多选导入选择器（nil = 未激活）。
+	// 与 modelPickerActive 同一套路：接管聊天区渲染，激活期间按键由它处理。
+	mcpImportPickerActive *mcpImportPicker
+
 	// canceling：ESC 已请求取消、旧任务 goroutine 尚未完全退出。
 	// 期间新输入一律排队，防止新任务的 Run→resetAbort() 清掉旧任务的
 	// abort 标志（否则旧任务“复活”继续跑）及两个 Run 并发争用 Agent 状态。
@@ -408,6 +412,11 @@ func (m *tuiModel) renderAllDirect() {
 	// 模型选择器：同样接管聊天区（渲染清单 + 光标）
 	if m.modelPickerActive != nil {
 		m.renderModelPicker()
+		return
+	}
+	// MCP 导入选择器：同上（多选清单 + 勾选框）
+	if m.mcpImportPickerActive != nil {
+		m.renderMCPImportPicker()
 		return
 	}
 	var sb strings.Builder
@@ -1904,6 +1913,10 @@ func newTuiModel(a *agent.Agent, st *session.Store, sid string, titleCache *sess
 		if handled, ret := m.handleModelPickerKey(event); handled {
 			return ret
 		}
+		// MCP 导入选择器：必须同样在所有 Enter/↑↓ 处理之前，理由同模型选择器。
+		if handled, ret := m.handleMCPImportPickerKey(event); handled {
+			return ret
+		}
 		if m.pasteGuard && event.Key() == tcell.KeyEnter && event.Modifiers()&tcell.ModAlt == 0 {
 			if isPasteNewline(now, m.lastKeyAt) || isPasteNewline(now, m.lastNewlineAt) {
 				m.lastNewlineAt = now
@@ -2535,6 +2548,12 @@ func (m *tuiModel) submitInput(s string) {
 				return
 			}
 			m.openModelPicker()
+			return
+		}
+		// /mcp import（无参数）：TUI 下直接弹多选导入选择器；
+		// 带参数（序号/all/--overwrite）仍走命令，非交互场景（Web/管道）走命令打印清单。
+		if s == "/mcp import" {
+			m.openMCPImportPicker()
 			return
 		}
 		// 慢命令先给一句即时反馈（/model 这类直接弹选择器的走不到这里）

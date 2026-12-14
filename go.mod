@@ -14,6 +14,7 @@ require (
 	github.com/gorilla/websocket v1.5.3
 	github.com/jlaffaye/ftp v0.2.2
 	github.com/lib/pq v1.12.3
+	github.com/pelletier/go-toml/v2 v2.3.1
 	github.com/peterh/liner v1.2.2
 	github.com/rivo/tview v0.42.0
 	github.com/tetratelabs/wazero v1.12.0
