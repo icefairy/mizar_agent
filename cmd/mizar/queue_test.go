@@ -108,3 +108,88 @@ func TestStopClearsSteerAndQueue(t *testing.T) {
 		t.Fatal("/stop 后应置 canceling（阻止新任务抢跑）")
 	}
 }
+
+// TestParseQueueCommand /queue 命令行的识别与正文提取。
+func TestParseQueueCommand(t *testing.T) {
+	cases := []struct {
+		in    string
+		text  string
+		isCmd bool
+	}{
+		{"/queue 看看日志", "看看日志", true},
+		{"/queue", "", true},
+		{"/queue   多个  空格 ", "多个  空格", true},
+		{"/queue\t制表符", "制表符", true},
+		{"/queued 不是命令", "", false},
+		{"/data/codes/x 看看", "", false},
+		{"普通消息", "", false},
+	}
+	for _, c := range cases {
+		text, isCmd := parseQueueCommand(c.in)
+		if text != c.text || isCmd != c.isCmd {
+			t.Fatalf("parseQueueCommand(%q) = (%q,%v), want (%q,%v)", c.in, text, isCmd, c.text, c.isCmd)
+		}
+	}
+}
+
+// TestQueueCommandQueuesWhileLoading 运行中 /queue：入队而不是 steer（插嘴）。
+// 这是本功能的核心差异：直接发消息 → agent.Steer；/queue 消息 → m.queue。
+func TestQueueCommandQueuesWhileLoading(t *testing.T) {
+	m := newTUIForQueueTest()
+	m.loading = true
+	m.submitInput("/queue 等这轮跑完再看这个")
+	if len(m.queue) != 1 || m.queue[0] != "等这轮跑完再看这个" {
+		t.Fatalf("运行中 /queue 应入队, got %v", m.queue)
+	}
+	if m.agent.PendingSteer() {
+		t.Fatal("/queue 不应 steer 进当前循环（那是插嘴行为）")
+	}
+	if !m.loading {
+		t.Fatal("排队不应改变任务的运行状态")
+	}
+}
+
+// TestQueueCommandQueuesWhileCanceling 取消中 /queue：同样入队（steer 已无意义）。
+func TestQueueCommandQueuesWhileCanceling(t *testing.T) {
+	m := newTUIForQueueTest()
+	m.canceling.Store(true)
+	m.submitInput("/queue 取消后再说")
+	if len(m.queue) != 1 || m.queue[0] != "取消后再说" {
+		t.Fatalf("取消中 /queue 应入队, got %v", m.queue)
+	}
+	if m.agent.PendingSteer() {
+		t.Fatal("/queue 不应 steer")
+	}
+}
+
+// TestQueuePopFIFO 队列按输入顺序发送（先排的先发）。
+func TestQueuePopFIFO(t *testing.T) {
+	m := newTUIForQueueTest()
+	m.queue = []string{"第一条", "第二条"}
+	if got := m.popQueue(); got != "第一条" {
+		t.Fatalf("popQueue 应取队首, got %q", got)
+	}
+	if got := m.popQueue(); got != "第二条" {
+		t.Fatalf("popQueue 第二次应取第二条, got %q", got)
+	}
+	if got := m.popQueue(); got != "" {
+		t.Fatalf("队列空时应返回空串, got %q", got)
+	}
+}
+
+// TestQueueCommandNoArgs 无参数的 /queue：空队列给用法，有队列列出内容。
+func TestQueueCommandNoArgs(t *testing.T) {
+	m := newTUIForQueueTest()
+	m.handleQueueCommand("")
+	last := m.lines[len(m.lines)-1]
+	if !strings.Contains(last.content, "用法") {
+		t.Fatalf("空队列时应给用法提示, got %q", last.content)
+	}
+
+	m.queue = []string{"A", "B"}
+	m.handleQueueCommand("")
+	last = m.lines[len(m.lines)-1]
+	if !strings.Contains(last.content, "排队 2 条") || !strings.Contains(last.content, "B") {
+		t.Fatalf("有队列时应列出内容, got %q", last.content)
+	}
+}

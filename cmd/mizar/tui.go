@@ -1230,7 +1230,7 @@ func (m *tuiModel) renderQueue() {
 		return
 	}
 	var sb strings.Builder
-	sb.WriteString(sgrColor("yellow", fmt.Sprintf("排队 (%d条)  Alt+↑ 取回：", len(m.queue))))
+	sb.WriteString(sgrColor("yellow", fmt.Sprintf("排队 (%d条)  本轮结束后自动发送  Alt+↑ 取回：", len(m.queue))))
 	shown := 0
 	for i, q := range m.queue {
 		if shown >= 7 {
@@ -1326,9 +1326,10 @@ func (m *tuiModel) setLoadingAsync(loading bool) {
 			m.renderAllDirect()
 		}
 		// 任务结束后，如果有排队的消息则立即发送（在事件循环中安全）
+		// FIFO：先排的先发（/queue 连排多条时按输入顺序执行）；Alt+↑ 取回仍从队尾取
+		// （「撤回我刚输入的那条」），两者互不冲突。
 		if !loading && len(m.queue) > 0 {
-			q := m.queue[len(m.queue)-1]
-			m.queue = m.queue[:len(m.queue)-1]
+			q := m.popQueue()
 			m.renderQueue() // 队列条数已变，刷新列表/移除组件
 			m.startTask(q)
 		}
@@ -2484,6 +2485,15 @@ func (m *tuiModel) submitInput(s string) {
 		return
 	}
 
+	// /queue <消息>：队列发送。任务运行中发消息默认是「插嘴」（steer 进当前循环，
+	// 下一次 LLM 调用前注入，会打断正在进行的工具链）；用 /queue 则改为排进 m.queue，
+	// 等本轮任务结束后按顺序自动发送。必须在命令分发之前拦截：它不产生独立输出，
+	// 只操作 TUI 自己的队列状态。
+	if text, ok := parseQueueCommand(s); ok {
+		m.handleQueueCommand(text)
+		return
+	}
+
 	// 以 "/" 开头不一定是命令："/data/xxx/xxx 看看…" 这类路径消息要照常
 	// 交给 Agent，否则会被当成未知命令吞掉。
 	if strings.HasPrefix(s, "/") && m.agent.Commands.LooksLikeCommand(s) {
@@ -2581,14 +2591,7 @@ func (m *tuiModel) submitInput(s string) {
 	// 引导模型去用 read/bash 乱试而不是用相关工具（如插件提供的 image_describe）。
 	// 注意：必须在入队之前解析，排队消息经 setLoadingAsync 回调直接 startTask，
 	// 不再经过 submitInput，若原文入队会跳过解析。
-	var cmdNames, toolNames []string
-	for _, c := range m.agent.Commands.List() {
-		cmdNames = append(cmdNames, "/"+c.Name)
-	}
-	for _, t := range m.agent.Plugins.Tools() {
-		toolNames = append(toolNames, t.Name)
-	}
-	s = resolveAtRef(s, cmdNames, toolNames)
+	s = m.resolveAtRefs(s)
 
 	if m.loading || m.canceling.Load() {
 		// 任务运行中：立即把用户消息 steer 进当前循环（对齐 pi 的快速介入），而不是等任务跑完。
@@ -2612,6 +2615,90 @@ func (m *tuiModel) submitInput(s string) {
 	}
 
 	m.startTask(s)
+}
+
+// popQueue 取出队首消息（FIFO：先排的先发）；队列为空返回 ""。
+func (m *tuiModel) popQueue() string {
+	if len(m.queue) == 0 {
+		return ""
+	}
+	q := m.queue[0]
+	m.queue = append([]string(nil), m.queue[1:]...)
+	return q
+}
+
+// resolveAtRefs 展开 @file: / @cmd: / @tool: / 纯路径 引用（与 submitInput 主路径同一套规则）。
+// 单独成方法是因为 /queue 入队前也要解析一次：排队消息由 setLoadingAsync 直接 startTask，
+// 不再经过 submitInput，若原文入队会跳过解析。
+func (m *tuiModel) resolveAtRefs(s string) string {
+	if m.agent == nil {
+		return s
+	}
+	var cmdNames, toolNames []string
+	if m.agent.Commands != nil {
+		for _, c := range m.agent.Commands.List() {
+			cmdNames = append(cmdNames, "/"+c.Name)
+		}
+	}
+	if m.agent.Plugins != nil {
+		for _, t := range m.agent.Plugins.Tools() {
+			toolNames = append(toolNames, t.Name)
+		}
+	}
+	return resolveAtRef(s, cmdNames, toolNames)
+}
+
+// parseQueueCommand 判断一行输入是否为 /queue 命令，并取出消息正文。
+//
+//	"/queue 看看日志" → ("看看日志", true)
+//	"/queue"          → ("", true)   —— 查看队列 / 用法
+//	"/queued"         → ("", false)  —— 不是本命令
+func parseQueueCommand(s string) (string, bool) {
+	const name = "/queue"
+	if !strings.HasPrefix(s, name) {
+		return "", false
+	}
+	rest := s[len(name):]
+	if rest == "" {
+		return "", true
+	}
+	if rest[0] != ' ' && rest[0] != '\t' {
+		return "", false
+	}
+	return strings.TrimSpace(rest), true
+}
+
+// handleQueueCommand 处理 /queue（仅 TUI）。
+//
+//   - 无参数：打印用法或当前队列内容；
+//   - 任务运行中（含取消中）：入队，等本轮结束后由 setLoadingAsync 按顺序自动发送；
+//   - 空闲：直接作为新一轮任务开始（没有任务在跑时，排队没有意义）。
+func (m *tuiModel) handleQueueCommand(text string) {
+	if text == "" {
+		msg := "用法：/queue <消息> —— 任务运行中把消息排队，本轮结束后自动发送（不打断当前任务）"
+		if len(m.queue) > 0 {
+			var sb strings.Builder
+			sb.WriteString(fmt.Sprintf("排队 %d 条（本轮结束后按顺序自动发送，Alt+↑ 取回，/stop 清空）：", len(m.queue)))
+			for i, q := range m.queue {
+				sb.WriteString(fmt.Sprintf("\n  %d: %s", i+1, q))
+			}
+			msg = sb.String()
+		}
+		m.addChatLine(chatLine{role: "cmd", content: msg, ts: time.Now()})
+		return
+	}
+	text = m.resolveAtRefs(text)
+	if m.loading || m.canceling.Load() {
+		m.queue = append(m.queue, text)
+		m.renderQueue()
+		m.addChatLine(chatLine{
+			role:    "cmd",
+			content: fmt.Sprintf("⏳ 已排队（共 %d 条）：%s —— 本轮结束后自动发送", len(m.queue), text),
+			ts:      time.Now(),
+		})
+		return
+	}
+	m.startTask(text)
 }
 
 // deliverReminderHook 注册「定时提醒 → 聊天区」的投递通道（TUI 专用）。

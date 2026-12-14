@@ -2522,6 +2522,23 @@ func main() {
 			return "⏹ 已请求停止当前任务（当前步骤结束后退出）", nil
 		},
 	})
+	// 内置 /queue 命令：把消息排队，等本轮任务结束后自动发送（区别于默认的「插嘴」）。
+	// TUI 在 submitInput 里就地拦截（队列是 TUI 内部状态，见 handleQueueCommand）；
+	// 这里主要提供给 /help 与 Tab 补全的可见性，并给经典 REPL / WebUI 一个等价语义：
+	// 它们没有「运行中输入」的插嘴通道，命令执行完把消息当普通输入发出去即可
+	// （RequestKickoff → 各入口 TakeKickoff 后开始新一轮）。
+	a.Commands.Register(agent.Command{
+		Name:        "queue",
+		Description: "排队发送：/queue <消息> 不打断当前任务，本轮结束后自动发送（任务中直接发消息=插嘴）",
+		Run: func(args string) (string, error) {
+			args = strings.TrimSpace(args)
+			if args == "" {
+				return "用法：/queue <消息> —— 任务运行中把消息排队，本轮结束后自动发送（不打断当前任务）", nil
+			}
+			a.Commands.RequestKickoff(args)
+			return "", nil
+		},
+	})
 	// 内置 /quit 命令：退出交互模式
 	// 注意：真正退出由 TUI/interactive 的拦截器负责（先打印续接提示再退出），
 	// 此命令只作为文档/帮助入口与兜底返回值，不再 os.Exit（否则续接提示永不显示）。

@@ -34,6 +34,7 @@ func banner() string {
   ◆ 会话压缩：自动超窗压缩，摘要保留上下文
   ◆ 模型兼容：OpenAI 兼容端点，思考等级 auto/off/low/medium/high
   ◆ TUI 模式：Enter 发送 / Alt+Enter 换行 / Esc 取消(Windows 下需连按两次) / Ctrl+T 思考等级
+  ◆ 发送时机：执行中直接发消息=插嘴(注入当前任务) ｜ /queue 消息=排队(本轮结束后自动发送)
   ◆ 强制重绘：Ctrl+L（屏幕出现残留文字时一键清干净；也可输入 /redraw）
   ◆ 复制粘贴：鼠标直接拖选即复制 ｜ Alt+C 拷贝模式(↑↓ 选区→y 复制) ｜ Alt+L 复制最近回复 ｜ 输入框 Ctrl+Q 复制
   ◆ 本地命令：!开头直接执行（交给平台默认 shell：Unix=bash，Windows=PowerShell/cmd），命令与输出纳入对话历史
