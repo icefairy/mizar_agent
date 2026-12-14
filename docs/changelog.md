@@ -1,3 +1,22 @@
+## [未发布] — 内部命令全面 Tab 补全
+
+以前 Tab 只补命令名，参数位置（`/config cont`、`/skills disable <名>`）按 Tab 毫无反应，
+设置项一多就只能靠手打或 `/config` 现查。现在把补全做成「命令自己声明候选」的通用机制：
+
+- **`agent.Command.ArgComplete`**：命令可声明「此参数位置有哪些候选」；入口只负责
+  取候选、滤前缀、补公共前缀、列候选——与文件路径补全同一套手感。
+- **已覆盖**：`/config`（键名 → 枚举值/on-off/default）、`/think`、`/color`、
+  `/permission`、`/mouse`、`/learn`、`/goal`、`/trust`、`/provider`、`/plugins`
+  （含 `enable_plugin`/`disable_plugin` 别名）、`/skills`、`/mcp`（子命令 + server 名）、
+  `/memory`（类别）、`/session`（会话 ID）、`/shell`（可用 shell）、`/template`、
+  `/tasks`、`/zig`。
+- **无候选也有反应**：纯自由文本命令（`/chat`、`/search`、`/handoff`…）Tab 直接显示该
+  命令的用法描述，不再静默。
+- **非命令输入不插手**：`/data/codes/xxx 看看` 这类路径消息（带路径分隔符）仍按普通消息
+  处理，不会被当成命令补全。
+- TUI（`tui.go`）与经典 REPL（liner 的 `SetWordCompleter`）共用同一份补全逻辑，
+  实时提示条也会随输入显示候选/用法。
+
 ## [v0.8.24] — 2026-12-11 MCP 接入从「写插件」变成「改一行配置」
 
 此前 `~/.mizar/mcp.json` 的 HTTP server 只能写死静态 `headers`，遇到 OAuth 保护的

@@ -2144,43 +2144,26 @@ func newTuiModel(a *agent.Agent, st *session.Store, sid string, titleCache *sess
 		if key != tcell.KeyTab {
 			return
 		}
-		// Tab 键：自动补全命令或路径
+		// Tab 键：自动补全命令名/命令参数 或 路径
 		current := m.inputField.GetText()
-		trimmed := strings.TrimSpace(current)
-		// 命令补全
-		if strings.HasPrefix(trimmed, "/") {
-			fields := strings.Fields(trimmed)
-			cmdName := strings.TrimPrefix(fields[0], "/")
-			var matches []string
-			for _, c := range m.agent.Commands.List() {
-				if c.Name == cmdName {
-					matches = append(matches, "/"+c.Name)
-				} else if strings.HasPrefix(c.Name, cmdName) {
-					matches = append(matches, "/"+c.Name)
-				}
-			}
-			if len(matches) == 1 {
-				// 唯一匹配：替换为完整命令
-				prefix := ""
-				if len(fields) > 1 {
-					prefix = " " + fields[1]
-				}
-				m.inputField.SetText(matches[0]+prefix, true)
+		// 命令补全（命令名 + 参数，逻辑见 cmdcomplete.go，与经典 REPL 共用）
+		if head, cands, _, hint := completeCommandToken(current, m.commandsForComplete()); len(cands) > 0 || hint != "" {
+			switch {
+			case len(cands) == 1:
+				// 唯一匹配：替换 token 并补一个空格，方便继续 Tab 补下一个参数
+				m.inputField.SetText(head+cands[0]+" ", true)
 				m.renderAllDirect()
-			} else if len(matches) > 1 {
-				var sb strings.Builder
-				sb.WriteString(sgrColor("yellow", "  匹配命令: "))
-				for i, cm := range matches {
-					if i > 0 {
-						sb.WriteString(", ")
-					}
-					sb.WriteString(cm)
+				m.showCandidates("", nil)
+			case len(cands) > 1:
+				// 多候选：先补公共前缀（与文件路径补全同款），再列候选
+				if cp := commonPrefix(cands); cp != "" && len(cp) > len(current)-len(head) {
+					m.inputField.SetText(head+cp, true)
+					m.renderAllDirect()
 				}
-				m.autoComplete.SetText(sb.String())
-				m.autoCompleteList = matches
-			} else {
-				m.autoComplete.SetText("")
-				m.autoCompleteList = nil
+				m.showCandidates("候选", cands)
+			default:
+				// 无候选：提示该命令的用法（Tab 一定给反应）
+				m.showHint(hint)
 			}
 			return
 		}
@@ -2251,34 +2234,13 @@ func newTuiModel(a *agent.Agent, st *session.Store, sid string, titleCache *sess
 		m.autoCompleteList = nil
 	})
 
-	// 实时输入监听：输入 / 或 @ 时显示命令/路径提示条
+	// 实时输入监听：输入 / 或 @ 时显示命令/参数/路径提示条
 	m.inputField.SetChangedFunc(func() {
 		current := m.inputField.GetText()
-		trimmed := strings.TrimSpace(current)
-		if strings.HasPrefix(trimmed, "/") {
-			fields := strings.Fields(trimmed)
-			cmdName := strings.TrimPrefix(fields[0], "/")
-			var matches []string
-			for _, c := range m.agent.Commands.List() {
-				if c.Name == cmdName {
-					matches = append(matches, "/"+c.Name)
-				} else if strings.HasPrefix(c.Name, cmdName) {
-					matches = append(matches, "/"+c.Name)
-				}
-			}
-			if len(matches) > 0 {
-				var sb strings.Builder
-				sb.WriteString(sgrColor("yellow", "  匹配命令: "))
-				for i, cm := range matches {
-					if i > 0 {
-						sb.WriteString(", ")
-					}
-					sb.WriteString(cm)
-				}
-				m.autoComplete.SetText(sb.String())
-			} else {
-				m.autoComplete.SetText("")
-			}
+		if _, cands, _, hint := completeCommandToken(current, m.commandsForComplete()); len(cands) > 0 {
+			m.showCandidates("候选", cands)
+		} else if hint != "" {
+			m.showHint(hint)
 		} else if idx := lastAtMentionIndex(current); idx >= 0 {
 			// @ 补全：仅在 @ 处于 token 边界时触发（否则粘贴密码也会弹候选）
 			after := atAfterToken(current, idx)
@@ -2290,22 +2252,9 @@ func newTuiModel(a *agent.Agent, st *session.Store, sid string, titleCache *sess
 			for _, c := range m.agent.Commands.List() {
 				cmdNames = append(cmdNames, "/"+c.Name)
 			}
-			candidates := completeAtRaw(after, cmdNames, toolNames)
-			if len(candidates) > 0 {
-				var sb strings.Builder
-				sb.WriteString(sgrColor("yellow", "  匹配: "))
-				for i, c := range candidates {
-					if i > 0 {
-						sb.WriteString(", ")
-					}
-					sb.WriteString(c)
-				}
-				m.autoComplete.SetText(sb.String())
-			} else {
-				m.autoComplete.SetText("")
-			}
+			m.showCandidates("匹配", completeAtRaw(after, cmdNames, toolNames))
 		} else {
-			m.autoComplete.SetText("")
+			m.showCandidates("", nil)
 		}
 	})
 
@@ -2362,6 +2311,51 @@ func newTuiModel(a *agent.Agent, st *session.Store, sid string, titleCache *sess
 	m.renderTodos()
 
 	return m
+}
+
+// commandsForComplete 取命令列表用于补全（单测里构造的 TUI 模型可能没有 agent）。
+func (m *tuiModel) commandsForComplete() []agent.Command {
+	if m.agent == nil || m.agent.Commands == nil {
+		return nil
+	}
+	return m.agent.Commands.List()
+}
+
+// showCandidates 在输入框上方显示候选列表（label 为空表示只清屏）。
+//
+// 候选过多时只显示前 maxShownAutoComplete 个，末尾标出总数——设置项/模型这类
+// 长清单不至于把提示条撑成一屏幕。
+func (m *tuiModel) showCandidates(label string, cands []string) {
+	if len(cands) == 0 || label == "" {
+		m.autoComplete.SetText("")
+		m.autoCompleteList = nil
+		return
+	}
+	const maxShownAutoComplete = 30
+	var sb strings.Builder
+	sb.WriteString(sgrColor("yellow", "  "+label+": "))
+	for i, c := range cands {
+		if i >= maxShownAutoComplete {
+			fmt.Fprintf(&sb, " …（共 %d 个）", len(cands))
+			break
+		}
+		if i > 0 {
+			sb.WriteString(", ")
+		}
+		sb.WriteString(c)
+	}
+	m.autoComplete.SetText(sb.String())
+	m.autoCompleteList = cands
+}
+
+// showHint 显示命令用法提示（该参数位置没有可枚举候选时的兜底，Tab 也有反应）。
+func (m *tuiModel) showHint(hint string) {
+	if hint == "" {
+		m.showCandidates("", nil)
+		return
+	}
+	m.autoComplete.SetText(sgrColor("yellow", "  用法: ") + hint)
+	m.autoCompleteList = nil
 }
 
 // addQuitHint 退出前把会话续接提示渲染为对话消息（用户要求退出时能直接看到，

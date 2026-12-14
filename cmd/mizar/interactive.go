@@ -121,20 +121,19 @@ func interactive(a *agent.Agent, st *session.Store, sessionID *string) {
 		toolNames = append(toolNames, t.Name)
 	}
 
-	// 补全器：支持 @cmd: / @tool: / @file: / @路径 四种模式
-	// 仅在 @ 处于 token 边界时触发（否则粘贴 p@ssw0rd 这类文本也会弹候选）
-	rl.SetCompleter(func(line string) (res []string) {
+	// 补全器：命令名/命令参数（cmdcomplete.go，与 TUI 共用）→ @cmd: / @tool: / @file: / @路径
+	// 仅在 @ 处于 token 边界时触发（否则粘贴 p@ssw0rd 这类文本也会弹候选）。
+	// liner 的协议是 (head, 候选列表, tail)：head/tail 不动，只替换中间的 token。
+	rl.SetWordCompleter(func(line string, pos int) (head string, cands []string, tail string) {
+		line = string([]rune(line)[:pos])
+		if h, cs, t, _ := completeCommandToken(line, cmds); len(cs) > 0 {
+			return h, cs, t
+		}
 		if idx := lastAtMentionIndex(line); idx >= 0 {
 			after := atAfterToken(line, idx)
-			res = completeAtRaw(after, cmdNames, toolNames)
-			return
+			return line[:len(line)-len(after)], completeAtRaw(after, cmdNames, toolNames), ""
 		}
-		for _, n := range cmdNames {
-			if strings.HasPrefix(n, line) {
-				res = append(res, n)
-			}
-		}
-		return
+		return "", nil, ""
 	})
 
 	// 初始化 glamour 渲染器

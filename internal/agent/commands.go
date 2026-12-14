@@ -33,6 +33,11 @@ type Command struct {
 	// 只给「要等一会儿才有输出」的命令设（如 /compact、/handoff、网络检查）；
 	// 立刻弹出选择器或秒回的命令不要设，否则只是噪音。
 	Ack string
+	// ArgComplete 参数 Tab 补全：args 为命令名之后已输入的原文（末尾空格有意义，
+	// 表示在补下一个 token）。返回「当前 token」的全部候选（不必按前缀过滤，
+	// 由补全框架统一过滤）。返回空表示该位置无候选，入口会回退显示 Description。
+	// 未设置时同样回退显示 Description——所以每个命令「按 Tab 都有反应」。
+	ArgComplete func(args string) []string
 }
 
 // CommandRegistry 斜杠命令注册表（线程安全）。

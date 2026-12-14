@@ -3908,6 +3908,52 @@ exit 2 = 拒绝（stderr 作为原因）；其它非零/超时 = 记日志放行
 		},
 	})
 
+	// 内部命令参数 Tab 补全（全部命令挂载一次：有列举值的给候选，纯自由文本的
+	// 回退显示用法描述）。放在所有 Register 之后，避免每处注册都写一行补全器。
+	attachCommandCompleters(a.Commands, newCommandCompleters(cmdCompleteDeps{
+		configFields: cfgFields,
+		templates:    func() []string { return promptReg.List() },
+		plugins: func() []string {
+			if pm == nil {
+				return nil
+			}
+			return pm.PluginFiles()
+		},
+		sessions: func() []string { return st.List() },
+		skills: func() []string {
+			var out []string
+			for _, sk := range skm.All() {
+				out = append(out, sk.Name)
+			}
+			return out
+		},
+		mcpServers: func() []string {
+			var out []string
+			for _, c := range mcpConfs {
+				out = append(out, c.Name)
+			}
+			return out
+		},
+		tasks: func() []string {
+			tbs, err := systask.LoadDir(*taskbookDir)
+			if err != nil {
+				return nil
+			}
+			var out []string
+			for _, tb := range tbs {
+				out = append(out, tb.Name)
+			}
+			return out
+		},
+		shells: func() []string {
+			var out []string
+			for _, sh := range shell.Candidates() {
+				out = append(out, sh.Name)
+			}
+			return out
+		},
+	}))
+
 	// 交互模式
 	// 未配置供应商时给出引导（banner 末尾追加提示）
 	if cfg, err := config.Load(config.DefaultPath()); err != nil || cfg.BaseURL == "" {
