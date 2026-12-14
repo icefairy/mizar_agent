@@ -15,8 +15,13 @@ import (
 //   - 可选字段：名后加 ?（如 timeout?）
 //   - 可读注释：(seconds)、(number) 等括号内容作为 description 补充
 //   - 顶层参数名省略时的隐式 {args: ...} 兜底
+//
+// 前缀同时认「Args:」与中文「参数:」——内置工具两种写法混用（mcp_call 写的是
+// 「参数: {server: string, tool: string, args?: object}」），只认英文前缀会让
+// 这些工具退化到 {args: string} 兜底 schema，模型据此把参数包一层 args 传进来，
+// 工具实现解析不到字段就整轮失败（实测 mcp_call 反复报「需要 server 与 tool」）。
 
-var argsRe = regexp.MustCompile(`(?s)Args:\s*\{([^}]*)\}`)
+var argsRe = regexp.MustCompile(`(?s)(?:Args|参数)\s*[:：]\s*\{([^}]*)\}`)
 
 // typeHintRe 匹配字段注释，如 "timeout?: number(seconds)" → name=timeout, type=number, note=seconds
 var typeHintRe = regexp.MustCompile(`^\s*(\w+)\??\s*:\s*(\w+)(?:\(([^)]*)\))?\s*$`)
@@ -28,6 +33,11 @@ func (t Tool) ArgsSchema() map[string]any {
 		return nil
 	}
 	inner := m[1]
+	if strings.TrimSpace(inner) == "" {
+		// 「参数: {}」这类无参工具：返回 nil，让调用方用 additionalProperties: true，
+		// 而不是退化成必填的 {args: string} 壳。
+		return nil
+	}
 	props := map[string]any{}
 	var required []string
 	for _, part := range splitTopLevel(inner) {

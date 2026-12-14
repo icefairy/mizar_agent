@@ -438,8 +438,9 @@ func runMCPCommand(args string) (string, error) {
 		// mcp_call 本身不暴露 list，我们直接用 registry 测试初始化
 		result, err := fn(name, "__ping__", "{}")
 		if err != nil {
-			// __ping__ 不存在是正常的，只要连接成功就行
-			if strings.Contains(err.Error(), "tool not found") || strings.Contains(err.Error(), "Unknown tool") || strings.Contains(err.Error(), "not found") {
+			// __ping__ 不存在是正常的，只要连接成功（握手成功）就算通过。
+			msg := strings.ToLower(err.Error())
+			if strings.Contains(msg, "unknown tool") || strings.Contains(msg, "tool not found") || strings.Contains(msg, "not found") {
 				return fmt.Sprintf("✓ MCP server %q 连接正常（工具列表需通过 mcp_call 调用）", name), nil
 			}
 			return fmt.Sprintf("✗ MCP server %q 连接失败: %v", name, err), nil
@@ -464,7 +465,7 @@ func runMCPCommand(args string) (string, error) {
 		if found.URL == "" {
 			return "", fmt.Errorf("server %q 是 stdio 传输，自检请用 /mcp test %s", name, name)
 		}
-		n, err := mcpVerifyServer(name, found.URL)
+		n, err := mcpVerifyServer(name, found.URL, found.Headers)
 		if err != nil {
 			return "", fmt.Errorf("✗ server %q 自检失败: %v", name, err)
 		}
@@ -486,6 +487,47 @@ func runMCPCommand(args string) (string, error) {
 	default:
 		return "", fmt.Errorf("未知子命令 %q，支持: list/add/auth/unauth/remove/test/verify/reload（输入 /mcp 查看帮助）", cmd)
 	}
+}
+
+// unwrapMCPArgs 宽容剥掉模型多包的一层 {"args": ...} 壳。
+//
+// 为什么需要：mcp_call 的 schema 里有个**真正叫 args** 的字段（转发给远端工具的
+// 参数），模型容易把整份参数当成「args」再包一层，于是顶层没有 server/tool，
+// 直接报「需要 server 与 tool」。这里在顶层缺 server 时才剥壳（正常调用不误伤）。
+func unwrapMCPArgs(raw string) string {
+	var p struct {
+		Server string          `json:"server"`
+		Tool   string          `json:"tool"`
+		Args   json.RawMessage `json:"args"`
+	}
+	if err := json.Unmarshal([]byte(raw), &p); err != nil {
+		return raw
+	}
+	if p.Server != "" && p.Tool != "" {
+		return raw
+	}
+	inner := strings.TrimSpace(string(p.Args))
+	if inner == "" || inner == "null" {
+		return raw
+	}
+	// args 可能是 JSON 字符串（"{\"server\":...}"），先去掉引号与转义。
+	if strings.HasPrefix(inner, `"`) {
+		var s string
+		if err := json.Unmarshal([]byte(inner), &s); err == nil {
+			inner = strings.TrimSpace(s)
+		}
+	}
+	var m map[string]any
+	if err := json.Unmarshal([]byte(inner), &m); err != nil {
+		return raw
+	}
+	if _, ok := m["server"]; ok {
+		return inner
+	}
+	if _, ok := m["tool"]; ok {
+		return inner
+	}
+	return raw
 }
 
 // mcpListText 生成「/mcp list」输出：已配置的 server 清单 + 各 server 当前是否已连接。
@@ -559,7 +601,7 @@ func mcpAuthSuccessText(res *mcp.AuthResult) string {
 	fmt.Fprintf(&sb, "✓ server %q 授权成功\n", name)
 	fmt.Fprintf(&sb, "  token 文件: %s\n", res.TokenFilePath)
 	fmt.Fprintf(&sb, "  access_token 剩余: %s（到期自动用 refresh_token 续期）\n", left)
-	if n, verr := mcpVerifyServer(name, res.Tokens.Resource); verr != nil {
+	if n, verr := mcpVerifyServer(name, res.Tokens.Resource, nil); verr != nil {
 		fmt.Fprintf(&sb, "  自检: ✗ %v\n", verr)
 	} else {
 		fmt.Fprintf(&sb, "  自检: ✓ 已连通，%d 个工具可用\n", n)
@@ -571,13 +613,15 @@ func mcpAuthSuccessText(res *mcp.AuthResult) string {
 }
 
 // mcpVerifyServer 用落盘的 token 真连一次（initialize + tools/list），返回可用工具数。
-func mcpVerifyServer(name, resourceURL string) (int, error) {
+// headers 为配置里的静态请求头（Authorization 等），此前漏传导致带 Bearer 的
+// server 自检永远 401。
+func mcpVerifyServer(name, resourceURL string, headers map[string]string) (int, error) {
 	if resourceURL == "" {
 		return 0, fmt.Errorf("没有资源地址，跳过自检")
 	}
 	ctx, cancel := ctxpkg.WithTimeout(ctxpkg.Background(), 20*time.Second)
 	defer cancel()
-	tr := mcp.NewHTTPTransport(resourceURL, 15*time.Second)
+	tr := mcp.NewHTTPTransportWithHeaders(resourceURL, 15*time.Second, headers)
 	if ts, err := mcp.NewOAuthTokenSource(name); err == nil {
 		tr.SetTokenSource(ts)
 	}
@@ -1805,6 +1849,7 @@ func main() {
 				Tool   string          `json:"tool"`
 				Args   json.RawMessage `json:"args"`
 			}
+			args = unwrapMCPArgs(args)
 			if err := json.Unmarshal([]byte(args), &p); err != nil {
 				return "", fmt.Errorf(`mcp_call 参数非法: %v（需要 {"server":"...","tool":"...","args":{}}）`, err)
 			}
