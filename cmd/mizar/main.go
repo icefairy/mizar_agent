@@ -2039,9 +2039,13 @@ func main() {
 	a.Commands.Register(newProviderCommand(client, a, ctxWindow))
 	// 内置 /model 命令：查看/切换模型（实现见 modelcmd.go）。
 	// TUI 下输入 /model 会额外弹出 ↑↓ 选择器（见 tui.go 的 modelPickerActive 分支）。
+	// modelCache（进程级，见 modelcmd.go）：执行 /model 时顺手缓存模型清单，
+	// Tab 补全只读缓存（不带网络请求）。
 	a.Commands.Register(newModelCommand(
 		"查看/列出模型（/model 列出供应商可用模型，TUI 下可 ↑↓ 选择）或切换（/model <name>）",
-		func() ([]string, error) { return config.ListModels(client.BaseURL, client.APIKey, client.UserAgent()) },
+		modelCache.Wrap(func() ([]string, error) {
+			return config.ListModels(client.BaseURL, client.APIKey, client.UserAgent())
+		}),
 		func() string { return client.Model },
 		func(name string) (string, error) {
 			old := client.Model
@@ -3945,6 +3949,7 @@ exit 2 = 拒绝（stderr 作为原因）；其它非零/超时 = 记日志放行
 			}
 			return out
 		},
+		models: func() []string { return modelCache.Snapshot() },
 		shells: func() []string {
 			var out []string
 			for _, sh := range shell.Candidates() {

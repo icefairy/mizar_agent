@@ -18,9 +18,60 @@ package main
 import (
 	"fmt"
 	"strings"
+	"sync"
 
 	"mizar/internal/agent"
 )
+
+// ---------------------------------------------------------------------------
+// 模型清单缓存（供 /model 参数的 Tab 补全用）
+// ---------------------------------------------------------------------------
+
+// modelListCache 缓存最近一次成功拉到的模型清单。
+//
+// 为什么需要：Tab 补全不能现发网络请求（慢、打断输入、还可能被上游限流）。
+// 约定是「执行 /model 时顺手把清单存下来，之后的补全都用这份缓存，直到下次执行
+// /model 再更新」——即补全的候选永远来自用户真正见过的清单。
+type modelListCache struct {
+	mu     sync.Mutex
+	models []string
+}
+
+// modelCache 进程级单例：/model 命令与 TUI 选择器写入，Tab 补全读取。
+//
+// 单例而不是层层传参：它天然是「进程内最近一次清单」，跟着 Agent/TUI 结构体走反而
+// 要为它改 runTUI 的签名和一堆测试。
+var modelCache = &modelListCache{}
+
+// Update 写入缓存（空清单忽略：网络抖动 / 临时 502 不该把用户能用的候选清空）。
+func (c *modelListCache) Update(models []string) {
+	if len(models) == 0 {
+		return
+	}
+	c.mu.Lock()
+	c.models = append([]string(nil), models...)
+	c.mu.Unlock()
+}
+
+// Wrap 包装原始 list 函数：成功拿到非空清单就顺手更新缓存。
+func (c *modelListCache) Wrap(list func() ([]string, error)) func() ([]string, error) {
+	return func() ([]string, error) {
+		models, err := list()
+		if err == nil {
+			c.Update(models)
+		}
+		return models, err
+	}
+}
+
+// Snapshot 返回缓存副本（尚未执行过 /model 时为空切片）。
+func (c *modelListCache) Snapshot() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	out := make([]string, len(c.models))
+	copy(out, c.models)
+	return out
+}
 
 // ---------------------------------------------------------------------------
 // 模型清单渲染（命令与选择器共用）

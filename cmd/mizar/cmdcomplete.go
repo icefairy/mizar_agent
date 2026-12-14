@@ -55,6 +55,7 @@ type cmdCompleteDeps struct {
 	mcpServers   func() []string // MCP server 名
 	tasks        func() []string // 任务书名
 	shells       func() []string // 可选 shell 名（auto 由补全器补）
+	models       func() []string // 模型清单（来自 /model 执行时的缓存，不发网络请求）
 }
 
 // completeCommandToken 对以 "/" 开头的输入做 Tab 补全。
@@ -199,6 +200,14 @@ func newCommandCompleters(d cmdCompleteDeps) map[string]func(args string) []stri
 		// 第 1 个参数是会话 ID（支持前缀匹配，见 /session 实现）
 		return d.sessions()
 	})
+
+	// /model：候选取自最近一次 /model 执行时缓存的清单（未执行过则回退显示用法）
+	m["model"] = func(string) []string {
+		if d.models == nil {
+			return nil
+		}
+		return d.models()
+	}
 
 	m["template"] = func(string) []string {
 		if d.templates == nil {

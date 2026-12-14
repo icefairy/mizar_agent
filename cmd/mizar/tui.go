@@ -3077,6 +3077,8 @@ func (m *tuiModel) openModelPicker() {
 				m.addChatLine(chatLine{role: "err", content: "供应商未返回可用模型（可 /model <名称> 直接指定）", ts: time.Now()})
 				return
 			}
+			// 顺手写进模型缓存：之后 /model 的 Tab 补全就能直接用这份清单
+			modelCache.Update(models)
 			// 可见行数取聊天区可用高度（减去标题/提示/状态栏），回退默认
 			rows := defaultPickerRows
 			if _, _, _, h := m.textView.GetInnerRect(); h > 6 {

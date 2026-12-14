@@ -394,3 +394,68 @@ func TestModelPickerInactivePassThrough(t *testing.T) {
 		t.Fatalf("未激活时应原样放行: handled=%v ret=%v", handled, ret)
 	}
 }
+
+// TestModelListCache_WrapUpdatesOnSuccess 执行 /model（拉清单）时更新缓存，
+// 之后的 Tab 补全就能直接用这份清单（不再发网络请求）。
+func TestModelListCache_WrapUpdatesOnSuccess(t *testing.T) {
+	c := &modelListCache{}
+	calls := 0
+	list := c.Wrap(func() ([]string, error) {
+		calls++
+		return []string{"deepseek-flash", "vision"}, nil
+	})
+	if got := c.Snapshot(); len(got) != 0 {
+		t.Fatalf("尚未执行前缓存应为空，得到 %v", got)
+	}
+	if _, err := list(); err != nil {
+		t.Fatalf("list 出错: %v", err)
+	}
+	if got := strings.Join(c.Snapshot(), ","); got != "deepseek-flash,vision" {
+		t.Fatalf("缓存未更新: %s", got)
+	}
+	// 再执行一次：清单变化则更新（「直到下次执行再更新」）
+	list = c.Wrap(func() ([]string, error) { return []string{"vision"}, nil })
+	if _, err := list(); err != nil {
+		t.Fatalf("list 出错: %v", err)
+	}
+	if got := strings.Join(c.Snapshot(), ","); got != "vision" {
+		t.Fatalf("再次执行应刷新缓存: %s", got)
+	}
+	if calls != 1 {
+		t.Fatalf("首个 list 只该被调用一次，实际 %d", calls)
+	}
+}
+
+// TestModelListCache_KeepOnErrorOrEmpty 拉取失败/空清单不覆盖旧缓存。
+func TestModelListCache_KeepOnErrorOrEmpty(t *testing.T) {
+	c := &modelListCache{}
+	c.Update([]string{"m1"})
+	if _, err := c.Wrap(func() ([]string, error) { return nil, fmt.Errorf("boom") })(); err == nil {
+		t.Fatal("应返回错误")
+	}
+	if got := strings.Join(c.Snapshot(), ","); got != "m1" {
+		t.Fatalf("失败不该清空缓存: %s", got)
+	}
+	if _, err := c.Wrap(func() ([]string, error) { return nil, nil })(); err != nil {
+		t.Fatalf("空清单不该报错: %v", err)
+	}
+	if got := strings.Join(c.Snapshot(), ","); got != "m1" {
+		t.Fatalf("空清单不该清空缓存: %s", got)
+	}
+}
+
+// TestModelArgCompletionUsesCache /model 的参数补全只读缓存，且不触发网络。
+func TestModelArgCompletionUsesCache(t *testing.T) {
+	old := modelCache
+	modelCache = &modelListCache{}
+	defer func() { modelCache = old }()
+
+	table := newCommandCompleters(cmdCompleteDeps{models: func() []string { return modelCache.Snapshot() }})
+	if cands := table["model"](""); len(cands) != 0 {
+		t.Fatalf("未执行过 /model 时应无候选（回退显示用法），得到 %v", cands)
+	}
+	modelCache.Update([]string{"deepseek-flash", "vision"})
+	if got := strings.Join(table["model"](""), ","); got != "deepseek-flash,vision" {
+		t.Fatalf("候选应来自缓存: %s", got)
+	}
+}
