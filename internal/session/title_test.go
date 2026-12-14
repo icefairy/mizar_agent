@@ -85,3 +85,70 @@ func TestTitleCacheRoundTrip(t *testing.T) {
 		t.Fatal("titles.json should not be empty after a Set")
 	}
 }
+
+// TestTitleCacheExpandsHomeDir 锁定「~/... 必须展开成真实家目录」这条契约。
+// 回归背景：调用方把 flag 默认值 "~/.mizar/sessions" 原样传进来时，
+// filepath.Join 得到相对路径，titles.json 会被静默写进
+// <当前工作目录>/~/.mizar/sessions/（各仓库里真的冒出过 `~` 目录），
+// 而真正的 ~/.mizar/sessions/titles.json 永远不存在——标题跨会话全部丢失。
+func TestTitleCacheExpandsHomeDir(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home) // Windows 的 UserHomeDir 读这个
+
+	work := t.TempDir()
+	oldWD, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(work); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.Chdir(oldWD) }()
+
+	tc, err := NewTitleCache("~/.mizar/sessions")
+	if err != nil {
+		t.Fatalf("NewTitleCache: %v", err)
+	}
+	if err := tc.Set("sess-1", "标题一"); err != nil {
+		t.Fatalf("Set: %v", err)
+	}
+
+	want := filepath.Join(home, ".mizar", "sessions", "titles.json")
+	if _, err := os.Stat(want); err != nil {
+		t.Fatalf("标题应写入 %s，实际不存在: %v", want, err)
+	}
+	// 关键断言：当前工作目录下不得出现字面量 "~" 目录
+	if _, err := os.Stat(filepath.Join(work, "~")); !os.IsNotExist(err) {
+		t.Fatalf("工作目录下出现了字面量 `~` 目录（err=%v）——~ 没有被展开", err)
+	}
+
+	// 重新加载应能读回（持久化闭环）
+	again, err := NewTitleCache("~/.mizar/sessions")
+	if err != nil {
+		t.Fatalf("NewTitleCache(2): %v", err)
+	}
+	if got := again.Get("sess-1"); got != "标题一" {
+		t.Fatalf("重新加载标题 = %q，期望 %q", got, "标题一")
+	}
+}
+
+// TestExpandHomeDir 覆盖展开函数的边界：非 ~ 开头原样返回，~ 单独返回家目录。
+func TestExpandHomeDir(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+
+	if got := expandHomeDir("/abs/path"); got != "/abs/path" {
+		t.Fatalf("绝对路径被改动: %q", got)
+	}
+	if got := expandHomeDir("rel/path"); got != "rel/path" {
+		t.Fatalf("相对路径被改动: %q", got)
+	}
+	if got := expandHomeDir("~"); got != home {
+		t.Fatalf("expandHomeDir(~) = %q，期望 %q", got, home)
+	}
+	if got, want := expandHomeDir("~/x/y"), filepath.Join(home, "x", "y"); got != want {
+		t.Fatalf("expandHomeDir(~/x/y) = %q，期望 %q", got, want)
+	}
+}

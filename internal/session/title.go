@@ -17,8 +17,32 @@ import (
 	"mizar/internal/agent"
 )
 
+// expandHomeDir 展开路径开头的 ~（含 Windows 的 ~\）。
+//
+// 为什么必须展开：filepath.Join("~/a", "b") 得到的是**相对路径** "~/a/b"，
+// MkdirAll/WriteFile 会老老实实在当前工作目录下建一个名字叫 "~" 的目录。
+// 线上真实踩过：调用方把 flag 默认值 "~/.mizar/sessions" 原样传进来，
+// titles.json 就被写进了 <工作目录>/~/.mizar/sessions/（各仓库里冒出 `~` 目录）。
+func expandHomeDir(p string) string {
+	if p == "" {
+		return p
+	}
+	if p != "~" && !strings.HasPrefix(p, "~/") && !strings.HasPrefix(p, "~\\") {
+		return p
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return p
+	}
+	if p == "~" {
+		return home
+	}
+	return filepath.Join(home, p[2:])
+}
+
 // LoadTitles 从 titles.json 加载标题映射（每个路径作用域一份）。
 func LoadTitles(dir string) (map[string]string, error) {
+	dir = expandHomeDir(dir)
 	path := filepath.Join(dir, "titles.json")
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -36,6 +60,7 @@ func LoadTitles(dir string) (map[string]string, error) {
 
 // SaveTitles 写入 titles.json。
 func SaveTitles(dir string, titles map[string]string) error {
+	dir = expandHomeDir(dir)
 	path := filepath.Join(dir, "titles.json")
 	data, err := json.MarshalIndent(titles, "", "  ")
 	if err != nil {
@@ -56,6 +81,7 @@ type TitleCache struct {
 
 // NewTitleCache 创建缓存（dir 为 session store 根目录，titles.json 存放于此）。
 func NewTitleCache(dir string) (*TitleCache, error) {
+	dir = expandHomeDir(dir)
 	titles, err := LoadTitles(dir)
 	if err != nil {
 		return nil, err

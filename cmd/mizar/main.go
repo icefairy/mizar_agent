@@ -1878,7 +1878,9 @@ func main() {
 		pm.RegisterBuiltin(t)
 	}
 	// 会话标题缓存
-	titleCache, _ := session.NewTitleCache(*sessDir)
+	// 必须传展开后的 sessAbs：*sessDir 的 flag 默认值是字面量 "~/.mizar/sessions"，
+	// 直接用会把它当相对路径，titles.json 被写进 <工作目录>/~/.mizar/sessions/。
+	titleCache, _ := session.NewTitleCache(sessAbs)
 	// 从配置读取最大步数（0=默认 60）
 	if cfg, err := config.Load(config.DefaultPath()); err == nil && cfg.MaxSteps != 0 {
 		a.MaxSteps = cfg.MaxSteps
