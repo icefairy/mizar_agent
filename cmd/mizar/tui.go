@@ -2705,6 +2705,15 @@ func (m *tuiModel) Run() error {
 	defer m.stopScreenWatchdog()
 	// 事件循环卡顿看门狗：TUI 假死（键盘全哑、进程仍在）时把 goroutine 栈写进诊断日志。
 	m.startLoopLagWatchdog()
+	// 终端复原兜底（见 term_guard.go）：SIGHUP/SIGTERM/SIGQUIT 默认动作会直接
+	// 终止进程，tcell 的 Fini() 来不及执行，终端会被留在备用屏/鼠标上报/
+	// win32-input-mode 等私有模式里（SSH 断开后 Ctrl+C、Ctrl+D 全废的主因）。
+	stopGuard := installTerminalGuard(func() {
+		if scr := m.screen(); scr != nil {
+			scr.Fini()
+		}
+	}, os.Exit)
+	defer stopGuard()
 	m.running.Store(true)
 	err := m.app.Run()
 	m.running.Store(false)
