@@ -57,7 +57,7 @@ import (
 	"mizar/internal/win32"
 )
 
-var version = "v0.8.25"
+var version = "v0.8.26"
 
 // ---------------------------------------------------------------------------
 // UI 轻提示（后台自学习等「非当前轮」异步结果的一处统一出口）
@@ -707,6 +707,7 @@ func main() {
 		baseURL    = flag.String("base-url", "http://127.0.0.1:3002/v1", "OpenAI 兼容端点 (默认指向璇玑网关)")
 		apiKey     = flag.String("api-key", "", "API Key (可选)")
 		model      = flag.String("model", "deepseek-flash", "模型名")
+		apiMode    = flag.String("api-mode", "", "LLM 接口协议: chat(默认，Chat Completions) | responses(OpenAI Responses API)")
 		extDir     = flag.String("ext", "", "插件目录 (默认 ~/.mizar/extensions)")
 		skillDir   = flag.String("skills", "skills", "技能目录")
 		workDir    = flag.String("workdir", "", "工作目录 (AGENTS.md 查找起点, 默认当前目录)")
@@ -968,7 +969,14 @@ func main() {
 		if !explicit["ctx-window"] && cfg.ContextWindow > 0 {
 			*ctxWindow = cfg.ContextWindow
 		}
-		log.Printf("已加载配置 %s: model=%s thinking=%s window=%d", config.DefaultPath(), *model, cfg.ThinkingStr(), *ctxWindow)
+		loadedMode := cfg.APIMode
+		if strings.TrimSpace(*apiMode) != "" {
+			loadedMode = *apiMode
+		}
+		if strings.TrimSpace(loadedMode) == "" {
+			loadedMode = "chat"
+		}
+		log.Printf("已加载配置 %s: model=%s thinking=%s window=%d api_mode=%s", config.DefaultPath(), *model, cfg.ThinkingStr(), *ctxWindow, loadedMode)
 	}
 
 	// 命令执行器（bash 工具 / ! 命令 / 插件 shell_exec 用哪个 shell）：
@@ -1113,10 +1121,17 @@ func main() {
 	llm.SetVersion(version)
 	// 提供真实 LLM 给插件 llm_chat
 	client := llm.NewOpenAI(*baseURL, *apiKey, *model)
+	// API 协议模式：-api-mode 显式参数优先，否则读 config.json 的 api_mode（默认 chat）。
+	if m := strings.TrimSpace(*apiMode); m != "" {
+		client.SetAPIMode(m)
+	}
 	if cfg, err := config.Load(config.DefaultPath()); err == nil {
 		client.SetThinkingLevel(cfg.ThinkingStr())
 		client.SetThinkingStyle(cfg.ThinkingStyle)
 		client.SetUserAgent(cfg.UserAgent)
+		if strings.TrimSpace(*apiMode) == "" {
+			client.SetAPIMode(cfg.APIMode)
+		}
 		mcpReg.SetUserAgent(cfg.UserAgent)
 		mcpUserAgent = cfg.UserAgent
 	}
@@ -2825,6 +2840,24 @@ func main() {
 			},
 		},
 		{
+			key: "api_mode", typ: "enum",
+			enum: []string{"chat", "responses"},
+			desc: "LLM 接口协议（chat 默认=Chat Completions；responses=OpenAI Responses API POST /responses）",
+			get:  func(cfg *config.Config) string { return client.APIModeName() },
+			apply: func(cfg *config.Config, raw string) (string, error) {
+				v, err := validEnum(raw, []string{"chat", "responses"})
+				if err != nil {
+					return "", err
+				}
+				cfg.APIMode = v
+				client.SetAPIMode(v)
+				if v == "responses" {
+					return "LLM 接口协议已设为 responses（将调用 " + client.BaseURL + "/responses）", nil
+				}
+				return "LLM 接口协议已设为 chat（Chat Completions）", nil
+			},
+		},
+		{
 			key: "context_window", alias: []string{"窗口"}, typ: "int",
 			desc: "上下文窗口 token（压缩触发线）",
 			get:  func(cfg *config.Config) string { return fmt.Sprintf("%d", *ctxWindow) },
@@ -3985,7 +4018,10 @@ exit 2 = 拒绝（stderr 作为原因）；其它非零/超时 = 记日志放行
 			if err := config.Save(config.DefaultPath(), diskCfg); err != nil {
 				log.Printf("Web UI 密码写回配置失败: %v", err)
 			} else {
-				log.Printf("Web UI 首次启动：已生成登录密码并写入 %s", config.DefaultPath())
+				// 把生成的随机密码直接打到控制台：否则（尤其 Windows 双击/终端）
+				// 用户只能去 ~/.mizar/config.json 里翻。
+				log.Printf("Web UI 首次启动：已生成登录密码 %s（用户 %s），已写入 %s",
+					webCfg.Password, webCfg.Username, config.DefaultPath())
 			}
 		}
 		cfg.Web = server.WebAuth{Enabled: true, Username: webCfg.Username, Password: webCfg.Password, FrontendDir: webCfg.FrontendDir}
@@ -4022,6 +4058,9 @@ exit 2 = 拒绝（stderr 作为原因）；其它非零/超时 = 记日志放行
 		log.Printf("  WebSocket:      %s/ws (实时事件 + 快速纠正)", *addr)
 		log.Printf("  admin:          GET %s/admin/status  POST %s/admin/switch", *addr, *addr)
 		log.Printf("  Web UI:         http://%s/web/  (登录用户: %s)", hostPort(*addr), webCfg.Username)
+		if genPwd {
+			log.Printf("  Web UI 登录密码: %s（首次启动随机生成，已写入 %s）", webCfg.Password, config.DefaultPath())
+		}
 		// 先探测端口可用性，避免"正在运行"横幅后跟启动失败的尴尬
 		probe, err := net.Listen("tcp", *addr)
 		if err != nil {
@@ -4036,6 +4075,13 @@ exit 2 = 拒绝（stderr 作为原因）；其它非零/超时 = 记日志放行
 		fmt.Printf("   OpenAI 兼容: POST %s/v1/chat/completions\n", *addr)
 		fmt.Printf("   JSON-RPC:    POST %s/rpc   WebSocket: %s/ws\n", *addr, *addr)
 		fmt.Printf("   Web UI:      http://%s/web/  (用户 %s)\n", hostPort(*addr), webCfg.Username)
+		if genPwd {
+			// 首次启动随机生成的登录密码直接打印出来（Windows 也看得到），
+			// 无需再去 ~/.mizar/config.json 里找。
+			fmt.Printf("   登录密码:    %s  （首次启动随机生成，已写入 %s）\n", webCfg.Password, config.DefaultPath())
+		} else {
+			fmt.Printf("   登录密码:    已配置（见 %s 的 web.password）\n", config.DefaultPath())
+		}
 		fmt.Printf("   Ctrl+C 停止服务\n\n")
 		// 优雅退出（2026-11-15 审计修复）：Server.Shutdown 此前全仓零调用，
 		// 也没有任何信号处理 → Ctrl+C 直接杀进程，会话/DB/插件服务器来不及收尾。

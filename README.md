@@ -2,9 +2,9 @@
 
 > 北斗第六星 · 双星系统 —— 主星与辅星，互为陪伴，缺一不可
 
-**当前版本：`v0.8.25`**
+**当前版本：`v0.8.26`**
 
-[![Version](https://img.shields.io/badge/version-v0.8.25-blue.svg)](#版本号从哪来)
+[![Version](https://img.shields.io/badge/version-v0.8.26-blue.svg)](#版本号从哪来)
 [![License](https://img.shields.io/badge/License-AGPL%20v3-blue.svg)](LICENSE)
 
 **开阳 (Mizar)** 是一个极简、零依赖、单文件、可自举的 AI Agent 框架。
@@ -44,6 +44,18 @@
 姊妹项目 [璇玑 (Xuanji)](https://github.com/icefairy/xuanji) 取北斗一二星（枢纽之意），负责 AI 网关汇聚与路由；Mizar 取北斗第六星（辅星相伴之意），负责 Agent 本体与自举扩展。一枢纽，一自举，同源同构。
 
 ---
+
+## v0.8.26 亮点：上游通信支持 OpenAI Responses API（`api_mode`）；`-serve` 首次启动打印随机登录密码
+
+- **新增 `api_mode` 配置**：`chat`（默认）| `responses` 两种上游通信模式。三种设置方式——
+  命令行 `-api-mode responses`、`config.json` 的 `"api_mode"` 字段、交互中
+  `/config api_mode responses`。默认仍走 Chat Completions（`/chat/completions`），行为零变化。
+- **`internal/llm/responses.go`**：`chatReq` ↔ Responses API 的请求/响应/SSE 事件双向转换——
+  `instructions` / input items / `function_call`(`_output`) / tools 扁平声明 /
+  `reasoning.effort` / usage；覆盖 `ChatWithTools`、`ChatStream` / `ChatWithToolsStream`、
+  `Chat`、`AIChat`、`Summarize` **全部调用路径**（含流式）。
+- **`-serve` 首次启动的随机登录密码直接打印**在启动横幅与日志（`登录密码: xxxxxxxx`），
+  无需再去 `config.json` 里翻 `web.password`。
 
 ## v0.8.25 亮点：缓存命中率再上一台阶（模式段挪出 system、工具声明 append-only、system 段准入）
 
@@ -543,6 +555,9 @@ index 模式下的具体规则：
   --base-url http://127.0.0.1:3002/v1 --model deepseek-flash
 ```
 
+> 首次 `-serve` 会自动生成 Web UI 登录密码并**直接打印在启动横幅里**（`登录密码: xxxxxxxx`），
+> 同时写入 `~/.mizar/config.json` 的 `web.password`；之后需改密码直接改该字段。
+
 | 接入方式 | 端点 | 用法 |
 |---|---|---|
 | OpenAI 兼容 | `POST /v1/chat/completions` | 任意 OpenAI SDK 改 `base_url` 即可 |
@@ -973,6 +988,10 @@ chmod +x mizar
 
 # 也可通过命令行 flag 一次性指定（跳过交互配置）
 ./mizar -base-url http://127.0.0.1:3002/v1 -api-key sk-xxxx -model deepseek-flash
+
+# 默认走 Chat Completions（/chat/completions）。如需走 OpenAI Responses API（/responses）：
+./mizar -api-mode responses -base-url http://127.0.0.1:3002/v1 -api-key sk-xxxx -model deepseek-flash
+# 也可写进 ~/.mizar/config.json: "api_mode": "responses"，或交互中 /config api_mode responses
 ```
 
 ```bash
@@ -1069,10 +1088,10 @@ mizar/
 
 ## 版本号从哪来
 
-**唯一真源**：`cmd/mizar/main.go` 第 57 行
+**唯一真源**：`cmd/mizar/main.go` 第 58 行
 
 ```go
-var version = "v0.8.25"
+var version = "v0.8.26"
 ```
 
 改版本**只改这一处**，其余各处要么自动派生、要么需要手动同步：
@@ -1080,7 +1099,7 @@ var version = "v0.8.25"
 | 位置 | 如何获取 | 是否需要手改 |
 |---|---|---|
 | `mizar --version` / TUI 横幅 / WebUI（顶栏、左侧栏底部、页面标题） | 二进制内置的 `version` 变量 | ❌ 自动 |
-| `Makefile` 的 `VERSION`（发布包命名 `mizar_v0.8.25-<平台>.tgz`） | `sed` 从 `main.go` 解析 | ❌ 自动 |
+| `Makefile` 的 `VERSION`（发布包命名 `mizar_v0.8.26-<平台>.tgz`） | `sed` 从 `main.go` 解析 | ❌ 自动 |
 | `/web/api/version` 与 `/web/api/me` 返回的 `version` 字段 | `server.cfg.Version` ← `versionString()` | ❌ 自动 |
 | 本 README 顶部的「当前版本」与 Version 徽章 | — | ✅ **需手改** |
 | `docs/changelog.md` 的版本标题 | — | ✅ **需手改** |
@@ -1368,7 +1387,7 @@ Mizar 参考了 [Pi Agent](https://github.com/mariozechner/pi) 的设计理念�
 
 | 项目 | 仓库 | 说明 |
 |------|------|------|
-| **开阳 Agent** | [icefairy/mizar](https://github.com/icefairy/mizar) | 本项目：终端 AI 编码助手，单个静态二进制，零依赖离线运行 |
+| **开阳 Agent** | [icefairy/mizar_agent](https://github.com/icefairy/mizar_agent) | 本项目：终端 AI 编码助手，单个静态二进制，零依赖离线运行 |
 | **璇玑网关** | [icefairy/xuanji](https://github.com/icefairy/xuanji) | API 网关，为开阳 Agent 提供多供应商模型路由、鉴权与流量管理 |
 | **飞鹤输入法** | [icefairy/feihe](https://github.com/icefairy/feihe) | 开源输入法，支持自定义词库与插件扩展 |
 | **HMEM 记忆系统** | [icefairy/hmem_hermes_agent](https://github.com/icefairy/hmem_hermes_agent) | 分布式长期记忆后端，为开阳 Agent 提供 HMEM 服务端记忆模式（见 §4.1） |

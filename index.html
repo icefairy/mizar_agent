@@ -110,12 +110,12 @@
 <body>
   <div class="container">
     <header>
-      <div class="badge">AGPL v3</div><div class="badge">v0.8.25</div>
+      <div class="badge">AGPL v3</div><div class="badge">v0.8.26</div>
       <h1>开阳 <span>Mizar</span></h1>
       <div class="tagline">北斗第六星 · 双星系统 —— 主星与辅星，互为陪伴，缺一不可。</div>
       <div class="stars">⭐ 极简 · 零依赖 · 单文件 · 可自举 AI Agent 框架</div>
       <div class="twin">
-        <a class="btn primary" href="https://github.com/icefairy/mizar" target="_blank" rel="noopener">GitHub 仓库</a>
+        <a class="btn primary" href="https://github.com/icefairy/mizar_agent" target="_blank" rel="noopener">GitHub 仓库</a>
         <a class="btn" href="#quickstart">快速开始</a>
         <a class="btn" href="#features">核心特性</a>
         <a class="btn" href="#news">最新动态</a>
@@ -159,6 +159,12 @@
     <section id="news">
       <h2>最新动态</h2>
       <div class="grid cols-2">
+        <div class="card">
+          <h3>v0.8.26 · 上游通信支持 OpenAI Responses API（<code>api_mode</code>）</h3>
+          <p><strong>新增 <code>api_mode</code> 配置</strong>：<code>chat</code>（默认）| <code>responses</code> 两种上游通信模式。命令行 <code>-api-mode responses</code>、<code>config.json</code> 的 <code>"api_mode"</code> 字段、交互中 <code>/config api_mode responses</code> 三种设置方式；默认仍走 Chat Completions，行为零变化。</p>
+          <p><strong>全路径覆盖</strong>：<code>internal/llm/responses.go</code> 完成 <code>chatReq</code> ↔ Responses API 的请求/响应/SSE 事件双向转换（<code>instructions</code> / input items / <code>function_call</code>(_output) / tools 扁平声明 / <code>reasoning.effort</code> / usage），覆盖 ChatWithTools、ChatStream、Chat、AIChat、Summarize 全部调用路径（含流式）。</p>
+          <p><strong>首次登录密码直达</strong>：<code>-serve</code> 首次生成的 Web UI 随机登录密码直接打印在启动横幅与日志（<code>登录密码: xxxxxxxx</code>），无需再去 <code>config.json</code> 里翻 <code>web.password</code>。</p>
+        </div>
         <div class="card">
           <h3>v0.8.25 · 缓存命中率再上一台阶（模式段挪出 system、工具声明 append-only、system 段准入）</h3>
           <p><strong>模式段挪出 system</strong>：<code>/plan</code>、<code>/grill</code> 一开关就会重建 <code>SystemPrompt()</code> → <code>messages[0]</code> 变了 → system + 全部历史 + turn 的前缀一起作废。现在模式段拼进 volatile（turn 之后的 user 消息），开关只改这一条。</p>
@@ -301,7 +307,7 @@
       <h2>快速开始</h2>
       <div class="code">
 <span class="cm"># 从 GitHub Release 下载 xz 预编译包（选对应平台）</span>
-curl -LO https://github.com/icefairy/mizar/releases/download/v0.8.25/mizar-linux-amd64.xz
+curl -LO https://github.com/icefairy/mizar_agent/releases/download/v0.8.26/mizar-linux-amd64.xz
 xz -d mizar-linux-amd64.xz
 chmod +x mizar-linux-amd64
 ./mizar-linux-amd64

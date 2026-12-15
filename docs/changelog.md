@@ -75,6 +75,20 @@ messaging gateway（`gateway/platforms/*` + 会话路由）按零依赖约束精
 测试：`internal/gateway` 新增 40+ 用例（协议编解码黄金样本、分片重组乱序、入站解析、
 路由/去重/准入/排队/并发/命令/历史落盘/提问通路），`go test -race` 通过。
 文档：`docs/im-gateway.md`，README 新增 6.5 节。
+## [v0.8.26] — 2026-12-15 上游通信支持 OpenAI Responses API（`api_mode`）；`-serve` 首次启动打印随机登录密码
+
+- **新增 `api_mode` 配置**（`chat`（默认，不可删）| `responses`）：三种设置方式——命令行
+  `-api-mode responses`、`~/.mizar/config.json` 的 `"api_mode"` 字段、交互中
+  `/config api_mode responses`。默认仍走 Chat Completions（`/chat/completions`），行为零变化。
+- **`internal/llm/responses.go`**：`chatReq` ↔ Responses API 的请求/响应/SSE 事件双向转换——
+  `instructions` / input items / `function_call`(`_output`) / tools 扁平声明 /
+  `reasoning.effort` / usage；覆盖 `ChatWithTools`、`ChatStream` / `ChatWithToolsStream`、
+  `Chat`、`AIChat`、`Summarize` **全部调用路径**（含流式）。
+- **`-serve` 首次启动的随机登录密码直接打印**在启动横幅与日志（`登录密码: xxxxxxxx`），
+  无需再去 `config.json` 里翻 `web.password`。
+- 实测：provider `10.1.11.194`（`qwen4:35b`）以 `api_mode=responses` 全链路（工具调用 +
+  流式 + 摘要）验证通过。
+- 测试：`internal/llm/responses_test.go` 356 行，锁定请求映射与 SSE 事件解析。
 
 ## [v0.8.25] — 2026-12-15 缓存命中率：模式段挪出 system、工具声明 append-only、system 段准入
 

@@ -590,6 +590,7 @@ export function rpc_notify(params) {
 
 - **启动自动加载**：无 `--init` 启动时读 `~/.mizar/config.json`，覆盖默认 flag（`flag.Visit` 判断显式 flag 优先）
 - **thinking 透传**：配置开启时请求体带 `"thinking":{"type":"enabled"}`，关闭带 `disabled`（deepseek 等模型支持）
+- **api_mode**（v0.8.26+）：上游通信模式，`chat`（默认，Chat Completions `/chat/completions`）| `responses`（OpenAI Responses API `/responses`）。`internal/llm/responses.go` 做请求/响应/SSE 事件双向转换，覆盖 `ChatWithTools`、`ChatStream`、`Chat`、`AIChat`、`Summarize` 全部路径；三种设置方式：`-api-mode` flag、config.json 的 `api_mode` 字段、`/config api_mode <值>`
 - **路径统一**：`config.ConfigDir()` 是唯一路径来源（配置 + 全局 AGENTS.md 同目录，杜绝漂移）
 
 ### 11.3 内置斜杠命令
