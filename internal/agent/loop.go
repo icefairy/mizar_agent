@@ -129,7 +129,7 @@ type Agent struct {
 	// 为什么要放在 Agent 上：Hooks 是进程级共享的，多个会话并发运行时
 	// 钩子无法从 Server 的全局状态里判断「这次工具调用属于哪个会话」，
 	// 只能由每个 Agent 实例携带自己的归属 id，随 HookContext.SessionID 传下去。
-	ConvID     string
+	ConvID string
 	// SessionUUID 本地会话文件 id（一份会话内恒定）。
 	// 与 ConvID 的区别：ConvID 只在 Web 入口赋值且是 WebUI 内部会话 id；
 	// SessionUUID 是所有入口都有的、落盘文件名用的那个 id。
@@ -141,9 +141,9 @@ type Agent struct {
 	// 静态字段跟不上；WebUI 用不上（ConvID 天然按会话隔离），留 nil 即可。
 	SessionIDFn func() string
 	MaxSteps    int          // 最大循环步数（默认 maxStepsDefault=60）
-	VerboseLog func(string) // 可选日志回调
-	Compactor  *Compactor   // 会话压缩器（nil = 不压缩）
-	Hooks      *Hooks       // 挂载点（nil = 无钩子）
+	VerboseLog  func(string) // 可选日志回调
+	Compactor   *Compactor   // 会话压缩器（nil = 不压缩）
+	Hooks       *Hooks       // 挂载点（nil = 无钩子）
 	// OnStep 实例级步骤回调（nil = 不启用）：每步开始与每次工具调用时触发，
 	// 参数是一行人类可读的进度（"step 3: bash(ls -la)"）。
 	// 与 Hooks 的区别：Hooks 进程级共享，多个会话/子代理并发时无法按实例分流；
@@ -247,6 +247,12 @@ type Agent struct {
 	lastEmergencyPct  int
 	// overflowCount 本次 Run 内累计的上下文溢出次数，用于推进三级降级策略。
 	overflowCount int
+	// overflowRetried 本次 Run 是否已经做过「溢出先原样重试一次」（见溢出分支注释）。
+	overflowRetried bool
+	// historyTrimmed 本次 Run 内是否改写（压缩/裁剪）过会话历史。
+	// 调用方据此把新历史落盘：否则裁剪成果只活在本次 Run 的局部 msgs 里，
+	// 下一条消息又按原样归档的历史重建请求 —— 每发一条都白撞一次 400。
+	historyTrimmed bool
 
 	// OnEmergencyTrim 可选：应急裁剪发生时的回调（供调用方持久化降级记录）。
 	// pct 为裁剪比例，keptMsgs 为裁剪后保留的消息数。
@@ -683,6 +689,8 @@ func (a *Agent) Run(task string) (reply string, err error) {
 	a.emergencyAttempts = 0
 	a.lastEmergencyPct = 0
 	a.overflowCount = 0
+	a.overflowRetried = false
+	a.historyTrimmed = false
 	q := lifecycle.NewQuery("cli")
 	runCtx := &HookContext{
 		RunID:     string(q.QueryID()),
@@ -940,9 +948,34 @@ func (a *Agent) Run(task string) (reply string, err error) {
 			// ⚠ 关键：这里不再用 ShouldCompact（本地启发式估算）否决——服务端 400
 			// 已明确报超限，而 EstimateMessages 对工具输出/JSON/base64 严重低估，
 			// 曾导致「服务端说 500K、本地估算才 100K」→ 不压缩 → 任务直接失败。
+			if isContextOverflow(llmErr) && !a.overflowRetried {
+				// 先原样重试一次，不动历史。
+				//
+				// 为什么：上游会假报超限——线上 17 条 400 的文案都是
+				// "100001 tokens > 100000 maximum"（N 恒等于 M+1，是模板字面量），
+				// 而同一个请求 25 秒后原样重试就 200，回来的 prompt_tokens 是 259429,
+				// 远超那个"上限"。真超限时原样重试必然再失败（只白花一次请求），
+				// 但假报时能省下「平白丢掉上下文 + 多烧一次摘要调用」的代价。
+				a.overflowRetried = true
+				a.log("%s", q.FormatLog("llm_overflow_retry", "err=", truncate(llmErr.Error(), 100)))
+				continue
+			}
 			if isContextOverflow(llmErr) {
 				a.log("%s", q.FormatLog("llm_overflow", "err=", truncate(llmErr.Error(), 100)))
 				a.overflowCount++
+				// ① 优先只裁「本轮之前的会话历史」——并写回 Initial。
+				//    整段裁会把本轮 turn 与工具交换一起揉进摘要，事后分不清「历史」
+				//    与「本轮」，Initial 就再也不能回写：裁剪成果只活在本次 Run 的
+				//    局部 msgs 里，下一条消息又按原样历史重建请求 → 每发一条白撞
+				//    一次 400（WebUI 尤其明显：存储的历史一个字都没变）。
+				if a.trimHistoryOnOverflow(&msgs, &histStart, &histEnd) {
+					a.log("%s", q.FormatLog("overflow_history_trim",
+						"msgs=", fmt.Sprintf("%d", len(msgs)),
+						"est=", fmt.Sprintf("%d", EstimateMessages(msgs))))
+					a.notifyEmergency(0, len(msgs))
+					continue
+				}
+				// ② 历史段裁不动（首次对话就单轮超窗）：退回整段降级。
 				// 兜底压缩/裁剪会打乱 msgs 下标，历史段边界随之失效：本次 Run
 				// 不再回写 Initial（否则会把裁剪后的残留当「历史」写回去）。
 				histStart, histEnd = 1, 1
@@ -1995,6 +2028,35 @@ func truncate(s string, n int) string {
 	return string(r[:n]) + "..."
 }
 
+// spuriousOverflowRe 匹配「模板文案」形态的假超限 400：N 恒等于 M+1。
+//
+// codebuddy 的报错是 "prompt is too long: 100001 tokens > 100000 maximum" —— 100001
+// 是它模板里的字面量，与真实输入长度无关（同一份请求 25 秒后原样重试就 200，
+// 且回来的 prompt_tokens 是 259429，远超那个「上限 100000」）。
+// 真超限时 N 会远大于 M（如 1778695 > 1048576）。
+var spuriousOverflowRe = regexp.MustCompile(`(\d+)\s*tokens\s*>\s*(\d+)\s+maximum`)
+
+// isSpuriousOverflow 判断这次 400 是「模板文案假报」而非真的上下文超限。
+//
+// 为什么要单独识别：把它当真超限去压缩，会白丢上下文、多烧一次摘要请求，
+// 更糟的是 parseContextLimit 会把那个 100000 当成模型的真实上限用来裁剪后续请求。
+// 假报的正确处置是「原样重试」——线上两次 400 之后的原样重试都成功了。
+func isSpuriousOverflow(err error) bool {
+	if err == nil {
+		return false
+	}
+	m := spuriousOverflowRe.FindStringSubmatch(err.Error())
+	if len(m) < 3 {
+		return false
+	}
+	n, e1 := strconv.Atoi(m[1])
+	lim, e2 := strconv.Atoi(m[2])
+	if e1 != nil || e2 != nil || lim <= 0 {
+		return false
+	}
+	return n == lim+1
+}
+
 // isContextOverflow 检测 LLM 错误是否为上下文溢出。
 // 兼容 OpenAI、DeepSeek、通用网关的常见 overflow 信号。
 func isContextOverflow(err error) bool {
@@ -2011,6 +2073,60 @@ func isContextOverflow(err error) bool {
 		strings.Contains(s, "context length") ||
 		strings.Contains(s, "超出上下文") ||
 		strings.Contains(s, "上下文溢出")
+}
+
+// HistoryTrimmed 本次 Run 内是否改写（压缩/裁剪）过会话历史。
+// 调用方（如 WebUI）应据此把 a.Initial 落盘，否则下一次请求又会从原样的历史重建。
+func (a *Agent) HistoryTrimmed() bool { return a.historyTrimmed }
+
+// trimHistoryOnOverflow 上下文溢出时只裁「本轮之前的会话历史」，并把结果写回 a.Initial。
+// 返回 false 表示历史段里没有可裁的东西（本轮自身超窗），由调用方走整段降级。
+func (a *Agent) trimHistoryOnOverflow(msgs *[]Message, histStart, histEnd *int) bool {
+	if a.Compactor == nil || *histEnd <= *histStart {
+		return false
+	}
+	res, err := a.Compactor.CompactSegment(*msgs, *histStart, *histEnd)
+	if err != nil {
+		a.log("overflow_compact_fail err=%s", truncate(err.Error(), 120))
+	}
+	if err == nil && res.Compacted {
+		*msgs = res.Messages
+		*histEnd = res.NewTo
+		a.Initial = append([]Message(nil), (*msgs)[*histStart:*histEnd]...)
+		a.historyTrimmed = true
+		a.NotePerturbation("上下文压缩改写了历史")
+		return true
+	}
+	// 摘要没做成（摘要请求自己也可能超限）→ 退化为「丢掉历史的前半段」，
+	// 仍然只动历史段，本轮 turn 与工具交换原样保留。
+	out, newEnd, ok := trimHistoryHalf(*msgs, *histStart, *histEnd)
+	if !ok {
+		return false
+	}
+	*msgs, *histEnd = out, newEnd
+	a.Initial = append([]Message(nil), (*msgs)[*histStart:*histEnd]...)
+	a.historyTrimmed = true
+	a.NotePerturbation("上下文裁剪改写了历史")
+	return true
+}
+
+// trimHistoryHalf 丢掉历史段的前半（切点必须合法：不能落在 tool_result / summary 上，
+// 否则会留下孤儿的 tool 结果）。
+func trimHistoryHalf(msgs []Message, from, to int) ([]Message, int, bool) {
+	if to-from < 2 {
+		return msgs, to, false
+	}
+	cut := from + (to-from)/2
+	for cut < to && !msgs[cut].IsCutPoint() {
+		cut++
+	}
+	if cut >= to {
+		return msgs, to, false
+	}
+	out := make([]Message, 0, len(msgs)-(cut-from))
+	out = append(out, msgs[:from]...)
+	out = append(out, msgs[cut:]...)
+	return out, to - (cut - from), true
 }
 
 // emergencyTrimSteps 递进裁剪的步长（%，每次尝试一档）。

@@ -1083,6 +1083,12 @@ func (s *Server) handleWebRun(w http.ResponseWriter, r *http.Request) {
 	}
 	reply, err := ag.Run(body.Message)
 	s.recordLLMUsage()
+	// 本轮里 Agent 若压缩/裁剪过历史（上下文溢出兜底），把新历史回写给 Web 存储。
+	// 不回写的后果：下一轮又按原样历史重建请求 → 每发一条都白撞一次 400，
+	// 用户看到的是「发消息没反应」（线上 400 就是这么一条条攒出来的）。
+	if body.ConversationID != "" && ag.HistoryTrimmed() {
+		s.persistTrimmedHistory(body.ConversationID, ag.Initial)
+	}
 	// 本轮结束：草稿已并入正式答复（落盘历史），清掉临时文件
 	if body.ConversationID != "" {
 		s.draft.finish(body.ConversationID)
@@ -1110,7 +1116,61 @@ func (s *Server) handleWebRun(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"reply": reply})
 }
 
-// handleWebAbort POST /web/api/abort
+// persistTrimmedHistory 把 Agent 自己在溢出兜底时改写过的会话历史写回 webStore。
+//
+// 与 /compact 命令的区别：那条路是用户显式要求；这里处理的是 Agent 内部裁剪
+// （摘要 + 丢弃前半段）后的结果。不回写的后果很实在：下一轮又从原样历史重建
+// 请求 → 每发一条都白撞一次 400（线上那一串 400 就是这么攒出来的）。
+//
+// 转换方向与 conversationInitial 互逆：工具交换那一对（assistant tool_call +
+// user tool_result）合并回一条 Kind=tool，其余正文原样落盘。
+func (s *Server) persistTrimmedHistory(convID string, msgs []agent.Message) {
+	out := make([]convMessage, 0, len(msgs))
+	for i := 0; i < len(msgs); i++ {
+		m := msgs[i]
+		if m.Kind == agent.KindToolCall && len(m.ToolCalls) > 0 {
+			tc := m.ToolCalls[0]
+			cm := convMessage{Role: "assistant", Kind: "tool", Tool: tc.Name, Args: tc.Args,
+				CallID: tc.ID, Reply: m.Content}
+			// 紧随其后的 tool_result 才是「结果」，配不成对就只留调用侧。
+			if i+1 < len(msgs) && msgs[i+1].Kind == agent.KindToolResult {
+				raw, errOut := splitToolResultContent(msgs[i+1].Content)
+				cm.Result, cm.Err = raw, errOut
+				i++
+			}
+			cm.Content = toolSummary(cm)
+			out = append(out, cm)
+			continue
+		}
+		if m.Kind == agent.KindToolResult {
+			continue // 孤儿 tool_result（前缀被裁掉）：丢掉，否则重建时配对不上
+		}
+		if m.Role != agent.RoleUser && m.Role != agent.RoleAssistant {
+			continue // system 由 server 自己拼，不落进会话正文
+		}
+		out = append(out, convMessage{Role: m.Role, Content: m.Content})
+	}
+	if len(out) == 0 {
+		return
+	}
+	s.web.store.setMessages(convID, out)
+}
+
+// splitToolResultContent 从 "工具结果: {json}" 里取回 Output / Error。
+// 解析不出来就原样当 Output（宁可内容重复一层，也不要丢信息）。
+func splitToolResultContent(content string) (output, errMsg string) {
+	body := strings.TrimPrefix(content, "工具结果: ")
+	var tr struct {
+		Output string `json:"output"`
+		Error  string `json:"error"`
+	}
+	if err := json.Unmarshal([]byte(body), &tr); err != nil {
+		return body, ""
+	}
+	return tr.Output, tr.Error
+}
+
+// handleWebAbort POST /web/api/abort// handleWebAbort POST /web/api/abort
 // 中止当前运行，并丢弃尚未被消费的 steer——否则停止后残留的纠正消息会被
 // 下一次 Run 当作待注入消息消费（表现为「停止后新任务莫名其妙换了方向」）。
 func (s *Server) handleWebAbort(w http.ResponseWriter, r *http.Request) {

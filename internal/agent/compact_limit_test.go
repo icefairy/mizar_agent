@@ -8,13 +8,23 @@ import (
 
 // parseContextLimit 必须能从上游 400 错误里解析出真实上下文上限，
 // 使摘要输入截断与用户虚高的 context_window 配置解耦。
+//
+// 注意「模板假报」除外：codebuddy 的 400 文案是
+// "prompt is too long: 100001 tokens > 100000 maximum"，N 恒等于 M+1 ——
+// 100001/100000 都是模板里的字面量，不是真的上限（同一请求原样重试就 200，
+// 回来的 prompt_tokens 是 259429）。真超限时 N 会远大于 M，比如
+// "1778695 tokens > 1048576 maximum"。假报里的数字绝不能当上限解析出来。
 func TestParseContextLimit(t *testing.T) {
 	cases := []struct {
 		err  string
 		want int
 	}{
-		{`llm status 400: {"code":11115,"msg":"prompt is too long: 100001 tokens > 100000 maximum"}`, 100000},
-		{`llm status 400: prompt is too long: 200001 tokens > 200000 maximum`, 200000},
+		// 真超限（N >> M）：M 就是可用上限
+		{`llm status 400: prompt is too long: 1778695 tokens > 1048576 maximum`, 1048576},
+		{`llm status 400: "prompt is too long: 500000 tokens > 100000 maximum"`, 100000},
+		// 模板假报（N == M+1）：不是真上限，必须解析不出（否则按 100000 去裁摘要输入）
+		{`llm status 400: {"code":11115,"msg":"prompt is too long: 100001 tokens > 100000 maximum"}`, 0},
+		{`llm status 400: prompt is too long: 200001 tokens > 200000 maximum`, 0},
 		{`llm status 400: maximum context length is 128000 tokens, however you requested 130000 tokens`, 128000},
 		{`llm status 400: this model's maximum context length is 8192 tokens`, 8192},
 		{`llm status 400: something else entirely`, 0},
@@ -37,8 +47,9 @@ func TestSummarizeSafe_UsesUpstreamLimitFromError(t *testing.T) {
 	c := DefaultCompactor(func(msgs []Message) (string, error) {
 		calls++
 		est := EstimateMessages(msgs)
-		if est > 100000 {
-			return "", errors.New(`llm status 400: {"msg":"prompt is too long: 100001 tokens > 100000 maximum"}`)
+		if est > 350000 {
+			// 真超限形态（N >> M），M=350000 是这家上游的实际上限
+			return "", errors.New(`llm status 400: {"msg":"prompt is too long: 500000 tokens > 350000 maximum"}`)
 		}
 		return "## Goal\n摘要成功", nil
 	})
@@ -68,7 +79,8 @@ func TestCompactSegment_UpstreamLimitFromError(t *testing.T) {
 	c := DefaultCompactor(func(msgs []Message) (string, error) {
 		calls++
 		if EstimateMessages(msgs) > 100000 {
-			return "", errors.New(`llm status 400: {"code":11115,"msg":"prompt is too long: 100001 tokens > 100000 maximum"}`)
+			// 真超限形态（N >> M）
+			return "", errors.New(`llm status 400: {"code":11115,"msg":"prompt is too long: 500000 tokens > 100000 maximum"}`)
 		}
 		return "## Goal\n摘要成功", nil
 	})

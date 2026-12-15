@@ -242,6 +242,11 @@ func parseContextLimit(err error) int {
 	if err == nil {
 		return 0
 	}
+	// 模板文案的假超限（N == M+1）里的"上限"不是真上限：拿它去裁剪摘要输入
+	// 会按 100000 来算，把本来能过的摘要请求硬砍成 8 万 token。
+	if isSpuriousOverflow(err) {
+		return 0
+	}
 	s := err.Error()
 	for _, re := range reContextLimit {
 		if m := re.FindStringSubmatch(s); len(m) >= 2 {
