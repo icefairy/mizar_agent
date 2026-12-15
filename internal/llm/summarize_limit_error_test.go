@@ -24,7 +24,7 @@ func TestSummarizeMessages_PreservesUpstreamLimitInError(t *testing.T) {
 	defer srv.Close()
 
 	o := NewOpenAI(srv.URL, "k", "deepseek-flash")
-	_, err := o.SummarizeMessages([]agent.Message{{Role: agent.RoleUser, Content: "test"}}, 1000)
+	_, err := o.SummarizeMessages([]agent.Message{{Role: agent.RoleUser, Content: "test"}}, 1000, nil)
 	if err == nil {
 		t.Fatal("应返回错误")
 	}

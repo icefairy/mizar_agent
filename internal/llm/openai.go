@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"hash/fnv"
 	"io"
@@ -1490,19 +1491,42 @@ func (o *OpenAI) AIChat(req AIChatRequest) (string, error) {
 //
 // 输入由 agent.BuildSummaryInput 构造：工具调用序列化成单行 + 累计文件清单
 // （对齐 pi serializeConversation + Cumulative File Tracking），而不是直接拼原始 Content。
-func (o *OpenAI) SummarizeMessages(msgs []agent.Message, maxTokens int) (string, error) {
+//
+// 前缀对齐（2026-12-16，对齐 DS Harness summarizeWithLlm）：
+// 摘要请求必须与「上一次正常请求」逐字节共享前缀，否则 100% miss。
+// 实测（deepseek-flash + 璇玑，同一份 200 轮历史）：
+//
+//	主请求 system+历史+tools+effort  →  摘要请求只发「历史+指令」        = 0% 命中
+//	补 system，仍缺 tools            →                                = 1%
+//	补 system+tools，仍缺 effort     →                                = 3%
+//	system+tools+effort 全对齐       →                                = 99%
+//
+// 三者缺一不可（tools schema 在最前面，缺它从第一字节就分叉；effort 是请求级参数）。
+// 一次 54 万 token 的摘要请求 0 命中 = 0.548 元，命中后 ≈0.021 元（省 96%）。
+//
+// 同时下发 tools 时必须禁止模型真的调工具（见 compressInstr 末句）——
+// 上游不会因为「提示词说别调」就不返回 tool_calls，所以这里还要丢弃
+// tool_calls 只取正文（见下方 finishReason/Content 处理）。
+func (o *OpenAI) SummarizeMessages(msgs []agent.Message, maxTokens int, tools []plugins.Tool) (string, error) {
 	// 正常请求同样的编码：保留 system 与历史原序，出口合并 system、配对 tool calls。
 	// allowImages=false：摘要是纯文本任务，图片附件不需要进摘要请求。
 	encoded := encodeMessagesWithImages(msgs, false)
 	// 序列化正文（工具单行化 + 文件追踪）挂到末尾压缩指令里，保留摘要质量。
 	detail := agent.BuildSummaryInput(msgs)
-	compressInstr := "You are a conversation summarizer. Produce the structured summary exactly as instructed.\n\n" + detail
+	compressInstr := "You are a conversation summarizer. Produce the structured summary exactly as instructed.\n\n" + detail +
+		"\n\n- Output only the summary text: do not call any tool."
 	encoded = append(encoded, chatMsg{Role: "user", Content: compressInstr})
 	req := chatReq{
 		Model:     o.Model,
 		Messages:  encoded,
 		MaxTokens: maxTokens,
 	}
+	// 与主请求对齐：tools 段在最前，缺它前缀从第一字节就分叉（命中率 0）。
+	for _, t := range tools {
+		req.Tools = append(req.Tools, pluginsToolToDef(t))
+	}
+	// 与主请求对齐：思考档位也是请求级参数，缺它同样 0 命中。
+	o.setThinking(&req)
 	body, _ := json.Marshal(req)
 	httpReq, err := http.NewRequest("POST", strings.TrimSuffix(o.BaseURL, "/")+"/chat/completions", bytes.NewReader(body))
 	if err != nil {
@@ -1530,8 +1554,19 @@ func (o *OpenAI) SummarizeMessages(msgs []agent.Message, maxTokens int) (string,
 	if len(cr.Choices) == 0 {
 		return "", fmt.Errorf("no choices in response")
 	}
+	// 截断即失败（fail closed，对齐 DS Harness 的 finishError('max-tokens')）：
+	// 摘要是「把这段历史压缩成一份可继续工作的交接文档」，写到一半被截断的摘要
+	// 会静默丢掉后半段——比不压缩更糟（模型以为一切都记着）。宁可报错走重试阶梯。
+	if fr := cr.Choices[0].FinishReason; fr == "length" {
+		return "", fmt.Errorf("摘要被输出上限截断（finish_reason=length，max_tokens=%d）：%w",
+			maxTokens, ErrSummaryTruncated)
+	}
 	return cr.Choices[0].Message.Content, nil
 }
+
+// ErrSummaryTruncated 摘要输出撞上 max_tokens（正文不完整）。
+// 由 SummarizeSafe 捕获后按「加大预算 / 裁剪输入」重试。
+var ErrSummaryTruncated = errors.New("summary truncated at token cap")
 
 // ============================================================================
 // 思考等级（ThinkingLevel）

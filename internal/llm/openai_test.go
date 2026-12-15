@@ -613,7 +613,7 @@ func TestUserAgent_AppliedToAllRequestPaths(t *testing.T) {
 	if _, err := c.AIChatStream(AIChatRequest{Messages: []AIChatMsg{{Role: "user", Content: "hi"}}}, func(agent.StreamDelta) {}); err != nil {
 		t.Fatalf("AIChatStream: %v", err)
 	}
-	if _, err := c.SummarizeMessages(msgs, 100); err != nil {
+	if _, err := c.SummarizeMessages(msgs, 100, nil); err != nil {
 		t.Fatalf("SummarizeMessages: %v", err)
 	}
 	if _, err := c.Chat(msgs); err != nil {

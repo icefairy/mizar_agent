@@ -81,10 +81,17 @@ func TestCompactionWritesBackInitial(t *testing.T) {
 		t.Fatalf("run: %v", err)
 	}
 
+	// 摘要输入 = system 头 + 历史段；本轮 user 消息（"继续"）不该在内。
+	// 注意按 role/content 判，不能按子串——system 提示词里本身就有「继续」二字。
 	for _, m := range summarized {
-		if strings.Contains(m.Content, "继续") {
-			t.Fatalf("摘要输入不应包含本轮消息（本轮由调用方追加）: %q", m.Content)
+		if m.Role == RoleUser && strings.TrimSpace(m.Content) == "继续" {
+			t.Fatalf("摘要输入不应包含本轮 user 消息（本轮由调用方追加）: %q", m.Content)
 		}
+	}
+	// system 头必须在（否则摘要请求与主请求前缀分叉 → 缓存 0 命中）
+	if len(summarized) == 0 || summarized[0].Role != RoleSystem {
+		t.Fatalf("摘要输入应以 system 头开始（前缀缓存复用前提），实际 %d 条，首条 role=%q",
+			len(summarized), summarized[0].Role)
 	}
 	after := EstimateMessages(a.Initial)
 	if after >= before {
@@ -115,5 +122,38 @@ func TestCompactionWritesBackInitial(t *testing.T) {
 	if len(summarized) > 0 {
 		t.Fatalf("第二轮不应再次触发摘要（历史已压缩），实际摘要了 %d 条消息（%d tokens）",
 			len(summarized), before2)
+	}
+}
+
+// 摘要输入必须带 system 头：CompactSegment 的段从 histStart=1 起（system 之外），
+// 不补的话摘要请求变成「无 system 的消息列表」→ 与主请求前缀第一字节就分叉 → 0 命中。
+func TestCompactSegmentSummaryInputHasSystemHead(t *testing.T) {
+	var got []Message
+	c := DefaultCompactor(func(msgs []Message) (string, error) {
+		got = append([]Message(nil), msgs...)
+		return "## Goal\n摘要", nil
+	})
+	c.ContextWindow = 100000
+	c.KeepRecentTokens = 100
+
+	msgs := []Message{{Role: RoleSystem, Content: "MAIN-SYSTEM"}}
+	for i := 0; i < 20; i++ {
+		msgs = append(msgs, Message{Role: RoleUser, Content: strings.Repeat("问题", 40)})
+		msgs = append(msgs, Message{Role: RoleAssistant, Content: strings.Repeat("回答", 40)})
+	}
+	// 段 [1, len) —— 正是 loop.go 里 histStart=1 的形状
+	res, err := c.CompactSegment(msgs, 1, len(msgs))
+	if err != nil {
+		t.Fatalf("CompactSegment: %v", err)
+	}
+	if !res.Compacted {
+		t.Fatal("应完成压缩")
+	}
+	if len(got) == 0 || got[0].Role != RoleSystem || got[0].Content != "MAIN-SYSTEM" {
+		t.Fatalf("摘要输入应以 system 头开始（前缀缓存复用前提），实际首条=%+v", got[:min(1, len(got))])
+	}
+	// system 只补一次（段内本来就有 system 时不重复）
+	if len(got) > 1 && got[1].Role == RoleSystem {
+		t.Error("system 头被重复插入")
 	}
 }

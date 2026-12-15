@@ -1,3 +1,46 @@
+## [未发布] — 2026-12-16 摘要请求前缀对齐主请求（压缩从「0 命中」变 99%）
+
+现象：`/compact` 一次 54 万 token 的摘要请求 `prompt_cache_hit_tokens=0`，单次 0.548 元，
+而同会话的普通请求命中率 99%、只花 0.017 元 —— 差 32 倍。
+
+根因：摘要请求与主请求的前缀不是同一份。实测（deepseek-flash + 璇玑，同一份 200 轮历史，
+先用主请求把缓存捂热，再发不同形态的摘要请求）：
+
+| 摘要请求形态 | 命中率 |
+|---|---|
+| 历史 + 指令（无 system、无 tools、无 effort） | **0%** |
+| 补 system，仍缺 tools | 1% |
+| 补 system + tools，仍缺 effort | 3% |
+| **system + tools + effort 全对齐** | **99%** |
+
+- **tools（主因）**：`ChatWithToolsStream` 每轮带 `ActiveTools()`，`SummarizeMessages`
+  自己拼 `chatReq{Model,Messages,MaxTokens}`，`Tools` 为空。tools schema 排在 prompt
+  最前面，缺它从第一字节就分叉，后面几万 token 全废。
+- **system**：`CompactSegment` 的段从 `histStart=1` 起（system 之外），摘要输入里没有
+  system → 同样从第 0 条分叉。
+- **reasoning_effort**：请求级参数，缺它命中率掉到 3%（实测）。
+
+修法（对齐 DS Harness `summarizeWithLlm` / `buildSummarizationInput`，它连 `tools`
+和 `sessionId` 都原样带）：
+
+- `SummarizeMessages(msgs, maxTokens, tools)` 新增 tools 参数，`cmd/mizar` 传
+  `a.ActiveTools()`（与主循环同一份清单）；同时 `setThinking(&req)` 对齐思考档位。
+- 压缩指令末尾加 `- Output only the summary text: do not call any tool.`
+  （带了 tools 段就必须明确禁止模型真调工具，同 DSH 的 COMPACTION_INSTRUCTION）。
+- `Compactor.CompactSegment` 用 `withSystemHead` 给摘要输入补会话 system 头
+  （段内已有则不重复）。
+- 摘要 `finish_reason=length` 现在 **fail closed**（`ErrSummaryTruncated`），
+  不再把半截摘要当成功写进会话（同 DSH 的 `finishError('max-tokens')`）。
+
+顺带：摘要输出预算 `DefaultSummaryTokens` 1500 → 8000。摘要请求现在与主请求对齐
+思考档位，reasoning 与正文共用 `max_tokens` —— 实测 900 轮难例下 `mt=1500` 有 2/4 次
+撞 `length`（其中一次正文 0 字符）。抬高上限不额外花钱（计费只看真实输出）。
+`EffectiveSummaryTokens` 也改为不越过模型自己的 output limit。
+
+端到端验证：本地假上游记录请求体，`mizar -task` 走 CLI 触发压缩 → 摘要请求与主请求
+`tools` 完全相同（74 项）、`reasoning_effort` 同为 high、`messages[0]` 都是同一条 system，
+**最长公共前缀 149 条**（主请求共 245 条，分叉点正是末尾那条压缩指令）。
+
 ## [未发布] — 2026-12-15 IM 网关：把 Mizar 接进飞书，在聊天里驱动 Agent
 
 新增 `internal/gateway`（+ `mizar -gateway / -gw-scan / -gw-probe`），参照 Hermes 的

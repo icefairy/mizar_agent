@@ -3571,7 +3571,10 @@ exit 2 = 拒绝（stderr 作为原因）；其它非零/超时 = 记日志放行
 		}
 		summaryTokens := agent.EffectiveSummaryTokens(modelMaxOutput, 0)
 		a.Compactor = agent.DefaultCompactor(func(msgs []agent.Message) (string, error) {
-			return client2.SummarizeMessages(msgs, summaryTokens)
+			// tools 传主循环本轮的同一份清单：tools 段排在 prompt 最前，
+			// 与主请求不一致 → 摘要请求前缀从第一字节就分叉 → 100% miss
+			// （实测：缺 tools 命中 0%，补上 99%；一次 54 万 token 差 26 倍价钱）。
+			return client2.SummarizeMessages(msgs, summaryTokens, a.ActiveTools())
 		})
 		a.Compactor.MaxSummaryTokens = summaryTokens
 		// 统一走 TuneForWindow：双向自适应 reserve/keep，大窗口放大 keep 养长缓存前缀。

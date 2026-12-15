@@ -32,9 +32,19 @@ type Compactor struct {
 // 摘要输出预算的边界值。
 const (
 	// DefaultSummaryTokens 模型 output limit 未知时的回退摘要预算。
-	DefaultSummaryTokens = 1500
+	//
+	// 2026-12-16 从 1500 抬到 8000：1500 对「结构化摘要 + 推理模型」不够用。
+	// 摘要请求现在与主请求对齐思考档位（reasoning_effort=high 才能复用前缀缓存），
+	// 而 reasoning 与正文共用 max_tokens —— 实测 900 轮难例下 mt=1500 有 2/4 次
+	// 撞上 finish_reason=length，其中一次正文 0 字符（预算全被 reasoning 吃光）。
+	// 抬高上限本身不花钱：计费只看真实输出，只是给模型留出写完整摘要的余量。
+	// （对齐 DS Harness：其 maxTokens 默认 = headroomTokens = 65536。）
+	DefaultSummaryTokens = 8000
 	// MaxSummaryTokensCap 摘要预算硬上限，避免个别模型 output limit 过大而浪费。
 	MaxSummaryTokensCap = 8000
+	// minSummaryTokens 摘要预算保底：模型 output limit 很小时也不低于它
+	// （再低摘要写不完整；但仍会被模型自己的 limit 截住，见 EffectiveSummaryTokens）。
+	minSummaryTokens = 1500
 )
 
 // EffectiveSummaryTokens 计算摘要请求的输出预算。
@@ -52,10 +62,14 @@ func EffectiveSummaryTokens(modelMaxOutput, configured int) int {
 	if modelMaxOutput <= 0 {
 		return DefaultSummaryTokens
 	}
-	// 取模型 output limit 的一半，但不低于默认值、不高于硬上限。
+	// 取模型 output limit 的一半，但不低于保底值、不高于硬上限，
+	// 也绝不越过模型自己的 output limit（否则上游直接 400）。
 	budget := modelMaxOutput / 2
-	if budget < DefaultSummaryTokens {
-		return DefaultSummaryTokens
+	if budget < minSummaryTokens {
+		budget = minSummaryTokens
+	}
+	if budget > modelMaxOutput {
+		budget = modelMaxOutput
 	}
 	return min(budget, MaxSummaryTokensCap)
 }
@@ -474,7 +488,11 @@ func (c *Compactor) CompactSegment(msgs []Message, from, to int) (SegmentResult,
 	// 自动压缩用 SummarizeSafe：摘要请求本身可能超限（上游真实上限可能远低于
 	// 用户配置的 context_window），失败时从 400 错误解析真实上限并截断重试。
 	// 修复前这里直接 c.Summarize 全量发送 → 摘要请求 400 → compact_fail。
-	summary, err := c.SummarizeSafe(toSummarize)
+	//
+	// 摘要输入前置 system（withSystemHead）：历史段从 index 1 起，system 被留在
+	// 段外，摘要请求就变成「没有 system 的消息列表」→ 与主请求的前缀从第一个
+	// 字节就分叉 → 100% miss（实测 0% vs 99%）。
+	summary, err := c.SummarizeSafe(withSystemHead(msgs, toSummarize))
 	if err != nil {
 		return res, fmt.Errorf("summarize: %w", err)
 	}
@@ -486,7 +504,7 @@ func (c *Compactor) CompactSegment(msgs []Message, from, to int) (SegmentResult,
 	// split user span：切点落在某个 user span 内部时，补一份前缀摘要。
 	if isSplitUserSpan(msgs, cut) {
 		if prefix := splitSpanPrefix(msgs, cut); len(prefix) > 0 {
-			if ps, perr := c.SummarizeSafe(prefix); perr == nil && strings.TrimSpace(ps) != "" {
+			if ps, perr := c.SummarizeSafe(withSystemHead(msgs, prefix)); perr == nil && strings.TrimSpace(ps) != "" {
 				summary = summary + "\n\n## 当前用户消息的前半段（已完成部分）\n" + strings.TrimSpace(ps)
 			}
 		}
@@ -552,7 +570,27 @@ func splitSpanPrefix(msgs []Message, cut int) []Message {
 	return msgs[start:cut]
 }
 
-// BuildSummaryInput 构造摘要模型的输入正文：序列化对话 + 累计文件清单。
+// withSystemHead 给摘要输入补上会话的 system 头（若段内还没有）。
+//
+// 为什么必须补：摘要请求要和「上一次正常请求」共享前缀缓存，system 在最前，
+// 少了它从第一字节就分叉 → 命中率 0%。CompactSegment 的段从 histStart=1 起
+// （system 之外），不补的话自动压缩永远拿不到缓存。
+//
+// 只在段内没有 system 时才补，且不修改入参（返回新切片）。
+func withSystemHead(all, seg []Message) []Message {
+	if len(all) == 0 || all[0].Role != RoleSystem {
+		return seg
+	}
+	if len(seg) > 0 && seg[0].Role == RoleSystem {
+		return seg
+	}
+	out := make([]Message, 0, len(seg)+1)
+	out = append(out, all[0])
+	out = append(out, seg...)
+	return out
+}
+
+// BuildSummaryInput 构造摘要模型的输入正文：序列化对话 + 累计文件清单。// BuildSummaryInput 构造摘要模型的输入正文：序列化对话 + 累计文件清单。
 // 由 LLM 层（llm.SummarizeMessages）调用，保证序列化与文件追踪只有一处实现。
 func BuildSummaryInput(msgs []Message) string {
 	var sb strings.Builder
