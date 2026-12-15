@@ -148,10 +148,11 @@ func ScanApp(ctx context.Context, o ScanAppOptions) (*ScanResult, error) {
 
 	// 2) begin：拿设备码与扫码 URL
 	form := url.Values{
-		"action":            {"begin"},
-		"archetype":         {"PersonalAgent"},
-		"auth_method":       {"client_secret"},
-		"request_user_info": {"open_id"},
+		"action":      {"begin"},
+		"archetype":   {"PersonalAgent"},
+		"auth_method": {"client_secret"},
+		// 同时要 tenant_brand：租户属于国际版 Lark 时靠它切域名（只问 open_id 就要不到）。
+		"request_user_info": {"open_id,tenant_brand"},
 	}
 	if o.AppName != "" {
 		form.Set("name", o.AppName)
