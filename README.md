@@ -2,9 +2,9 @@
 
 > 北斗第六星 · 双星系统 —— 主星与辅星，互为陪伴，缺一不可
 
-**当前版本：`v0.8.24`**
+**当前版本：`v0.8.25`**
 
-[![Version](https://img.shields.io/badge/version-v0.8.24-blue.svg)](#版本号从哪来)
+[![Version](https://img.shields.io/badge/version-v0.8.25-blue.svg)](#版本号从哪来)
 [![License](https://img.shields.io/badge/License-AGPL%20v3-blue.svg)](LICENSE)
 
 **开阳 (Mizar)** 是一个极简、零依赖、单文件、可自举的 AI Agent 框架。
@@ -44,6 +44,21 @@
 姊妹项目 [璇玑 (Xuanji)](https://github.com/icefairy/xuanji) 取北斗一二星（枢纽之意），负责 AI 网关汇聚与路由；Mizar 取北斗第六星（辅星相伴之意），负责 Agent 本体与自举扩展。一枢纽，一自举，同源同构。
 
 ---
+
+## v0.8.25 亮点：缓存命中率再上一台阶（模式段挪出 system、工具声明 append-only、system 段准入）
+
+- **计划/拷问模式段挪出 system**：`/plan`、`/grill` 一开关就会重建 `SystemPrompt()` →
+  `messages[0]` 变了 → system + 全部历史 + turn 的前缀一起作废。现在模式段拼进 volatile
+  （turn 之后的 user 消息），开关只改这一条；`promptModeVer` / `modeVersion()` 一并删除。
+- **index 模式工具声明 append-only**：`ActiveTools()` 原本按名字排序输出 core + 已加载工具，
+  `tool_search` 新加载一个工具会插进数组中间 → `req.Tools` 顺序重排 → tools 段（在请求最前）
+  字节变 → 前缀缓存整段失效。现在 core 固定在前、已加载按加载顺序追加在尾部，新工具只在
+  末尾长一项。
+- **system 段级「准入」**（`system_admission.go`）：首次组装的 system 在会话内冻结
+  （`messages[0]` 不再重写）；之后 `/reload` 让某段（SOUL / 用户指令 / AGENTS.md…）变化时，
+  只把变化的那几段作为「系统提示更新」追加到 volatile 后缀。
+- **命中率下跌有归因**：`CacheMissDetector` 的提示会附上「可能原因」（上下文压缩 /
+  工具或技能变更 / tool_search 加载新工具），别让用户只看到一句「前缀已失效」。
 
 ## v0.8.24 亮点：MCP 接入从「写插件」变成「改一行配置」
 
@@ -1029,7 +1044,7 @@ mizar/
 **唯一真源**：`cmd/mizar/main.go` 第 57 行
 
 ```go
-var version = "v0.8.24"
+var version = "v0.8.25"
 ```
 
 改版本**只改这一处**，其余各处要么自动派生、要么需要手动同步：
@@ -1037,7 +1052,7 @@ var version = "v0.8.24"
 | 位置 | 如何获取 | 是否需要手改 |
 |---|---|---|
 | `mizar --version` / TUI 横幅 / WebUI（顶栏、左侧栏底部、页面标题） | 二进制内置的 `version` 变量 | ❌ 自动 |
-| `Makefile` 的 `VERSION`（发布包命名 `mizar_v0.8.24-<平台>.tgz`） | `sed` 从 `main.go` 解析 | ❌ 自动 |
+| `Makefile` 的 `VERSION`（发布包命名 `mizar_v0.8.25-<平台>.tgz`） | `sed` 从 `main.go` 解析 | ❌ 自动 |
 | `/web/api/version` 与 `/web/api/me` 返回的 `version` 字段 | `server.cfg.Version` ← `versionString()` | ❌ 自动 |
 | 本 README 顶部的「当前版本」与 Version 徽章 | — | ✅ **需手改** |
 | `docs/changelog.md` 的版本标题 | — | ✅ **需手改** |

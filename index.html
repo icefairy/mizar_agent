@@ -110,7 +110,7 @@
 <body>
   <div class="container">
     <header>
-      <div class="badge">AGPL v3</div><div class="badge">v0.8.24</div>
+      <div class="badge">AGPL v3</div><div class="badge">v0.8.25</div>
       <h1>开阳 <span>Mizar</span></h1>
       <div class="tagline">北斗第六星 · 双星系统 —— 主星与辅星，互为陪伴，缺一不可。</div>
       <div class="stars">⭐ 极简 · 零依赖 · 单文件 · 可自举 AI Agent 框架</div>
@@ -159,6 +159,13 @@
     <section id="news">
       <h2>最新动态</h2>
       <div class="grid cols-2">
+        <div class="card">
+          <h3>v0.8.25 · 缓存命中率再上一台阶（模式段挪出 system、工具声明 append-only、system 段准入）</h3>
+          <p><strong>模式段挪出 system</strong>：<code>/plan</code>、<code>/grill</code> 一开关就会重建 <code>SystemPrompt()</code> → <code>messages[0]</code> 变了 → system + 全部历史 + turn 的前缀一起作废。现在模式段拼进 volatile（turn 之后的 user 消息），开关只改这一条。</p>
+          <p><strong>index 模式工具声明 append-only</strong>：<code>ActiveTools()</code> 原本按名字排序，<code>tool_search</code> 新加载一个工具会插进数组中间 → <code>req.Tools</code> 顺序重排 → tools 段（在请求最前）字节变 → 前缀缓存整段失效。现在 core 固定在前、已加载按加载顺序追加在尾部。</p>
+          <p><strong>system 段级「准入」</strong>：首次组装的 system 在会话内冻结（<code>messages[0]</code> 不再重写）；之后 <code>/reload</code> 让某段（SOUL / 用户指令 / AGENTS.md…）变化时，只把变化的那几段作为「系统提示更新」追加到 volatile 后缀。</p>
+          <p><strong>命中率下跌有归因</strong>：<code>CacheMissDetector</code> 的提示会附上「可能原因」（上下文压缩 / 工具或技能变更 / tool_search 加载新工具）。</p>
+        </div>
         <div class="card">
           <h3>v0.8.24 · MCP 接入从「写插件」变成「改一行配置」</h3>
           <p><strong>OAuth 自动授权</strong>：<code>mcp.json</code> 里加 <code>"auth": "oauth"</code>，Mizar 自己走完 401 线索 → RFC 9728 资源元数据（<strong>按规范有序 fallback</strong>）→ RFC 8414 授权服务器元数据 → 动态注册 (DCR) → PKCE S256 → 换 token → 落盘 <code>~/.mizar/mcp_oauth/&lt;server&gt;.json</code>。到期前 60s 主动 refresh，401 时刷新一次并重试。</p>
@@ -294,7 +301,7 @@
       <h2>快速开始</h2>
       <div class="code">
 <span class="cm"># 从 GitHub Release 下载 xz 预编译包（选对应平台）</span>
-curl -LO https://github.com/icefairy/mizar/releases/download/v0.8.24/mizar-linux-amd64.xz
+curl -LO https://github.com/icefairy/mizar/releases/download/v0.8.25/mizar-linux-amd64.xz
 xz -d mizar-linux-amd64.xz
 chmod +x mizar-linux-amd64
 ./mizar-linux-amd64

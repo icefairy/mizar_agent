@@ -1,4 +1,4 @@
-## [未发布] — 2026-12-15 缓存命中率：模式段挪出 system、工具声明 append-only、system 段准入
+## [v0.8.25] — 2026-12-15 缓存命中率：模式段挪出 system、工具声明 append-only、system 段准入
 
 三处会让整条 prompt 前缀缓存作废的行为：
 
