@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -33,6 +34,7 @@ import (
 	"mizar/internal/diag"
 	"mizar/internal/engine"
 	"mizar/internal/exporter"
+	"mizar/internal/gateway"
 	"mizar/internal/jobs"
 	"mizar/internal/learninggraph"
 	"mizar/internal/llm"
@@ -724,6 +726,7 @@ func main() {
 		lspBinary  = flag.String("lsp", "", "LSP 语言服务器路径 (如 gopls/tsserver，空=禁用 LSP)")
 		lspServer  = flag.Bool("lsp-server", false, "以 LSP server 模式运行 (stdio)")
 		tui        = flag.Bool("tui", true, "使用 Bubble Tea TUI 界面（默认开启，--no-tui 用经典 readline）")
+
 		// Server 模式（持久运行 daemon）
 		serve  = flag.Bool("serve", false, "启动 Server 模式（持久运行）")
 		addr   = flag.String("addr", ":3003", "Server 监听地址")
@@ -747,6 +750,13 @@ func main() {
 		taskbookDir  = flag.String("taskbook-dir", "", "任务书目录（默认 ~/.mizar/taskbooks）")
 		listTasks    = flag.Bool("tasks", false, "列出任务书、注册状态与最近运行后退出")
 		taskbookShow = flag.String("taskbook-show", "", "查看指定任务的运行记录后退出")
+
+		// IM 网关（把飞书之类第三方 IM 接进来，在聊天里驱动 Agent）
+		gwOn       = flag.Bool("gateway", false, "启动 IM 网关（飞书长连接），配置见 ~/.mizar/gateway.json")
+		gwConfig   = flag.String("gw-config", "", "网关配置文件（默认 ~/.mizar/gateway.json）")
+		gwScan     = flag.Bool("gw-scan", false, "扫码创建飞书自建应用并把凭据写进网关配置，然后退出")
+		gwScanName = flag.String("gw-scan-name", "Mizar", "扫码建应用时预填的应用名")
+		gwProbe    = flag.Bool("gw-probe", false, "只做一次凭据/连通性自检后退出（配合 -gateway 排障）")
 	)
 	// 兼容别名：-server → -serve（Go flag 无别名机制，解析前替换）
 	// 避免用户拼写 -server 时直接 flag 报错
@@ -1612,7 +1622,7 @@ func main() {
 	// 路径记忆：未指定 -session 时，自动创建新 UUID 会话（不再自动恢复 latest）
 	// 用户需显式用 -session <id> 续接历史会话
 	// （task 单次执行不自动创建，保持显式 -session 才落盘的原行为）
-	if *sessionID == "" && pathKey != "" && *task == "" && !*serve {
+	if *sessionID == "" && pathKey != "" && *task == "" && !*serve && !*gwOn && !*gwScan && !*gwProbe {
 		*sessionID = uuid.New().String()
 		log.Printf("路径记忆: 新会话 %s（当前路径）", *sessionID)
 	}
@@ -3719,6 +3729,179 @@ exit 2 = 拒绝（stderr 作为原因）；其它非零/超时 = 记日志放行
 				short = short[:8]
 			}
 			fmt.Printf("\n会话 %s: 用 mizar -session %s 续接（或 mizar -c 续接最后一次退出的会话）\n", short, *sessionID)
+		}
+		return
+	}
+
+	// IM 网关模式（在飞书等第三方 IM 里驱动 Agent）
+	if *gwScan || *gwProbe || *gwOn {
+		gwCfgPath := *gwConfig
+		if gwCfgPath == "" {
+			gwCfgPath = gateway.Path()
+		}
+		gwCfg, err := gateway.LoadConfig(gwCfgPath)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "\n❌ 网关配置读取失败 (%s): %v\n", gwCfgPath, err)
+			fmt.Fprintf(os.Stderr, "   文件内容不是合法 JSON？可以先删掉让它重新生成。\n")
+			os.Exit(1)
+		}
+		gateway.SetVersion(versionString())
+
+		// 扫码建应用：把「去开发者后台建应用 + 复制凭据」压缩成扫一次码。
+		if *gwScan {
+			ctx, cancel := ctxpkg.WithCancel(ctxpkg.Background())
+			defer cancel()
+			go func() {
+				sigCh := make(chan os.Signal, 1)
+				signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
+				<-sigCh
+				fmt.Printf("\n已取消。\n")
+				os.Exit(0)
+			}()
+			fmt.Printf("\n📱 正在向飞书申请二维码（应用名：%s）…\n\n", *gwScanName)
+			res, err := gateway.ScanApp(ctx, gateway.ScanAppOptions{
+				AppName: *gwScanName,
+				OnQR: func(u string, expiresIn int) {
+					fmt.Println("用飞书「扫一扫」下面这个二维码（约 " + strconv.Itoa(expiresIn/60) + " 分钟内有效）：")
+					fmt.Println()
+					if err := gateway.PrintQR(os.Stdout, u); err != nil {
+						fmt.Printf("二维码渲染失败（%v），请手动打开：\n", err)
+					}
+					fmt.Println(u)
+					fmt.Println("\n等待你在飞书里确认…")
+				},
+				OnStatus: func(st string) {
+					if st == "domain_switched" {
+						fmt.Println("（检测到你的租户属于国际版 Lark，已切换域名继续）")
+					}
+				},
+			})
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "\n❌ 扫码创建失败: %v\n", err)
+				os.Exit(1)
+			}
+			if gwCfg.Feishu == nil {
+				gwCfg.Feishu = &gateway.FeishuConfig{}
+			}
+			gwCfg.Feishu.AppID = res.AppID
+			gwCfg.Feishu.AppSecret = res.AppSecret
+			gwCfg.Feishu.Domain = res.Domain
+			gwCfg.Feishu.Enabled = true
+			gwCfg.Enabled = true
+			if res.OpenID != "" && !slices.Contains(gwCfg.Access.AllowedUsers, res.OpenID) {
+				gwCfg.Access.AllowedUsers = append(gwCfg.Access.AllowedUsers, res.OpenID)
+			}
+			if err := gateway.SaveConfig(gwCfgPath, gwCfg); err != nil {
+				fmt.Fprintf(os.Stderr, "\n❌ 凭据写入 %s 失败: %v\n", gwCfgPath, err)
+				os.Exit(1)
+			}
+			fmt.Printf("\n✅ 应用已创建：app_id=%s（域名 %s）\n", res.AppID, res.Domain)
+			fmt.Printf("   凭据已写入 %s（权限 600）\n", gwCfgPath)
+			if res.OpenID != "" {
+				fmt.Printf("   已把你的 user id %s 加进白名单\n", res.OpenID)
+			}
+			fmt.Println("\n   还差两步（这两步只能网页后台做，做完一劳永逸）：")
+			fmt.Println("   1) https://open.feishu.cn/app 选中这个应用 → 事件与回调 → 事件配置：")
+			fmt.Println("      订阅方式选「使用长连接接收事件」，添加事件「接收消息 im.message.receive_v1」。")
+			fmt.Println("      注意：保存时本机必须已有在线长连接，所以先起 `mizar -gateway` 再回来保存。")
+			fmt.Println("   2) 权限管理里补齐下面权限并「发布」一版（缺权限发消息会报 scope 错误）：")
+			for _, sc := range gateway.Scopes() {
+				fmt.Println("        " + sc)
+			}
+			fmt.Println("\n   然后 `mizar -gateway`，在飞书里给机器人发一句「你好」。")
+			return
+		}
+
+		// 自检：只验凭据能否取到 token，部署前排障用。
+		if *gwProbe {
+			if gwCfg.Feishu == nil || gwCfg.Feishu.AppID == "" || gwCfg.Feishu.AppSecret == "" {
+				fmt.Fprintf(os.Stderr, "\n❌ 未配置飞书凭据。先跑 `mizar -gw-scan` 扫码建应用，")
+				fmt.Fprintf(os.Stderr, "   或在 %s 里写 feishu.app_id / feishu.app_secret\n", gwCfgPath)
+				os.Exit(1)
+			}
+			ad := gateway.NewFeishu(gwCfg.Feishu, gwCfg.Feishu.Domain, nil, log.Printf)
+			ctx, cancel := ctxpkg.WithTimeout(ctxpkg.Background(), 20*time.Second)
+			defer cancel()
+			if err := ad.Probe(ctx); err != nil {
+				fmt.Fprintf(os.Stderr, "\n❌ 飞书凭据自检失败: %v\n", err)
+				os.Exit(1)
+			}
+			fmt.Printf("\n✅ 飞书凭据可用（app_id=%s, 域名 %s）\n", gwCfg.Feishu.AppID, gwCfg.Feishu.Domain)
+			fmt.Printf("   配置：%s\n", gwCfg.Summary())
+			return
+		}
+
+		if !gwCfg.Ready() {
+			fmt.Fprintf(os.Stderr, "\n❌ 网关没有可用平台（%s）\n", gwCfgPath)
+			fmt.Fprintf(os.Stderr, "   先跑 `mizar -gw-scan` 扫码建一个飞书自建应用，")
+			fmt.Fprintf(os.Stderr, "   或在配置里手写 feishu.app_id / feishu.app_secret\n")
+			os.Exit(1)
+		}
+		// 网关专属工作目录：Agent 的 read/write/bash 都在这个目录里操作。
+		// 默认沿用启动目录；配置里指向某个仓库，就能「在群里让 Agent 改那个项目」。
+		if gwCfg.WorkDir != "" {
+			gwWd := gwCfg.WorkDir
+			if abs, err := filepath.Abs(gwWd); err == nil {
+				gwWd = abs
+			}
+			if _, err := os.Stat(gwWd); err != nil {
+				fmt.Fprintf(os.Stderr, "\n❌ 网关 workdir 不可用 (%s): %v\n", gwWd, err)
+				os.Exit(1)
+			}
+			a.WorkDir = gwWd
+			wd = gwWd
+		}
+		gwStore := session.New(sessAbs)
+		if key := session.EncodePathKey(wd); key != "" {
+			gwStore = gwStore.Scoped(key)
+		}
+		gw := gateway.New(gateway.Options{
+			Template: a,
+			Store:    gwStore,
+			Config:   gwCfg,
+			Version:  versionString(),
+			Logf:     log.Printf,
+		})
+		// 提问通路接到聊天里：模型问「用哪个分支」时，问题会发到当前在跑的那个会话，
+		// 用户回个数字就继续（三处通路都走同一个入口）。
+		builtins.SetAskUser(gw.AskUser)
+		if a.Permission != nil {
+			a.Permission.SetAskUser(gw.AskUser)
+		}
+		agent.SetPlanAskUser(gw.AskUser)
+		gwAd := gateway.NewFeishu(gwCfg.Feishu, gwCfg.Feishu.Domain, func(in gateway.Inbound) { _ = gw.Handle(in) }, log.Printf)
+		gw.Register(gwAd)
+		// 后台作业/通知改走 IM（配了主渠道才接，否则保持原行为）
+		if gwCfg.Feishu.HomeChannel != "" {
+			registerUINotice(func(_, text string) { _ = gw.NotifyHome(text) })
+		}
+		// 风险提示：IM 是「隔着网络发指令」，而出厂权限模式是 auto（全放行）。
+		// 放行全租户成员 + 全放行 = 整个企业里任何人都能让这台机器跑任意命令。
+		if gwCfg.Access.AllowAll && a.Permission != nil && a.Permission.Mode() == agent.PermAuto {
+			fmt.Printf("\n⚠️  高风险组合：access.allow_all=true 且权限模式 auto（全放行）。\n")
+			fmt.Printf("    这意味着企业里任何人都能让这台服务器执行命令。建议二选一：\n")
+			fmt.Printf("      · 只放行自己：在 %s 的 access.allowed_users 里填 open_id，并关掉 allow_all\n", gwCfgPath)
+			fmt.Printf("      · 收紧权限：mizar 里 /permission default（写类与 bash 危险命令会先在聊天里问你）\n\n")
+		}
+		fmt.Printf("\n✅ IM 网关正在运行：%s\n", gwCfg.Summary())
+		fmt.Printf("   工作目录: %s\n", wd)
+		fmt.Printf("   会话历史: %s（飞书里 /id 看会话 id，回服务器 mizar -session <id> 可续接）\n", sessAbs)
+		fmt.Printf("   机器人只回白名单用户；任务跑着时直接发消息=实时纠正，/stop 停止，/help 看指令\n")
+		fmt.Printf("   Ctrl+C 停止\n\n")
+		gwCtx, gwCancel := ctxpkg.WithCancel(ctxpkg.Background())
+		go func() {
+			sigCh := make(chan os.Signal, 1)
+			signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
+			<-sigCh
+			fmt.Printf("\n⏹ 收到退出信号，正在关闭网关…\n")
+			gwCancel()
+			time.Sleep(300 * time.Millisecond) // 给在途投递一点收尾时间
+			fmt.Printf("✓ 已退出\n")
+			os.Exit(0)
+		}()
+		if err := gw.Serve(gwCtx); err != nil {
+			fmt.Fprintf(os.Stderr, "\n❌ 网关异常退出: %v\n", err)
+			os.Exit(1)
 		}
 		return
 	}

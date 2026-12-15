@@ -1,3 +1,32 @@
+## [未发布] — 2026-12-15 IM 网关：把 Mizar 接进飞书，在聊天里驱动 Agent
+
+新增 `internal/gateway`（+ `mizar -gateway / -gw-scan / -gw-probe`），参照 Hermes 的
+messaging gateway（`gateway/platforms/*` + 会话路由）按零依赖约束精简实现。
+
+- **飞书长连接（WSS），不用 webhook**：内网/离线单文件部署拿不到公网回调地址。
+  帧协议（proto2 `pbbp2.Frame`）手写编解码（`feishu_frame.go`，不为此引入
+  `google.golang.org/protobuf`），并用官方 SDK 生成的字节做黄金样本测试——字节不对
+  官方服务端不认。
+- **三条不 ACK 就会重复回答的硬约束**：3 秒内 ACK 且 ACK 是「入站帧原样回传 + 换 payload」；
+  因此出站全部走**异步、按会话串行**的发送队列，入站链路不做阻塞 IO；
+  事件按 `message_id` 做 LRU 幂等（飞书是至少一次投递，重推会让 Agent 把任务再跑一遍）。
+- **会话路由**：私聊一人一条、群聊默认「群+人」各一条；一个会话一个 worker（同会话严格
+  串行，不同会话并发，全局上限 `max_concurrent`）。会话历史写进与 CLI **同一套** jsonl，
+  在飞书里聊的会话回服务器 `mizar -session <id>` 可原样续接（`/id` 打印 id）。
+- **忙时不丢消息**：正在跑任务时发的消息先尝试 steer（实时纠正，当前这步做完即生效），
+  纠正槽位被占才排队并回执。`/stop` `/new` `/status` `/id` `/help` 绕过排队守卫——
+  否则任务跑着时 `/stop` 掉进队列、跑完才生效，等于没用（同 Hermes 的「两道守卫」教训）。
+- **准入默认收紧**：白名单为空且未开 `allow_all` 时只回一句「未授权」（第一次才回，不刷屏）；
+  群聊默认必须 @ 机器人。`allow_all` + 出厂 `permission_mode=auto` 是高危组合，启动时打印警告。
+- **扫码建应用**（`-gw-scan`）：走官方 SDK 同一套设备码 HTTP 协议，终端渲染二维码，
+  扫完自动把 app_id/secret 写进 `~/.mizar/gateway.json`（0600）并把自己填进白名单。
+- **`ask_user_question` 打通到聊天**：模型提问渲染成文字选项，回序号或自由文本都行
+  （answers 用 `value` 字段——权限门禁与 ask_user_question 都按 value 取值，写错会被判成没答）。
+
+测试：`internal/gateway` 新增 40+ 用例（协议编解码黄金样本、分片重组乱序、入站解析、
+路由/去重/准入/排队/并发/命令/历史落盘/提问通路），`go test -race` 通过。
+文档：`docs/im-gateway.md`，README 新增 6.5 节。
+
 ## [v0.8.25] — 2026-12-15 缓存命中率：模式段挪出 system、工具声明 append-only、system 段准入
 
 三处会让整条 prompt 前缀缓存作废的行为：

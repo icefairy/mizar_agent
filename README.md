@@ -568,6 +568,30 @@ curl -X POST localhost:3003/admin/switch -d '{"service":"ws","enabled":false}' \
   -H "Authorization: Bearer your-token"
 ```
 
+### 6.5 IM 网关模式（在飞书里驱动 Agent）
+```bash
+mizar -gw-scan     # 终端出二维码，飞书扫一扫 → 自建应用 + 凭据自动落 ~/.mizar/gateway.json
+mizar -gateway     # 起网关（飞书后台「事件配置」选长连接并保存，需先有在线连接）
+mizar -gw-probe    # 只验凭据通不通，不启动网关
+```
+
+发一条消息给机器人 = 让服务器上这个目录里的 Agent 干活；结果回到聊天里。
+
+| 能力 | 说明 |
+|---|---|
+| 连接方式 | **飞书长连接（WSS）**，不需要公网回调地址、不需要验签解密——内网/离线可用 |
+| 会话隔离 | 私聊一人一条；群聊默认按「群 + 人」各一条（可配成整群共享） |
+| 与 CLI 同历史 | 会话写进 `~/.mizar/sessions/`，飞书里聊的，回服务器 `mizar -session <id>` 接着聊（`/id` 打印 id） |
+| 实时纠正 | 任务跑着时直接发消息就注入当前循环；纠正槽位满了才排队，两条路都不丢消息 |
+| 指令 | `/status` `/stop` `/new` `/id` `/help` |
+| 准入 | `access.allowed_users` 白名单（默认只回白名单用户）；群聊默认必须 @ 机器人 |
+| 主动推送 | 配 `feishu.home_channel` 后，后台作业/通知可推到指定会话 |
+
+> 📖 完整说明（协议约束、配置项、飞书应用要求、已知边界）：[`docs/im-gateway.md`](docs/im-gateway.md)
+
+⚠️ **和别的机器人框架别共用同一个 app_id**：飞书同一应用的消息只投给随机一个连接，
+两个框架同时跑会互相抢消息（和 Hermes 的飞书渠道共用应用时尤其容易踩）。
+
 ### 7. 会话记忆（Path-Scoped）
 - 按工作目录自动恢复/创建会话（类似 Pi 的 path-scoped session memory）
 - JSONL 格式会话日志：追加 / 加载 / 列表 / 删除 / 续接
