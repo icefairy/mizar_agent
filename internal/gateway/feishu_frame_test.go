@@ -346,3 +346,27 @@ func TestServiceIDFrom(t *testing.T) {
 		t.Fatalf("缺 service_id 应为 0: %d", got)
 	}
 }
+
+// 一键授权链接：用户在浏览器点一次确认即可批量开通权限（即时生效，无需发版）。
+// 链接打不开/格式错，用户就得回控制台逐项勾选——这是「扫码后还要手动设置」的主要残留。
+func TestAuthLinkFormat(t *testing.T) {
+	got := AuthLink("cli_abc", "feishu", nil)
+	want := "https://open.feishu.cn/app/cli_abc/auth?q=" +
+		"im:message,im:message:send_as_bot,im:message.group_at_msg,im:chat:readonly" +
+		"&op_from=openapi&token_type=tenant"
+	if got != want {
+		t.Fatalf("授权链接格式错:\n got=%s\nwant=%s", got, want)
+	}
+	// 国际版换域名
+	if !strings.HasPrefix(AuthLink("cli_x", "lark", nil), "https://open.larksuite.com/app/cli_x/auth?") {
+		t.Fatalf("lark 域名应换: %s", AuthLink("cli_x", "lark", nil))
+	}
+	// 域名大小写/空白容错
+	if !strings.HasPrefix(AuthLink("cli_x", " LARK ", nil), "https://open.larksuite.com/") {
+		t.Fatalf("域名容错: %s", AuthLink("cli_x", " LARK ", nil))
+	}
+	// 显式传 scope 优先
+	if got := AuthLink("cli_x", "feishu", []string{"im:message"}); !strings.Contains(got, "q=im:message&") {
+		t.Fatalf("显式 scope 应优先: %s", got)
+	}
+}

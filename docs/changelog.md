@@ -20,6 +20,8 @@ messaging gateway（`gateway/platforms/*` + 会话路由）按零依赖约束精
   群聊默认必须 @ 机器人。`allow_all` + 出厂 `permission_mode=auto` 是高危组合，启动时打印警告。
 - **扫码建应用**（`-gw-scan`）：走官方 SDK 同一套设备码 HTTP 协议，终端渲染二维码，
   扫完自动把 app_id/secret 写进 `~/.mizar/gateway.json`（0600）并把自己填进白名单。
+  建完直接打印**一键授权链接**（`/app/{appId}/auth?q=scope1,scope2,...`）——点一次确认即批量开通
+  所需权限、即时生效（自建应用无审批节点，**无需发版**），把「手动逐项勾选权限」也省了。
 - **`ask_user_question` 打通到聊天**：模型提问渲染成文字选项，回序号或自由文本都行
   （answers 用 `value` 字段——权限门禁与 ask_user_question 都按 value 取值，写错会被判成没答）。
 

@@ -3800,14 +3800,17 @@ exit 2 = 拒绝（stderr 作为原因）；其它非零/超时 = 记日志放行
 			if res.OpenID != "" {
 				fmt.Printf("   已把你的 user id %s 加进白名单\n", res.OpenID)
 			}
-			fmt.Println("\n   还差两步（这两步只能网页后台做，做完一劳永逸）：")
-			fmt.Println("   1) https://open.feishu.cn/app 选中这个应用 → 事件与回调 → 事件配置：")
-			fmt.Println("      订阅方式选「使用长连接接收事件」，添加事件「接收消息 im.message.receive_v1」。")
-			fmt.Println("      注意：保存时本机必须已有在线长连接，所以先起 `mizar -gateway` 再回来保存。")
-			fmt.Println("   2) 权限管理里补齐下面权限并「发布」一版（缺权限发消息会报 scope 错误）：")
+			fmt.Println("\n   还差两步：")
+			fmt.Println("   1) 权限：点下面这个链接，一次确认即可批量开通所需权限（即时生效，无需发版）：")
+			fmt.Println("      " + gateway.AuthLink(res.AppID, res.Domain, nil))
+			fmt.Println("      （缺权限发消息会报 scope 错误；链接打不开时手动到权限管理勾选：")
 			for _, sc := range gateway.Scopes() {
 				fmt.Println("        " + sc)
 			}
+			fmt.Println("      ）")
+			fmt.Println("   2) 事件订阅：https://open.feishu.cn/app 选中这个应用 → 事件与回调 → 事件配置：")
+			fmt.Println("      订阅方式选「使用长连接接收事件」，添加事件「接收消息 im.message.receive_v1」→ 保存。")
+			fmt.Println("      注意：保存时本机必须已有在线长连接，所以先起 `mizar -gateway` 再回来保存。")
 			fmt.Println("\n   然后 `mizar -gateway`，在飞书里给机器人发一句「你好」。")
 			return
 		}

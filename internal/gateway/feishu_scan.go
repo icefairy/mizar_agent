@@ -48,6 +48,28 @@ var feishuScopes = []string{
 // Scopes 返回所需权限清单（文档与诊断输出用）。
 func Scopes() []string { return append([]string{}, feishuScopes...) }
 
+// AuthLink 生成「一键授权」链接：用户在浏览器点一次确认即可批量开通
+// 权限 scope，**即时生效**，无需发版（自建应用场景下开发者和管理员是同一人，
+// 没有额外审批节点）。
+//
+// 链接格式（飞书官方支持）：
+//
+//	https://open.feishu.cn/app/{appId}/auth?q=scope1,scope2,...&op_from=openapi&token_type=tenant
+//
+// 这是把「去开发者后台逐项勾选权限」压缩成「点一次链接」的关键一步——
+// 手动勾选容易漏（漏一个 scope 发消息就报 99991672），链接一次全开。
+func AuthLink(appID, domain string, scopes []string) string {
+	if len(scopes) == 0 {
+		scopes = feishuScopes
+	}
+	base := feishuBases["feishu"]
+	if strings.ToLower(strings.TrimSpace(domain)) == "lark" {
+		base = feishuBases["lark"]
+	}
+	return fmt.Sprintf("%s/app/%s/auth?q=%s&op_from=openapi&token_type=tenant",
+		base, appID, strings.Join(scopes, ","))
+}
+
 // ScanResult 扫码建应用的产物。
 type ScanResult struct {
 	AppID     string
