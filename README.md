@@ -482,7 +482,7 @@ Unix 有 bracketed paste，粘贴本来就是整段处理，不受影响。
 | `memory.ts` / `memory_hmem.ts` | `mem_*` | 长期记忆（见下节，二选一） |
 | `skill_market.ts` | `market_skill_*` + `/market` | 云技能市场（SkillHub，免鉴权）：`/market <关键词>` 搜到带编号清单 → `/market install <编号>` 装到 `~/.mizar/skills/` |
 
-- **内置资产自动释放**：以上插件与技能（交接 / 记忆 / 数据库 / 浏览器）用 `go:embed` 内嵌，**首次运行自动释放**到 `~/.mizar`，**只补缺不覆盖**（保护用户修改），`--no-assets` 可关闭。
+- **内置资产自动释放**：以上插件与技能（交接 / 记忆 / 数据库 / 浏览器 / mizar-config）用 `go:embed` 内嵌，**首次运行自动释放**到 `~/.mizar`，**只补缺不覆盖**（保护用户修改），`--no-assets` 可关闭。
 
 ### 4.1 记忆后端（本地 SQLite / HMEM 服务端，二选一）
 
@@ -548,6 +548,26 @@ index 模式下的具体规则：
 - 定位支持简写：`edit/patch/delete {"name":"docker-ops"}` 自动在分类目录里找；也可写 `devops/docker-ops`
 - 分类目录本身不含 SKILL.md，不会被误当成技能；删空技能后自动清理空分类目录
 - 不传 `category` 时行为与旧版完全一致（落到顶层 `~/.mizar/skills/<name>/SKILL.md`）
+
+**内置技能 `mizar-config`（配置自己的真相）**
+
+agent 运行时看不到源码，被问「怎么配 mizar / 飞书网关要哪些字段」时只能猜——而写错的
+字段名会被 JSON 静默忽略（改完不生效还查不出原因）。`internal/assets/skills/mizar-config/SKILL.md`
+内嵌进二进制、随启动释放到 `~/.mizar/skills/`，内容就是一份**可照抄的配置手册**：
+
+- `~/.mizar/` 全部配置文件地图（config.json / gateway.json / mcp.json / AGENTS.md / taskbooks…）
+- `config.json` 字段表（LLM 连接、运行行为、注入与记忆、Web UI、hooks）、`/config` 的 22 个设置项
+- `gateway.json` 字段表 + `FEISHU_*` 环境变量（含从 Hermes `.env` 迁移的字段映射与「别共用 app_id」的告警）
+- `mcp.json` 字段表、命令行开关表、斜杠命令表、任务书格式、排障表
+- 配方：jq 改配置、从别的 agent 迁移、改完要重启这类容易踩的点
+
+系统提示里另有一段指路（`selfConfigGuide()`），只讲「配置在哪、字段表看哪个技能」约 8 行，
+正文按相关性注入不常驻上下文。
+
+⚠ **项目规则：功能有较大变动时必须同步更新这个技能**（新增/改名配置字段、命令行开关、
+斜杠命令、环境变量、`/config` 设置项、配置生效方式）。`internal/assets/skill_config_drift_test.go`
+把技能里点名的字段逐条对照结构体 json tag（并用 `DisallowUnknownFields` 校验技能里的
+gateway.json 示例），**字段改名后测试会红**——那是提醒你更新技能，不要改测试迁就。
 
 ### 6. Server 模式（持久运行 + 三种接入协议）
 ```bash

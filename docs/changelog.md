@@ -1,3 +1,36 @@
+## [未发布] — 2026-12-16 内置技能 `mizar-config`：让 agent 不看源码也能配 mizar 自己
+
+问题：agent 运行时看不到源码。用户问「怎么配 mizar / 飞书网关要哪些字段 / 从别的 agent
+的配置里读 app_id 怎么填」时，它只能猜字段名——而**写错的键会被 JSON 静默忽略**
+（解析宽容），改完不生效还查不出原因。
+
+做法：新增内置技能 `internal/assets/skills/mizar-config/SKILL.md`（随 `go:embed all:skills`
+打进二进制、首次运行释放到 `~/.mizar/skills/`），把「配置真相」写成可照抄的手册：
+
+- `~/.mizar/` 全部配置文件地图（config.json / gateway.json / mcp.json / AGENTS.md /
+  SOUL.md / skills / extensions / prompts / taskbooks / sessions / logs / mcp_oauth …）
+- `config.json` 字段表：LLM 连接（base_url/api_key/model/context_window/max_output/
+  api_mode/thinking_level/thinking_style/providers）、运行行为（max_steps/retry_*/
+  permission_mode/security_redact/diag_log/shell/mouse/image_read）、注入与记忆
+  （skill_inject_mode/tool_inject_mode/memory_enabled/skill_evolution/skill_stats_*）、
+  Web UI、hooks（pre_tool_use 的 deny/rewrite 协议）
+- `gateway.json` 字段表 + `FEISHU_*` 环境变量（env > 文件），含**从 Hermes `.env`
+  迁移的字段映射表**（`FEISHU_APP_ID`→`feishu.app_id` 等）与「别和别的框架共用
+  同一个 app_id（飞书只把消息投给随机一个连接）」的告警
+- `mcp.json` 字段表、命令行开关表、斜杠命令表、任务书格式、排障表（改了没生效的 6 种原因）
+- 配方：jq 改配置、从别的 agent 迁移、改完要重启（`/config` 例外）
+
+配套：系统提示新增 `selfConfigGuide()`（`cmd/mizar/main.go`，约 8 行）只做指路——
+「配置都在 ~/.mizar/、字段名照抄别自创、字段表看技能 mizar-config」。正文按相关性注入，
+不常驻上下文。
+
+防漂移：`internal/assets/skill_config_drift_test.go` 把技能里点名的字段逐条对照
+`config.Config` / `gateway.Config` / `FeishuConfig` / `AccessConfig` / `SessionConfig` /
+`engine.MCPServerConf` / `WebConfig` 的 json tag；技能里的 gateway.json 示例用
+`json.Decoder.DisallowUnknownFields()` 解析（写错字段名直接红）；配方里的 jq 字段名
+也对照 config.Config。**项目规则：功能有较大变动必须同步更新这个技能**，
+测试红了是提醒更新技能，不要改测试迁就。
+
 ## [未发布] — 2026-12-16 摘要请求前缀对齐主请求（压缩从「0 命中」变 99%）
 
 现象：`/compact` 一次 54 万 token 的摘要请求 `prompt_cache_hit_tokens=0`，单次 0.548 元，

@@ -1998,6 +1998,9 @@ func main() {
 	if g := mcpPromptGuide(mcpConfs); g != "" {
 		a.System += g
 	}
+	// 自身配置指路段：agent 看不见源码时，也要知道「自己的配置在哪、字段表在哪」。
+	// 内容本体在内置技能 mizar-config（按相关性注入，省 token），这里只负责指路。
+	a.System += selfConfigGuide()
 	a.VerboseLog = func(msg string) { log.Print(msg) }
 	// Prompt Templates：~/.mizar/prompts/*.md + 项目 .mizar/prompts/*.md
 	promptReg := prompts.NewRegistry()
@@ -4308,7 +4311,23 @@ exit 2 = 拒绝（stderr 作为原因）；其它非零/超时 = 记日志放行
 }
 
 // mcpNames 返回 MCP server 名列表（日志用）。
-// mcpPromptGuide 生成系统提示里的「MCP 能力」段。
+// selfConfigGuide 生成系统提示里的「自身配置」指路段。
+//
+// 为什么需要：agent 运行时看不到源码，被问「怎么配 mizar / 网关要哪些字段」时
+// 只能猜字段名——而写错的字段会被静默忽略（JSON 解析宽容），改完不生效还查不出原因。
+// 这里只放「去哪看」的指针（约 8 行），字段表本体在内置技能 mizar-config 里，
+// 按任务相关性注入，不常驻上下文。
+func selfConfigGuide() string {
+	return "\n## Mizar 自身配置（改自己的配置前先看这里）\n\n" +
+		"配置都在 ~/.mizar/：config.json（LLM/运行设置）、gateway.json（飞书 IM 网关）、\n" +
+		"mcp.json（MCP server）、AGENTS.md（全局提示）、skills/、extensions/、taskbooks/。\n" +
+		"**字段名照抄，别自创**——写错的键会被静默忽略。改完要重启（/config 改的立即生效）。\n\n" +
+		"字段表、命令行开关、斜杠命令、环境变量与常见配方：用 read 读技能\n" +
+		"`~/.mizar/skills/mizar-config/SKILL.md`（或 skill 工具按名加载 mizar-config）。\n" +
+		"不确定现值时直接 cat 那个 json，别凭记忆。\n"
+}
+
+// mcpPromptGuide 生成系统提示里的「MCP 能力」段。// mcpPromptGuide 生成系统提示里的「MCP 能力」段。
 //
 // 为什么需要它：MCP server 的工具不会出现在 agent 的工具列表里，只能经 mcp_call
 // 元工具转发。若不在系统提示里点名，模型往往看不见这些能力——或者看见旁边还有

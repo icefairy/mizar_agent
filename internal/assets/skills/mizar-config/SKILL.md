@@ -1,0 +1,317 @@
+---
+name: mizar-config
+description: Use when 要查看/修改 Mizar 自身的配置（~/.mizar/ 下的 config.json、gateway.json、mcp.json、hooks、任务书、提示词），或用户提到「配置 mizar」「接飞书网关」「改设置项」「从别的工具迁移配置过来」时——Mizar 自身配置字段表、命令行开关、斜杠命令、环境变量与配方。
+---
+
+# Mizar 自身配置（不看源码也能配）
+
+**你没有源码可读时，这份表就是 Mizar 的配置真相**。改配置前先读这里，不要猜字段名。
+
+三条铁律：
+
+1. **字段名照抄，别自创**。写错名字的字段会被**静默忽略**（JSON 解析宽容），你会以为改生效了。
+2. **改完要重启**（`config.json` / `gateway.json` 只在启动时读）。例外：`/config` 斜杠命令改的设置项立即生效并持久化。
+3. **别覆盖用户已有的其它字段**。用 read 读全文 → 只改目标字段 → 写回；改前 `cp x.json x.json.bak`。
+
+不确定某个字段现在什么值时，直接读文件，别凭记忆：
+
+```bash
+cat ~/.mizar/config.json     # LLM 与运行设置
+cat ~/.mizar/gateway.json    # IM 网关（飞书）
+cat ~/.mizar/mcp.json        # MCP server
+```
+
+---
+
+## 1. 配置文件地图（全部在 `~/.mizar/`，`MIZAR_HOME` 可覆盖根目录）
+
+| 路径 | 内容 |
+|---|---|
+| `config.json` | LLM 端点/模型、上下文窗口、思考档位、注入模式、权限、hooks、Web UI（见 §2） |
+| `gateway.json` | IM 网关（飞书长连接）配置（见 §4） |
+| `mcp.json` | MCP server 列表（见 §5） |
+| `AGENTS.md` | **全局**系统提示（跨项目常驻，写你自己的行为准则） |
+| `SOUL.md` | 人格/语气补充段 |
+| `skills/<name>/SKILL.md` | 技能（`internal/assets/skills/` 是内置的，随二进制释放；用户改过的不会被覆盖） |
+| `extensions/*.ts` | 插件（导出 `tool_*` / `command_*`，写入即热重载） |
+| `memory/MEMORY.md` | 全局结构化记忆（项目级的在 `sessions/<项目目录>/MEMORY.md`） |
+| `sessions/<项目目录>/*.jsonl` | 会话历史（一行一条消息；`titles.json` 存标题） |
+| `prompts/*.md` | Prompt 模板（`/template` 调用） |
+| `taskbooks/*.md` | 任务书（系统级定时任务，见 §7） |
+| `taskruns/<name>/*.json` | 任务书每次运行的记录 |
+| `logs/` | 诊断日志（`diag_log` 开时写这里） |
+| `mcp_oauth/<server>.json` | MCP 的 OAuth token（0600，含 refresh_token）**别手改** |
+| `gateway-sessions.json` | 网关会话索引（IM 会话 id ↔ 本机会话 id） |
+| `webui.json` | WebUI 的会话与设置（-serve 模式） |
+| `project_trust.json` | 受信任项目白名单（项目级 prompts/AGENTS.md 只在受信任时加载） |
+
+---
+
+## 2. `config.json` 字段表
+
+JSON 结构（`Config`），**只有这些键名有效**：
+
+### LLM 连接
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `base_url` | string | OpenAI 兼容端点，如 `http://127.0.0.1:3002/v1` |
+| `api_key` | string | Bearer token（可空） |
+| `model` | string | 模型名（如 `deepseek-flash`） |
+| `context_window` | int | 上下文窗口 token（压缩触发线） |
+| `max_output` | int | 模型单次输出上限（0=未知；用于摘要预算） |
+| `api_mode` | string | `chat`（默认）｜`responses`（OpenAI Responses API） |
+| `thinking_level` | string | `auto`｜`off`｜`low`｜`medium`｜`high`｜`xhigh`｜`max` |
+| `thinking_style` | string | `effort`（默认，只发 `reasoning_effort`）｜`both`｜`thinking`｜`none` |
+| `user_agent` | string | 自定义 UA（空=Go 默认） |
+| `providers` | array | 供应商收藏夹，每项 `{name, base_url, api_key, model, context_window}` |
+| `active_provider` | string | 当前生效的 provider 名 |
+
+### 运行行为
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `max_steps` | int | 单轮最大循环步数（0=默认 60） |
+| `retry_max_retries` | int | LLM 失败重试次数（默认 2；**0 = 不重试**） |
+| `retry_base_delay_ms` | int | 重试初始退避毫秒（默认 1000） |
+| `permission_mode` | string | `auto`（默认全放行）｜`default`（写类+危险 bash 需确认）｜`acceptEdits`｜`plan` |
+| `security_redact` | bool | 敏感信息脱敏（默认 true；**不建议关**） |
+| `diag_log` | bool | 诊断日志（默认开；排障用） |
+| `cache_miss_notice` | bool | 缓存命中率下跌提示（默认 false） |
+| `shell` | string | 命令执行器（`bash`/`sh`/`powershell`/`pwsh`/`cmd` 或可执行文件路径） |
+| `mouse` | bool | TUI 鼠标上报 |
+| `image_read` | bool | 图片作为视觉附件发送（默认 false，需多模态网关） |
+| `user_color` / `ai_color` | string | TUI 配色（默认 white / green） |
+
+### 注入与记忆
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `skill_inject_mode` | string | `index`（默认，只列相关技能 + `skill_search`）｜`full`（全量正文） |
+| `tool_inject_mode` | string | `full`（默认，全量 schema）｜`index`（核心工具 + `tool_search` 按需） |
+| `memory_enabled` | bool | 自动注入 MEMORY.md（默认 true） |
+| `skill_evolution` | bool | 技能自动沉淀（默认 true） |
+| `skill_stats_enabled` | bool | 技能使用统计+周报（默认 true） |
+| `skill_stats_top_n` | int | 周报建议禁用数（默认 10） |
+
+### Web UI（`-serve` 模式）
+
+```json
+"web": {"enabled": true, "username": "admin", "password": "xxx", "frontend_dir": ""}
+```
+`password` 为空时首次启动**随机生成并写回配置**，同时打印在启动横幅与日志（`登录密码: xxxxxxxx`）。
+
+### hooks（工具事件钩子）
+
+```json
+"hooks": {
+  "pre_tool_use":  [{"command": "python3 ~/.mizar/hooks/guard.py", "timeout_ms": 5000}],
+  "post_tool_use": [{"command": "..."}]
+}
+```
+`pre_tool_use` 可裁决：`exit 2` 或 stdout 输出 `{"decision":"deny","reason":"..."}` /
+`{"decision":"rewrite","tool":"bash","args":"..."}` / `{"decision":"allow"}`。超时默认 10s、上限 60s。
+
+### 用 `/config` 而不是手改（改这些最安全）
+
+交互里 `/config` 列出全部 22 个设置项并即时生效 + 持久化：
+
+```
+/config                          列出全部
+/config context_window 1000000   改一项
+/config thinking_level high
+/config permission_mode default
+```
+
+可改的 key：`thinking_level` `thinking_style` `api_mode` `context_window` `max_output`
+`max_steps` `retry_max_retries` `retry_base_delay_ms` `skill_evolution` `skill_stats_enabled`
+`skill_stats_top_n` `skill_inject_mode` `security_redact` `image_read` `tool_inject_mode`
+`memory_enabled` `user_agent` `cache_miss_notice` `diag_log` `permission_mode`
+`user_color` `ai_color`
+
+---
+
+## 3. 命令行开关与斜杠命令
+
+### 常用命令行开关（`mizar -h` 可查全）
+
+| 开关 | 作用 |
+|---|---|
+| `-base-url` `-api-key` `-model` | 临时覆盖 LLM 端点/凭据/模型（不写配置） |
+| `-ctx-window` | 上下文窗口 |
+| `-workdir` | 工作目录（AGENTS.md 查找起点、工具默认路径） |
+| `-session <id>` / `-c` | 续接指定会话 / 续接最后一次 |
+| `-history N` | 恢复的最大历史消息数（默认 50） |
+| `-task "..."` | 非交互单次执行 |
+| `-tui=false` | 用经典 readline 而不是 Bubble Tea TUI |
+| `-serve -addr :3005 -token xx` | 起 HTTP/WS/WebUI 服务 |
+| `-no-compact` | 禁用会话压缩 |
+| `-no-mcp` | 不初始化 MCP（不注入 `mcp_call`） |
+| `-no-assets` | 不释放内置插件/技能 |
+| `-mcp "list|add|auth|verify|..."` | 非交互执行 `/mcp` 子命令后退出 |
+| `-gateway` / `-gw-scan` / `-gw-probe` / `-gw-config` | IM 网关（见 §4） |
+| `-taskbook <name|文件>` / `-taskbook-add` / `-tasks` | 任务书（见 §7） |
+| `-export` `-export-out` | 会话导出为 HTML |
+| `-api-mode chat|responses` | 切换 LLM 协议 |
+
+### 斜杠命令（交互里）
+
+`/help` `/config` `/model` `/provider` `/session` `/sessions` `/new` `/fork` `/reset`
+`/compact` `/think` `/plan` `/grill` `/goal` `/todos` `/queue` `/stop` `/abort`
+`/skills` `/skill_search` `/template` `/tasks` `/mcp` `/plugins` `/reload` `/reload_plugins`
+`/enable_plugin` `/disable_plugin` `/permission` `/hooks` `/trust` `/search` `/export`
+`/handoff` `/subagents` `/chat` `/apikey` `/save` `/color` `/mouse` `/quit`
+
+---
+
+## 4. `gateway.json` —— IM 网关（飞书长连接）
+
+```json
+{
+  "enabled": true,
+  "workdir": "/data/codes/myproject",
+  "max_concurrent": 4,
+  "access": {"allow_all": false, "allowed_users": ["ou_xxx"], "group_require_mention": true},
+  "session": {"group_per_user": true, "ack_after_seconds": 25},
+  "feishu": {
+    "enabled": true,
+    "app_id": "cli_xxx",
+    "app_secret": "xxx",
+    "domain": "feishu",
+    "home_channel": "oc_xxx",
+    "base_url": ""
+  }
+}
+```
+
+| 字段 | 说明 |
+|---|---|
+| `enabled` | 总开关（默认 false，显式 opt-in） |
+| `workdir` | 网关里 Agent 的工作目录 |
+| `max_concurrent` | 并发轮数上限（默认 4） |
+| `access.allow_all` | 放行所有人（⚠ 与 `permission_mode=auto` 组合高危，启动会警告） |
+| `access.allowed_users` | 白名单（飞书 open_id）；空且未开 allow_all 时只回一句「未授权」 |
+| `access.group_require_mention` | 群聊必须 @ 机器人（默认 true） |
+| `session.group_per_user` | 群聊按「群+人」隔离上下文（默认 true） |
+| `session.ack_after_seconds` | 跑超过 N 秒先回一句进度（默认 25，0=关） |
+| `feishu.domain` | `feishu`（国内）｜`lark`（国际版） |
+| `feishu.home_channel` | 主动推送目标 chat_id（可空） |
+| `feishu.base_url` | 专有云/私有化覆盖开放平台域名 |
+
+**环境变量优先于文件**（变量名沿用 Hermes 的 `FEISHU_*`）：
+`FEISHU_APP_ID` `FEISHU_APP_SECRET` `FEISHU_DOMAIN` `FEISHU_HOME_CHANNEL`
+`FEISHU_ALLOWED_USERS`（逗号分隔） `FEISHU_ALLOW_ALL_USERS`
+
+### 起网关的正确顺序
+
+```bash
+mizar -gw-scan     # 扫码建应用（PersonalAgent 模板会自动配好权限/事件订阅/长连接）→ 凭据落盘 + 自检
+mizar -gw-probe    # 随时自检：凭据 / 机器人身份 / 长连接 三项打勾
+mizar -gateway     # 起网关
+```
+
+### ⚠ 别和别的框架共用同一个 app_id
+
+飞书同一应用最多 50 条长连接，消息**只投给随机一个**连接。和 Hermes / 别的机器人共用
+`app_id` = 两边抢消息、各丢一半。**要新扫一个应用**（`mizar -gw-scan`），只把对方的
+白名单名单/域名抄过来。
+
+### 从别的 agent 配置迁移（例：Hermes 的 `.env`）
+
+Hermes 把飞书凭据放在 `~/.hermes/.env`（各 profile 在 `~/.hermes/profiles/<name>/.env`），
+键名是 `FEISHU_APP_ID` / `FEISHU_APP_SECRET` / `FEISHU_DOMAIN` / `FEISHU_ALLOWED_USERS` /
+`FEISHU_ALLOW_ALL_USERS` / `FEISHU_GROUP_POLICY` / `FEISHU_CONNECTION_MODE`。
+
+```bash
+# 1) 先看对方有什么（别打印 secret 全文）
+grep -oE '^FEISHU_[A-Z_]+' ~/.hermes/.env | sort -u
+
+# 2) 只想抄「谁能用」这类可共享字段：直接写进 gateway.json 的 access.allowed_users
+# 3) 想抄凭据：能抄，但要知道代价 —— 见上面「别共用 app_id」。
+#    推荐做法：mizar -gw-scan 扫一个自己的应用，只把 allowed_users / domain 抄过来。
+```
+
+对应的 mizar 字段映射：
+
+| Hermes `.env` | mizar `gateway.json` |
+|---|---|
+| `FEISHU_APP_ID` | `feishu.app_id` |
+| `FEISHU_APP_SECRET` | `feishu.app_secret` |
+| `FEISHU_DOMAIN` | `feishu.domain` |
+| `FEISHU_ALLOWED_USERS` | `access.allowed_users`（数组，逗号拆分） |
+| `FEISHU_ALLOW_ALL_USERS` | `access.allow_all`（bool） |
+| `FEISHU_HOME_CHANNEL` | `feishu.home_channel` |
+| `FEISHU_GROUP_POLICY` | 无直接对应（`open` ≈ `access.group_require_mention=false`） |
+| `FEISHU_CONNECTION_MODE` | 无对应字段（mizar 只实现长连接） |
+
+也可以**不写文件**，直接用环境变量（`gateway.json` 留空即可，`-gateway` 启动时读环境变量）。
+
+---
+
+## 5. `mcp.json` —— MCP server
+
+```json
+{"mcp_servers": [
+  {"name": "hmem", "url": "http://192.168.1.10:8091/mcp", "auth": "oauth", "timeout": 30},
+  {"name": "sqlite", "command": "npx", "args": ["-y", "@modelcontextprotocol/sqlite"],
+   "env": {"KEY": "xxx"}}
+]}
+```
+
+字段：`name` `url`（http）｜`command`+`args`（stdio）｜`headers` `env` `timeout`（秒，默认 30）
+`auth`（`oauth`）｜`oauth.client_id` 等。
+
+**别手写**：用 `mizar -mcp "add <name> <url|command>"`，OAuth 用 `mizar -mcp "auth <name>"`，
+然后 `mizar -mcp "verify <name>"`。见技能 `mcp-connect`。
+
+---
+
+## 6. 其它常见改动配方
+
+```bash
+# 换模型/端点（不动其它字段）
+jq '.base_url="http://192.168.1.10:3001/v1" | .model="deepseek-flash"' ~/.mizar/config.json > /tmp/c.json \
+  && cp ~/.mizar/config.json ~/.mizar/config.json.bak && mv /tmp/c.json ~/.mizar/config.json
+
+# 关掉技能自动沉淀 / 改权限门禁
+jq '.skill_evolution=false' ~/.mizar/config.json > /tmp/c.json && mv /tmp/c.json ~/.mizar/config.json
+jq '.permission_mode="default"' ~/.mizar/config.json > /tmp/c.json && mv /tmp/c.json ~/.mizar/config.json
+```
+
+改完**重启 mizar**（TUI 里 `/reload` 只重载插件与配置的一部分；`/config` 改的立即生效）。
+
+---
+
+## 7. 任务书（定时任务）
+
+`~/.mizar/taskbooks/<name>.md`，frontmatter + 正文：
+
+```markdown
+---
+name: daily-report
+schedule: daily 09:00     # 也支持 "every 30m" / cron 写法
+workdir: ~/work/repo
+model: deepseek-flash
+enabled: true
+---
+检查昨天的 CI 结果，汇总失败用例写到 reports/daily.md。
+```
+
+```bash
+mizar -taskbook-add daily-report   # 注册进系统调度器（crontab / schtasks）
+mizar -tasks                       # 看列表与最近运行
+mizar -taskbook-show daily-report  # 看某次运行的输出
+```
+
+---
+
+## 8. 排障：配置改了没生效
+
+| 现象 | 原因 |
+|---|---|
+| 字段被忽略 | 字段名写错（JSON 解析宽容）→ 对照 §2 表；启动日志会打印 `Warnings` |
+| 改了没用 | 没重启（除 `/config` 外都要重启） |
+| 内置技能/插件改了不生效 | 用户改过的内置资产不会被覆盖；`--no-assets` 时压根不释放 |
+| MCP 不通 | `mizar -mcp "list"` 看 auth 状态 → `mizar -mcp "verify <name>"` |
+| 网关不通 | `mizar -gw-probe` 三项逐条看（凭据/机器人/长连接） |
+| 上下文不压缩 | `context_window` 是否配得过大；`-no-compact` 是否开了 |
