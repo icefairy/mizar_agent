@@ -1,3 +1,8 @@
+## [未发布] — 2026-12-15 缓存命中率：模式段挪出 system + index 工具声明 append-only
+
+- 模式段（plan/grill）从 system 挪到 volatile：`/plan` 开关不再重建 `messages[0]`；system 会话内 immutable。
+- index 模式工具声明 append-only：`ActiveTools()` 改 core 固定 + 已加载按加载顺序追加，新工具只在 `req.Tools` 尾部长一项。
+
 ## [未发布] — 2026-12-14 `/queue` 排队发送：TUI 里区分「插嘴」与「等这轮跑完再说」
 
 TUI 任务运行中发消息一直是「插嘴」——消息 steer 进当前循环，在下一次 LLM 调用前注入，

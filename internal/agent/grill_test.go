@@ -66,33 +66,48 @@ func TestGrillModeCustomGuidanceAndVersion(t *testing.T) {
 }
 
 // 拷问与计划模式可以叠加，且拷问段在前（需求没问清就不要先出方案）。
+//
+// 2026-12-15 起模式段在 volatile（turn 之后的 user 消息）里，不在 system：
+// 放 system 会让 /plan、/grill 开关重建 messages[0]、把全部历史前缀一起作废。
 func TestAgentPromptContainsBothModes(t *testing.T) {
 	a := newPromptTestAgent(t)
 	a.GrillMode.Enter("")
 	a.PlanMode.Enter("")
 	p := a.SystemPrompt()
-	gi, pi := strings.Index(p, "拷问模式"), strings.Index(p, "计划模式（Plan Mode）")
+	if strings.Contains(p, "拷问模式") || strings.Contains(p, "计划模式（Plan Mode）") {
+		t.Fatalf("模式段不该在 system 里（会作废整条前缀）:\n%s", p)
+	}
+	v := a.VolatilePrompt()
+	gi, pi := strings.Index(v, "拷问模式"), strings.Index(v, "计划模式（Plan Mode）")
 	if gi < 0 || pi < 0 {
-		t.Fatalf("两段都应注入: grill=%d plan=%d", gi, pi)
+		t.Fatalf("两段都应注入 volatile: grill=%d plan=%d", gi, pi)
 	}
 	if gi > pi {
 		t.Fatal("拷问段应在计划段之前")
 	}
 }
 
-// 关掉模式后 system prompt 缓存必须失效，否则模型继续按老提示跑。
-func TestSystemPromptInvalidatedOnModeExit(t *testing.T) {
+// 模式开关只改 volatile，不得改动 system 前缀（缓存友好核心）。
+func TestModeToggleKeepsSystemPrefix(t *testing.T) {
 	a := newPromptTestAgent(t)
 	plain := a.SystemPrompt()
+	plainVol := a.VolatilePrompt()
+
 	a.PlanMode.Enter("")
 	withPlan := a.SystemPrompt()
-	if plain == withPlan {
-		t.Fatal("进入计划模式后提示应变化")
+	if plain != withPlan {
+		t.Fatalf("进入计划模式后 system 必须逐字节不变（volatile 才承载模式段）\nbefore %.200q\nafter  %.200q", plain, withPlan)
 	}
+	if !strings.Contains(a.VolatilePrompt(), "计划模式（Plan Mode）") {
+		t.Fatal("进入计划模式后 volatile 应带上模式段")
+	}
+
 	a.PlanMode.Exit()
-	back := a.SystemPrompt()
-	if back == withPlan {
-		t.Fatal("退出计划模式后提示应恢复（缓存需失效）")
+	if a.SystemPrompt() != plain {
+		t.Fatal("退出计划模式后 system 仍应保持不变")
+	}
+	if a.VolatilePrompt() != plainVol {
+		t.Fatal("退出计划模式后 volatile 应回到无模式段的内容")
 	}
 }
 

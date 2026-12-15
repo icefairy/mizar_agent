@@ -97,6 +97,34 @@ func TestToolSearchLoadsTool(t *testing.T) {
 	}
 }
 
+// TestIndexToolsAppendOnly 核心不变式（2026-12-15）：index 模式下新加载的工具
+// 只能在 ActiveTools 数组的**尾部**追加，已声明那一截逐项不变。
+// 若按名字重排（旧行为），新工具会插到中间 → req.Tools 顺序变 → tools 段
+// 字节变（它在请求最前）→ 前缀缓存整段失效。
+func TestIndexToolsAppendOnly(t *testing.T) {
+	a := toolIndexTestAgent(t, ToolInjectIndex)
+	a.LoadToolForSession("kb_search_documents")
+	base := a.ActiveTools()
+	if len(base) == 0 {
+		t.Fatal("base 工具清单为空")
+	}
+
+	// anysearch 按名字排在 kb_search_documents 之前；append-only 必须落在尾部
+	a.LoadToolForSession("anysearch")
+	after := a.ActiveTools()
+	if len(after) != len(base)+1 {
+		t.Fatalf("加载一个新工具后长度应 +1，got %d want %d", len(after), len(base)+1)
+	}
+	for i, tool := range base {
+		if after[i].Name != tool.Name {
+			t.Fatalf("加载新工具后 ActiveTools[%d] 从 %s 变 %s（应 append-only，只在尾部追加）", i, tool.Name, after[i].Name)
+		}
+	}
+	if got := after[len(after)-1].Name; got != "anysearch" {
+		t.Fatalf("新加载的工具应在尾部，实际尾部=%s", got)
+	}
+}
+
 func TestToolSearchByKeyword(t *testing.T) {
 	a := toolIndexTestAgent(t, ToolInjectIndex)
 	ts := ToolSearchTool(a)

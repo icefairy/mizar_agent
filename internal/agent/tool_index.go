@@ -46,6 +46,13 @@ func IsCoreTool(name string) bool { return coreToolNames[name] }
 type toolIndexState struct {
 	mu     sync.Mutex
 	loaded map[string]bool // 已通过 tool_search 加载的工具名
+	// order 已加载工具的加载顺序（append-only）。
+	//
+	// 2026-12-15：ActiveTools 在 index 模式下把已加载工具挂在 core 段之后、按此顺序
+	// 输出。原来按名排序会让新工具插到数组中间 → req.Tools 顺序重排 → tools 段
+	// 字节变（它在请求最前）→ 前缀缓存整段失效。改成「只在尾部追加」后，已声明的
+	// 那一截逐项不变（与 dsh 的 deferLoading 增量声明同一取舍）。
+	order []string
 }
 
 // SetToolInjectMode 设置工具注入模式（full 默认 / index 按需）。
@@ -74,10 +81,14 @@ func (a *Agent) ensureToolIndex() {
 }
 
 // LoadToolForSession 把一个工具标记为本会话已加载（tool_search 成功后调用）。
+// 同时记下加载顺序：ActiveTools 用它做 append-only 的尾部追加（缓存友好）。
 func (a *Agent) LoadToolForSession(name string) {
 	a.ensureToolIndex()
 	a.toolIndex.mu.Lock()
-	a.toolIndex.loaded[name] = true
+	if !a.toolIndex.loaded[name] {
+		a.toolIndex.loaded[name] = true
+		a.toolIndex.order = append(a.toolIndex.order, name)
+	}
 	a.toolIndex.mu.Unlock()
 }
 
@@ -96,6 +107,10 @@ func (a *Agent) IsToolLoadedForSession(name string) bool {
 
 // ActiveTools 返回本次请求应发给 LLM 的工具清单。
 // full 模式 = 全量；index 模式 = 核心工具 + 本会话已加载的工具。
+//
+// index 模式的顺序是 **append-only**：core 段（按名，会话内固定）在前，
+// 已加载工具按加载顺序追加在尾部。新 tool_search 加载一个工具只在数组末尾
+// 长一项，已声明那一截的字节不变 → 请求前缀缓存不被重排打断。
 func (a *Agent) ActiveTools() []plugins.Tool {
 	if a.Plugins == nil {
 		return nil
@@ -107,9 +122,19 @@ func (a *Agent) ActiveTools() []plugins.Tool {
 	a.ensureToolIndex()
 	a.toolIndex.mu.Lock()
 	defer a.toolIndex.mu.Unlock()
+	byName := make(map[string]plugins.Tool, len(all))
 	out := make([]plugins.Tool, 0, len(all))
 	for _, t := range all {
-		if IsCoreTool(t.Name) || a.toolIndex.loaded[t.Name] {
+		byName[t.Name] = t // all 已按名排序且已滤掉禁用的工具
+		if IsCoreTool(t.Name) {
+			out = append(out, t)
+		}
+	}
+	for _, name := range a.toolIndex.order {
+		if IsCoreTool(name) {
+			continue
+		}
+		if t, ok := byName[name]; ok {
 			out = append(out, t)
 		}
 	}

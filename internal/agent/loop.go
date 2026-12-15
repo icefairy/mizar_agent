@@ -229,13 +229,12 @@ type Agent struct {
 	// 工具调用解析策略
 	callParser func(text string) (*callRequest, error)
 
-	// promptModeVer 记录构建缓存时的模式版本（计划/拷问模式 Enter/Exit 会变）。
-	// 模式开关必须让 system prompt 缓存失效，否则退出模式后模型仍按老提示跑。
-	promptModeVer uint64
-
 	// systemPromptCache 缓存 SystemPrompt() 结果。
 	// 缓存友好关键：system + 工具列表必须是字节级稳定前缀，
 	// 任何一次调用都返回完全相同的文本，否则整个前缀缓存全部失效。
+	//
+	// 2026-12-15 起 system prompt 在会话内 immutable：计划/拷问模式段已挪到
+	// volatile，只有 ReloadTools 能显式失效它。
 	systemPromptCache string
 
 	// cacheStats 系统提示词缓存命中率统计
@@ -476,12 +475,13 @@ const replyFormatSection = `
 //
 // 剩下的两层在会话内字节级稳定：
 //   - Stable：identity + 基础指令
-//   - Context：SOUL.md + 用户指令 + AGENTS.md + 工作目录 + 计划/拷问模式段
+//   - Context：SOUL.md + 用户指令 + AGENTS.md + 工作目录
 //
-// 只有计划/拷问模式开关会改变它（promptModeVer 控制失效）。
+// 计划/拷问模式段已挪到 VolatilePrompt()（2026-12-15）：模式开关只是切换
+// 用户的一句话，不该让整条 system（messages[0]）重建、把后面全部历史+turn
+// 的前缀一起作废。system 因此变成会话内 immutable，只由 ReloadTools 显式失效。
 func (a *Agent) SystemPrompt() string {
-	ver := a.modeVersion()
-	if a.systemPromptCache != "" && a.promptModeVer == ver {
+	if a.systemPromptCache != "" {
 		a.cacheStats.RecordHit()
 		return a.systemPromptCache
 	}
@@ -498,7 +498,6 @@ func (a *Agent) SystemPrompt() string {
 	sb.WriteString(replyFormatSection)
 
 	a.systemPromptCache = sb.String()
-	a.promptModeVer = ver
 	return a.systemPromptCache
 }
 
@@ -515,19 +514,27 @@ func (a *Agent) VolatilePrompt() string {
 	return a.buildVolatileSection()
 }
 
-// modeVersion 汇总影响 system prompt 的模式版本号（计划模式 + 拷问模式）。
-func (a *Agent) modeVersion() uint64 {
-	var v uint64
-	if a.PlanMode != nil {
-		v = v*31 + a.PlanMode.Version()
-	}
+// modePrompt 构建计划/拷问模式段（2026-12-15 从 system 挪到 volatile）。
+//
+// 顺序：拷问在计划之前——需求没问清就不要先出方案。
+// 这两段会随 /plan、/grill 开关变化；放 volatile（turn 之后的 user 消息）后
+// 开关只改这一条，system + 全部历史前缀仍命中。
+func (a *Agent) modePrompt() string {
+	var sb strings.Builder
 	if a.GrillMode != nil {
-		v = v*31 + a.GrillMode.Version()
+		if section := a.GrillMode.SystemSection(); section != "" {
+			sb.WriteString(section)
+		}
 	}
-	return v
+	if a.PlanMode != nil {
+		if section := a.PlanMode.SystemSection(); section != "" {
+			sb.WriteString(section)
+		}
+	}
+	return sb.String()
 }
 
-// buildContextSection 构建 context 层：SOUL.md → 用户自定义指令 → AGENTS.md → 工作目录 → 计划模式。
+// buildContextSection 构建 context 层：SOUL.md → 用户自定义指令 → AGENTS.md → 工作目录。
 // 这部分在会话内稳定，与 stable 层共同构成缓存前缀。
 func (a *Agent) buildContextSection() string {
 	var sb strings.Builder
@@ -558,18 +565,6 @@ func (a *Agent) buildContextSection() string {
 	sb.WriteString(fmt.Sprintf("\n## 命令行环境\n%s；bash 工具的 command 会交给它执行，请按其语法书写命令。"+
 		"文件读写/搜索优先用内置工具（read/write/edit/grep/find/ls），它们在任何平台行为一致，不依赖本机用户态。\n"+
 		"（可用环境变量 MIZAR_SHELL 覆盖，例如指定 Git-Bash 路径。）\n", shell.Current().Hint()))
-	// 计划模式 / 拷问模式引导（活跃时注入，退出时为空字符串）
-	// 顺序：拷问在计划之前——需求没问清就不要先出方案。
-	if a.GrillMode != nil {
-		if section := a.GrillMode.SystemSection(); section != "" {
-			sb.WriteString(section)
-		}
-	}
-	if a.PlanMode != nil {
-		if section := a.PlanMode.SystemSection(); section != "" {
-			sb.WriteString(section)
-		}
-	}
 	return sb.String()
 }
 
@@ -630,6 +625,11 @@ func (a *Agent) buildVolatileSection() string {
 				"  return \"你好, \" + args;\n" +
 				"}\n" +
 				"```\n")
+	}
+	// 计划/拷问模式段（2026-12-15 从 system 挪来）：开关只改这一条 volatile，
+	// 不再让 messages[0] 重建、带走全部历史前缀。
+	if mp := a.modePrompt(); mp != "" {
+		sb.WriteString(mp)
 	}
 	return sb.String()
 }
