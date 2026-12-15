@@ -6,27 +6,46 @@
 > 设计参照 Hermes 的 messaging gateway（`gateway/platforms/*` + 会话路由），
 > 按 Mizar 的「零依赖单二进制」约束做了精简：**没有 Python、没有 Redis、没有公网回调**。
 
-## 1. 三条命令跑起来
+## 1. 两条命令跑起来
 
 ```bash
-# 1) 扫码建应用（终端出二维码，飞书扫一扫，凭据自动写进 ~/.mizar/gateway.json）
-mizar -gw-scan
-
-# 2) 起网关（飞书后台「事件配置」要选长连接，而保存时必须有在线连接，所以先起服务）
-mizar -gateway
-
-# 3) 扫码建应用后终端会直接打印「一键授权链接」：在浏览器打开、点一次确认，
-#    所需权限即时生效（自建应用没有审批节点，无需发版）
-#    再到事件与回调 → 事件配置：订阅方式选「使用长连接接收事件」，
-#    添加事件「接收消息 im.message.receive_v1」→ 保存
-# 然后回到飞书，给机器人发一句「你好」
+mizar -gw-scan     # 终端出二维码，飞书扫一扫 → 应用已创建、凭据落盘、你的 id 进白名单
+mizar -gateway     # 起网关，然后在飞书里给机器人发一句「你好」
 ```
 
-自检（不启动网关，只验凭据通不通，部署前排障用）：
+**扫完码基本不用再去开发者后台**。`-gw-scan` 走的是 `archetype=PersonalAgent`
+设备码流程（和飞书官方 CLI 同一条路），飞书后端在建应用时就代配好了：
+
+- bot 能力、`im:message:send_as_bot` / `im:message:readonly` 等 IM 权限
+- 事件订阅 `im.message.receive_v1`（收消息）+ 几条 reaction 事件
+- 回调订阅 `card.action.trigger`、事件订阅方式 = **长连接**
+- 无需发版，创建后即可用
+
+`-gw-scan` 结束时还会自动跑一遍自检（凭据 / 机器人身份 / 长连接），如实告诉你
+「现在能不能直接用了」；能用了就只提示 `mizar -gateway`。
+
+自检随时可单跑（不改任何东西，纯问一遍）：
 
 ```bash
-mizar -gw-probe
+mizar -gw-probe    # 三项逐条打勾：凭据/tenant_token、机器人身份、长连接（事件订阅）
 ```
+
+**只有两种情况需要你去后台**（自检会明确指出是哪一种）：
+
+| 自检现象 | 原因 | 怎么办 |
+|---|---|---|
+| 凭据 ❌ | app_id/app_secret 或域名不对 | 核对凭据；国际版要 `"domain": "lark"` |
+| 长连接 ❌ 且提示 514/403 | 事件订阅方式**不是**长连接（手动建的老应用才会这样） | 见下：一次改好，以后不再动 |
+| 长连接 ❌ 且提示超限 | 同应用在线连接 > 50 | 停掉别处多余的连接 |
+
+手动建的老应用要补的（一次性，之后一劳永逸）：
+
+1. 权限：点这个链接一次确认即批量开通、**即时生效无需发版**
+   `https://open.feishu.cn/app/{appId}/auth?q=scope1,scope2,...&op_from=openapi&token_type=tenant`
+   （`mizar -gw-probe` 失败时会直接把完整链接打出来）
+2. 事件订阅：`open.feishu.cn/app` → 选中应用 → 事件与回调 → 事件配置 →
+   订阅方式选「使用长连接接收事件」+ 添加事件 `im.message.receive_v1` → 保存。
+   ⚠️ 保存那一刻本机必须已有在线长连接，所以**先 `mizar -gateway`，再回来保存**。
 
 ## 2. 为什么是长连接，不是 webhook
 
@@ -129,25 +148,15 @@ mizar -gw-probe
 
 ## 6. 飞书应用要求
 
+扫码创建（`-gw-scan`）的应用已自动满足下列全部要求，**无需手动配置**。
+下面这份清单只用于「手动建的老应用」或排查时对照：
+
 - **企业自建应用**（应用商店应用不支持长连接）
 - 事件订阅方式：**使用长连接接收事件**；订阅 **接收消息 im.message.receive_v1**
-- 权限：点 `-gw-scan` 打印的**一键授权链接**（`/app/{appId}/auth?q=scope1,scope2,...`）
-  一次确认即全部开通、**即时生效**——自建应用场景下应用开发者和管理员是同一人，
-  没有审批节点，**不需要发版**。链接打不开就手动到权限管理勾选：
-  `im:message`、`im:message:send_as_bot`、`im:message.group_at_msg`、`im:chat:readonly`
+- 权限：`im:message`、`im:message:send_as_bot`、`im:message.group_at_msg`、`im:chat:readonly`
+  （一键授权链接可批量开通，即时生效）
 - **别和别的机器人框架共用同一个 app_id**：同一应用最多 50 个连接，
   且消息只投给其中**随机一个**连接。和 Hermes 的飞书用同一个应用 = 两边抢消息。
-
-### 提问与权限确认
-
-模型用 `ask_user_question` 提问时，问题会渲染成文字选项发到**当前在跑的那个会话**，
-回序号（`2`）或自由文本都行。多会话并发时判不出归属就**不问**，退回降级文案让模型
-把选项写进正文（用户回序号即成新任务）——宁可少问，也不把 A 群的问题发到 B 群里。
-
-权限门禁（`permission_mode=default` 等）的确认走同一条通路，因此群里回
-「允许一次 / 本会话允许 / 拒绝」即可。注意 `parseAnswer` 产出的 answers 必须用
-`value` 字段：`ask_user_question` 与权限门禁都按 `value` 取值，写成别的字段名会被
-判成「没答」而 fail-safe 拒绝。
 
 ## 7. 已知边界（M1 刻意不做）
 

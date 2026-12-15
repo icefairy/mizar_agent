@@ -3800,22 +3800,45 @@ exit 2 = 拒绝（stderr 作为原因）；其它非零/超时 = 记日志放行
 			if res.OpenID != "" {
 				fmt.Printf("   已把你的 user id %s 加进白名单\n", res.OpenID)
 			}
-			fmt.Println("\n   还差两步：")
-			fmt.Println("   1) 权限：点下面这个链接，一次确认即可批量开通所需权限（即时生效，无需发版）：")
-			fmt.Println("      " + gateway.AuthLink(res.AppID, res.Domain, nil))
-			fmt.Println("      （缺权限发消息会报 scope 错误；链接打不开时手动到权限管理勾选：")
-			for _, sc := range gateway.Scopes() {
-				fmt.Println("        " + sc)
+
+			// 立刻自检：PersonalAgent 模板创建的应用，飞书后端已经代配好
+			// bot 能力、IM 权限、事件订阅和长连接方式——扫完码就能用。
+			// 这里去**验证**并如实报告，能省的配置就不让用户去后台点。
+			ad := gateway.NewFeishu(gwCfg.Feishu, gwCfg.Feishu.Domain, nil, log.Printf)
+			ctx2, cancel2 := ctxpkg.WithTimeout(ctxpkg.Background(), 25*time.Second)
+			pf := ad.Preflight(ctx2)
+			cancel2()
+			if pf.BotName != "" {
+				fmt.Printf("\n   机器人：%s（open_id %s）\n", pf.BotName, pf.BotOpenID)
 			}
-			fmt.Println("      ）")
-			fmt.Println("   2) 事件订阅：https://open.feishu.cn/app 选中这个应用 → 事件与回调 → 事件配置：")
-			fmt.Println("      订阅方式选「使用长连接接收事件」，添加事件「接收消息 im.message.receive_v1」→ 保存。")
-			fmt.Println("      注意：保存时本机必须已有在线长连接，所以先起 `mizar -gateway` 再回来保存。")
-			fmt.Println("\n   然后 `mizar -gateway`，在飞书里给机器人发一句「你好」。")
+			switch {
+			case pf.Ready():
+				fmt.Println("\n   ✅ 飞书已为这个应用自动配好：bot 能力 · 消息权限 · 事件订阅 · 长连接")
+				fmt.Println("      也就是说——不用再去开发者后台改任何东西。")
+				fmt.Println("\n   直接启动即可：")
+				fmt.Println("      mizar -gateway")
+				fmt.Println("   然后在飞书里搜索上面的机器人名，给它发一句「你好」。")
+			default:
+				if pf.TokenErr != nil {
+					fmt.Fprintf(os.Stderr, "\n   ⚠️ 凭据校验失败：%v\n", pf.TokenErr)
+				}
+				if pf.TokenOK && !pf.WSOK {
+					fmt.Printf("\n   ⚠️ 还没拿到长连接地址（%v）\n", pf.WSErr)
+					if hint := gateway.WSHint(pf.WSErr); hint != "" {
+						fmt.Printf("      原因：%s\n", hint)
+					}
+					fmt.Println("      说明事件订阅方式还没设成长连接，需要点两下（只在这一次）：")
+					fmt.Println("      1) 权限：点下面链接一次确认（即时生效，无需发版）：")
+					fmt.Println("         " + gateway.AuthLink(res.AppID, res.Domain, nil))
+					fmt.Println("      2) 事件订阅：https://open.feishu.cn/app 选中这个应用 → 事件与回调 → 事件配置：")
+					fmt.Println("         订阅方式选「使用长连接接收事件」，添加事件「接收消息 im.message.receive_v1」→ 保存")
+					fmt.Println("         （保存时本机必须已有在线长连接：先跑 mizar -gateway，再回来保存）")
+				}
+			}
 			return
 		}
 
-		// 自检：只验凭据能否取到 token，部署前排障用。
+		// 自检：凭据 / 机器人身份 / 长连接 三项全查，部署前排障用。
 		if *gwProbe {
 			if gwCfg.Feishu == nil || gwCfg.Feishu.AppID == "" || gwCfg.Feishu.AppSecret == "" {
 				fmt.Fprintf(os.Stderr, "\n❌ 未配置飞书凭据。先跑 `mizar -gw-scan` 扫码建应用，")
@@ -3823,14 +3846,27 @@ exit 2 = 拒绝（stderr 作为原因）；其它非零/超时 = 记日志放行
 				os.Exit(1)
 			}
 			ad := gateway.NewFeishu(gwCfg.Feishu, gwCfg.Feishu.Domain, nil, log.Printf)
-			ctx, cancel := ctxpkg.WithTimeout(ctxpkg.Background(), 20*time.Second)
-			defer cancel()
-			if err := ad.Probe(ctx); err != nil {
-				fmt.Fprintf(os.Stderr, "\n❌ 飞书凭据自检失败: %v\n", err)
+			ctx, cancel := ctxpkg.WithTimeout(ctxpkg.Background(), 25*time.Second)
+			pf := ad.Preflight(ctx)
+			cancel()
+			fmt.Printf("\n飞书自检（app_id=%s, 域名 %s）\n", gwCfg.Feishu.AppID, gwCfg.Feishu.Domain)
+			fmt.Printf("  凭据/tenant_token ：%s\n", tick(pf.TokenOK, pf.TokenErr))
+			fmt.Printf("  机器人身份        ：%s\n", botLine(pf))
+			if pf.TokenOK {
+				fmt.Printf("  长连接（事件订阅）：%s\n", tick(pf.WSOK, pf.WSErr))
+				if hint := gateway.WSHint(pf.WSErr); hint != "" {
+					fmt.Printf("                      → %s\n", hint)
+				}
+			} else {
+				fmt.Printf("  长连接（事件订阅）：— 凭据没通过，先修上面那项再看\n")
+			}
+			if !pf.Ready() {
+				fmt.Println("\n  → 未就绪。扫码创建（-gw-scan）的应用通常无需再配置；")
+				fmt.Println("    若这里是手动建的旧应用，按提示补权限与事件订阅：")
+				fmt.Println("    " + gateway.AuthLink(gwCfg.Feishu.AppID, gwCfg.Feishu.Domain, nil))
 				os.Exit(1)
 			}
-			fmt.Printf("\n✅ 飞书凭据可用（app_id=%s, 域名 %s）\n", gwCfg.Feishu.AppID, gwCfg.Feishu.Domain)
-			fmt.Printf("   配置：%s\n", gwCfg.Summary())
+			fmt.Printf("\n✅ 就绪，可直接 `mizar -gateway`（配置：%s）\n", gwCfg.Summary())
 			return
 		}
 
@@ -4342,4 +4378,26 @@ func findMizarDir(dir string) string {
 		}
 		dir = parent
 	}
+}
+
+// tick 打印自检项的对勾/叉号。
+func tick(ok bool, err error) string {
+	if ok {
+		return "✅ 正常"
+	}
+	if err != nil {
+		return "❌ " + err.Error()
+	}
+	return "❌ 失败"
+}
+
+// botLine 打印机器人身份行。
+func botLine(pf *gateway.PreflightResult) string {
+	if pf.BotName == "" && pf.BotOpenID == "" {
+		return "（读不到，但不影响收发）"
+	}
+	if pf.BotName == "" {
+		return pf.BotOpenID
+	}
+	return pf.BotName + "（open_id " + pf.BotOpenID + "）"
 }

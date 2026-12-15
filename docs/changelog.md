@@ -20,8 +20,12 @@ messaging gateway（`gateway/platforms/*` + 会话路由）按零依赖约束精
   群聊默认必须 @ 机器人。`allow_all` + 出厂 `permission_mode=auto` 是高危组合，启动时打印警告。
 - **扫码建应用**（`-gw-scan`）：走官方 SDK 同一套设备码 HTTP 协议，终端渲染二维码，
   扫完自动把 app_id/secret 写进 `~/.mizar/gateway.json`（0600）并把自己填进白名单。
-  建完直接打印**一键授权链接**（`/app/{appId}/auth?q=scope1,scope2,...`）——点一次确认即批量开通
-  所需权限、即时生效（自建应用无审批节点，**无需发版**），把「手动逐项勾选权限」也省了。
+  建完直接**自检**（`Preflight`：凭据/tenant_token、机器人身份、能否申请到长连接地址），
+  三项全绿就明确告诉用户「不用去开发者后台了，直接 `mizar -gateway`」——
+  `archetype=PersonalAgent` 模板创建的应用，飞书后端已代配好 bot 能力、IM scope、
+  事件订阅（`im.message.receive_v1`）与长连接方式，创建后即用、无需发版。
+  只有凭据或长连接确实不通时（手动建的老应用才会这样）才给出对应的修复步骤 +
+  一键授权链接；`WSHint` 把 514/403、连接数超限、凭据无效三类错误翻成可执行的下一步。
 - **`ask_user_question` 打通到聊天**：模型提问渲染成文字选项，回序号或自由文本都行
   （answers 用 `value` 字段——权限门禁与 ask_user_question 都按 value 取值，写错会被判成没答）。
 

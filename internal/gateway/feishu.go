@@ -151,6 +151,9 @@ func (a *FeishuAdapter) Serve(ctx context.Context) error {
 func (a *FeishuAdapter) runOnce(ctx context.Context) error {
 	wsURL, cfg, err := a.fetchEndpoint(ctx)
 	if err != nil {
+		if hint := WSHint(err); hint != "" {
+			return fmt.Errorf("获取长连接地址失败: %w\n      提示: %s", err, hint)
+		}
 		return fmt.Errorf("获取长连接地址失败: %w", err)
 	}
 	serviceID := serviceIDFrom(wsURL)
@@ -427,40 +430,12 @@ func (r *reassembler) evictLocked() {
 // 事件解析
 // ============================================================================
 
-// fetchBotOpenID 取机器人自己的 open_id（GET /open-apis/bot/v3/info）。
+// fetchBotOpenID 取机器人自己的 open_id（供 @判定用）。
 func (a *FeishuAdapter) fetchBotOpenID(ctx context.Context) (string, error) {
-	tok, err := a.tokenFor(ctx)
-	if err != nil {
-		return "", err
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, a.base+"/open-apis/bot/v3/info", nil)
-	if err != nil {
-		return "", err
-	}
-	req.Header.Set("Authorization", "Bearer "+tok)
-	resp, err := a.http.Do(req)
-	if err != nil {
-		return "", err
-	}
-	defer resp.Body.Close()
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	var out struct {
-		Code int    `json:"code"`
-		Msg  string `json:"msg"`
-		Bot  struct {
-			OpenID string `json:"open_id"`
-		} `json:"bot"`
-	}
-	if err := json.Unmarshal(raw, &out); err != nil {
-		return "", err
-	}
-	if out.Code != 0 {
-		return "", fmt.Errorf("code=%d msg=%s", out.Code, out.Msg)
-	}
-	return out.Bot.OpenID, nil
+	_, id, err := a.fetchBotIdentity(ctx)
+	return id, err
 }
 
-// handleEvent 解析一个事件 JSON，命中「收到消息」时交给 notify。
 // botOpenID 机器人自己的 open_id（未知返回空串）。
 func (a *FeishuAdapter) botOpenID() string {
 	if v, ok := a.botID.Load().(string); ok {
@@ -764,10 +739,104 @@ func (a *FeishuAdapter) tokenFor(ctx context.Context) (string, error) {
 	return out.TenantAccessToken, nil
 }
 
-// Probe 探活：取一次 token，用于启动时快速给出「凭据不对」的明确提示。
-func (a *FeishuAdapter) Probe(ctx context.Context) error {
-	_, err := a.tokenFor(ctx)
-	return err
+// PreflightResult 部署前自检结果：把「凭据能不能用 / 机器人叫什么 /
+// 长连接是否已开通」一次问清，用户不必自己猜该去哪配什么。
+type PreflightResult struct {
+	TokenOK   bool // tenant_access_token 换到了（凭据有效）
+	TokenErr  error
+	BotName   string // 机器人名（展示用）
+	BotOpenID string // 机器人 open_id（拿到后群聊 @判定才精确）
+	WSOK      bool   // 已能申请到长连接地址（事件订阅方式 = 长连接）
+	WSErr     error
+}
+
+// Ready 三项全通才认为「可以直接在飞书里发消息了」。
+func (r *PreflightResult) Ready() bool { return r.TokenOK && r.WSOK }
+
+// Preflight 逐项自检。全部只用凭据就能问出来，不需要人进后台。
+//
+// 为什么要这一步：PersonalAgent 模板扫码创建的应用，飞书后端已经代配好
+// bot 能力、IM scope、事件订阅（im.message.receive_v1）与长连接方式——
+// 也就是说「扫完码直接就能用」。这个自检就是去**验证**这一点并如实报告，
+// 而不是让用户自己去后台逐项核对。
+func (a *FeishuAdapter) Preflight(ctx context.Context) *PreflightResult {
+	res := &PreflightResult{}
+	if _, err := a.tokenFor(ctx); err != nil {
+		res.TokenErr = err
+		return res
+	}
+	res.TokenOK = true
+	if name, openID, err := a.fetchBotIdentity(ctx); err != nil {
+		a.logf("读机器人身份失败（不影响收发）: %v", err)
+	} else {
+		res.BotName, res.BotOpenID = name, openID
+	}
+	if _, _, err := a.fetchEndpoint(ctx); err != nil {
+		res.WSErr = err
+	} else {
+		res.WSOK = true
+	}
+	return res
+}
+
+// WSHint 把「申请长连接地址失败」的错误翻成可执行的下一步提示。
+//
+// 为什么需要：这个接口失败的原因就那么几种，但返回的只是 code/msg，
+// 用户看到 "code=514 msg=AuthFailed" 完全不知道要做什么。
+func WSHint(err error) string {
+	if err == nil {
+		return ""
+	}
+	msg := err.Error()
+	switch {
+	case strings.Contains(msg, "1000040350"):
+		return "该应用的在线长连接数已超上限（每个应用最多 50 个）。先在别处停掉多余的连接，再重试。"
+	case strings.Contains(msg, "1000040344"), strings.Contains(msg, "1000040343"):
+		return "凭据不被接受。确认 app_id/app_secret 与域名（feishu / lark）匹配。"
+	case strings.Contains(msg, "514"), strings.Contains(msg, "403"):
+		return "凭据有效但长连接被拒。最常见的原因是事件订阅方式还不是「使用长连接接收事件」——" +
+			"到 https://open.feishu.cn/app 选中这个应用 → 事件与回调 → 事件配置 里改一下（保存时需要本机有在线连接，故先起 mizar -gateway 再保存）。"
+	}
+	return ""
+}
+
+// fetchBotIdentity 取机器人名字与 open_id。
+func (a *FeishuAdapter) fetchBotIdentity(ctx context.Context) (name, openID string, err error) {
+	tok, err := a.tokenFor(ctx)
+	if err != nil {
+		return "", "", err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, a.base+"/open-apis/bot/v3/info", nil)
+	if err != nil {
+		return "", "", err
+	}
+	req.Header.Set("Authorization", "Bearer "+tok)
+	resp, err := a.http.Do(req)
+	if err != nil {
+		return "", "", err
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	var out struct {
+		Code int    `json:"code"`
+		Msg  string `json:"msg"`
+		Bot  struct {
+			OpenID  string `json:"open_id"`
+			AppName string `json:"app_name"`
+			BotName string `json:"bot_name"`
+		} `json:"bot"`
+	}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return "", "", err
+	}
+	if out.Code != 0 {
+		return "", "", fmt.Errorf("code=%d msg=%s", out.Code, out.Msg)
+	}
+	name = out.Bot.AppName
+	if name == "" {
+		name = out.Bot.BotName
+	}
+	return name, out.Bot.OpenID, nil
 }
 
 // retryAlarm 反复失败的告警收敛：连续失败只报第一次和每 10 次一次，

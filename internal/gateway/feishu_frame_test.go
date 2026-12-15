@@ -370,3 +370,32 @@ func TestAuthLinkFormat(t *testing.T) {
 		t.Fatalf("显式 scope 应优先: %s", got)
 	}
 }
+
+// 长连接失败的错误提示：用户看到 "code=514 msg=AuthFailed" 完全不知道该做什么。
+// 提示必须指向可执行的下一步（改订阅方式 / 停掉多余连接 / 检查凭据与域名）。
+func TestWSHintActionable(t *testing.T) {
+	if WSHint(nil) != "" {
+		t.Fatal("没有错误就不该有提示")
+	}
+	// 订阅方式不是长连接时的典型报错
+	h := WSHint(wsErr("获取长连接地址失败: code=514 msg=AuthFailed"))
+	if !strings.Contains(h, "使用长连接接收事件") || !strings.Contains(h, "open.feishu.cn/app") {
+		t.Fatalf("514 应指向「改订阅方式」: %s", h)
+	}
+	// 连接数超限
+	if h := WSHint(wsErr("code=1000040350")); !strings.Contains(h, "50") {
+		t.Fatalf("超限提示不对: %s", h)
+	}
+	// 凭据不对
+	if h := WSHint(wsErr("code=1000040344 NoCredential")); !strings.Contains(h, "app_id") {
+		t.Fatalf("凭据提示不对: %s", h)
+	}
+	// 认不出来的错误不乱给建议
+	if h := WSHint(wsErr("dial tcp: i/o timeout")); h != "" {
+		t.Fatalf("未知错误不该瞎猜: %s", h)
+	}
+}
+
+type wsErr string
+
+func (e wsErr) Error() string { return string(e) }

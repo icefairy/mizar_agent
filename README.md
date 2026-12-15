@@ -570,10 +570,14 @@ curl -X POST localhost:3003/admin/switch -d '{"service":"ws","enabled":false}' \
 
 ### 6.5 IM 网关模式（在飞书里驱动 Agent）
 ```bash
-mizar -gw-scan     # 终端出二维码，飞书扫一扫 → 自建应用 + 凭据自动落 ~/.mizar/gateway.json
-mizar -gateway     # 起网关（飞书后台「事件配置」选长连接并保存，需先有在线连接）
-mizar -gw-probe    # 只验凭据通不通，不启动网关
+mizar -gw-scan     # 终端出二维码，飞书扫一扫 → 应用建好、凭据落盘、你进白名单、自动自检
+mizar -gateway     # 起网关，然后在飞书里给机器人发一句「你好」
+mizar -gw-probe    # 随时自检：凭据 / 机器人身份 / 长连接（事件订阅）三项打勾
 ```
+
+扫码走的是 `archetype=PersonalAgent` 设备码流程，**飞书后端在建应用时就代配好**
+bot 能力、IM 权限、事件订阅（`im.message.receive_v1`）和长连接方式，创建后即用、
+无需发版——**扫完码不用再去开发者后台改任何东西**（`-gw-scan` 结束会自检并告知结果）。
 
 发一条消息给机器人 = 让服务器上这个目录里的 Agent 干活；结果回到聊天里。
 
