@@ -543,6 +543,9 @@ index 模式下的具体规则：
   --base-url http://127.0.0.1:3002/v1 --model deepseek-flash
 ```
 
+> 首次 `-serve` 会自动生成 Web UI 登录密码并**直接打印在启动横幅里**（`登录密码: xxxxxxxx`），
+> 同时写入 `~/.mizar/config.json` 的 `web.password`；之后需改密码直接改该字段。
+
 | 接入方式 | 端点 | 用法 |
 |---|---|---|
 | OpenAI 兼容 | `POST /v1/chat/completions` | 任意 OpenAI SDK 改 `base_url` 即可 |
@@ -945,6 +948,10 @@ chmod +x mizar
 
 # 也可通过命令行 flag 一次性指定（跳过交互配置）
 ./mizar -base-url http://127.0.0.1:3002/v1 -api-key sk-xxxx -model deepseek-flash
+
+# 默认走 Chat Completions（/chat/completions）。如需走 OpenAI Responses API（/responses）：
+./mizar -api-mode responses -base-url http://127.0.0.1:3002/v1 -api-key sk-xxxx -model deepseek-flash
+# 也可写进 ~/.mizar/config.json: "api_mode": "responses"，或交互中 /config api_mode responses
 ```
 
 ```bash

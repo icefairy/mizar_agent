@@ -33,6 +33,11 @@ type Config struct {
 	//   thinking    — 只发 thinking 字段
 	//   none        — 两者都不发
 	ThinkingStyle string `json:"thinking_style,omitempty"`
+	// APIMode LLM 接口协议（默认 chat，不可删）：
+	//   ""/"chat"   — Chat Completions（POST /chat/completions，默认）
+	//   "responses" — OpenAI Responses API（POST /responses）
+	// 也可用 -api-mode 参数或 `/config api_mode responses` 设置。
+	APIMode       string `json:"api_mode,omitempty"`
 	ContextWindow int    `json:"context_window"`       // 上下文窗口（token）
 	MaxOutput     int    `json:"max_output,omitempty"` // 模型单次输出上限（token，0=未知，用于摘要预算等）
 	MaxSteps      int    `json:"max_steps,omitempty"`  // 最大循环步数（0=默认 60）
@@ -481,7 +486,7 @@ func fetchModels(client *http.Client, url, apiKey, userAgent string) ([]string, 
 
 // knownWindows 常见模型上下文窗口（token），未知模型回退 DefaultContextWindow。
 var knownWindows = map[string]int{
-	"deepseek-flash": 1000000,
+	"deepseek-flash":    1000000,
 	"deepseek-v3":       128000,
 	"deepseek-r1":       128000,
 	"qwen3-35b":         131072,

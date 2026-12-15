@@ -42,6 +42,11 @@ type OpenAI struct {
 	//   "thinking" — 只发 thinking 字段，不发 reasoning_effort
 	//   "none"     — 两者都不发，由模型决定
 	ThinkingStyle string
+	// APIMode LLM 接口协议（默认 chat，不可删）：
+	//   ""/"chat"  — Chat Completions（POST /chat/completions，默认）
+	//   "responses"— OpenAI Responses API（POST /responses；需上下游支持）
+	// 由 config.json 的 api_mode / -api-mode 参数 / `/config api_mode` 控制。
+	APIMode string
 	// Params 运行时对话参数（temperature/top_p/max_tokens，Web UI 设置用）。
 	// nil = 不传，保持供应商默认。进程级生效，影响 Chat / ChatWithTools 全部路径。
 	Params *ChatParams
@@ -283,20 +288,29 @@ type streamOptions struct {
 	IncludeUsage bool `json:"include_usage"`
 }
 
+// chatRespMessage 是 chat 响应里 choices[].message 的结构（改具名便于 Responses 转换构造）。
+type chatRespMessage struct {
+	Role      string     `json:"role"`
+	Content   string     `json:"content"`
+	ToolCalls []toolCall `json:"tool_calls,omitempty"`
+}
+
+// chatRespChoice 是 chat 响应里 choices[] 的元素。
+type chatRespChoice struct {
+	Index        int             `json:"index"`
+	Message      chatRespMessage `json:"message"`
+	FinishReason string          `json:"finish_reason"`
+}
+
+// chatRespError 是 chat 响应的 error 对象。
+type chatRespError struct {
+	Message string `json:"message"`
+}
+
 type chatResp struct {
-	Choices []struct {
-		Index   int `json:"index"`
-		Message struct {
-			Role      string     `json:"role"`
-			Content   string     `json:"content"`
-			ToolCalls []toolCall `json:"tool_calls,omitempty"`
-		} `json:"message"`
-		FinishReason string `json:"finish_reason"`
-	} `json:"choices"`
-	Error *struct {
-		Message string `json:"message"`
-	} `json:"error,omitempty"`
-	Usage *agent.Usage `json:"usage,omitempty"`
+	Choices []chatRespChoice `json:"choices"`
+	Error   *chatRespError   `json:"error,omitempty"`
+	Usage   *agent.Usage     `json:"usage,omitempty"`
 }
 
 // pluginsToolToDef 将 plugins.Tool 转为 OpenAI tools 定义。
@@ -868,6 +882,27 @@ func (c *OpenAI) ChatWithToolsCtx(ctx context.Context, messages []agent.Message,
 	c.setThinking(&req)
 	c.applyParams(&req)
 
+	if c.responsesMode() {
+		out, rerr := c.responsesChat(ctx, &req, streamHTTPClient, nil)
+		if rerr != nil {
+			return "", rerr
+		}
+		c.lastUsage = out.Usage
+		msg := out.Choices[0].Message
+		fr := out.Choices[0].FinishReason
+		c.markTruncated(fr == "length")
+		if len(msg.ToolCalls) > 0 {
+			return toolCallsToText(msg.ToolCalls, msg.Content), nil
+		}
+		if fr != "stop" && strings.TrimSpace(msg.Content) != "" {
+			diag.Logf("llm", "responses finish=%q 非 stop 且无工具调用，内容已按协议归一化", fr)
+		}
+		if wrapped := wrapReplyJSON(msg.Content); wrapped != "" {
+			return withTruncationNotice(wrapped, msg.Content, fr), nil
+		}
+		return msg.Content, nil
+	}
+
 	body, err := json.Marshal(req)
 	if err != nil {
 		return "", err
@@ -1052,6 +1087,10 @@ func (o *OpenAI) streamCore(req *chatReq, wrapReply bool, onToken func(agent.Str
 // wrapReply=false 时直接返回原始 content（插件直连用）。
 // ctx 非空时将其绑定到 HTTP 请求：取消（ESC 中止）会中断在途流读取，函数立即返回。
 func (o *OpenAI) streamCoreCtx(ctx context.Context, req *chatReq, wrapReply bool, onToken func(agent.StreamDelta)) (string, error) {
+	// Responses API 模式：改用 /responses（默认 chat 路径保持原样）。
+	if o.responsesMode() {
+		return o.streamResponsesCtx(ctx, req, wrapReply, onToken)
+	}
 	body, err := json.Marshal(req)
 	if err != nil {
 		return "", err
@@ -1373,6 +1412,20 @@ func (c *OpenAI) Chat(messages []agent.Message) (string, error) {
 	c.setThinking(&req)
 	c.applyParams(&req)
 
+	if c.responsesMode() {
+		out, rerr := c.responsesChat(context.Background(), &req, c.Client, nil)
+		if rerr != nil {
+			return "", rerr
+		}
+		c.lastUsage = out.Usage
+		if out.Usage != nil {
+			diag.Logf("llm", "旁路请求(responses): msgs=%d chars=%d syshead=%q prompt=%d cached=%d out=%d",
+				len(messages), msgsChars(messages), sysHead(messages),
+				out.Usage.PromptTokens, out.Usage.CachedTokens, out.Usage.CompletionTokens)
+		}
+		return out.Choices[0].Message.Content, nil
+	}
+
 	body, err := json.Marshal(req)
 	if err != nil {
 		return "", err
@@ -1439,6 +1492,15 @@ func (o *OpenAI) AIChat(req AIChatRequest) (string, error) {
 		o.setThinking(&r)
 	}
 
+	if o.responsesMode() {
+		out, rerr := o.responsesChat(context.Background(), &r, o.Client, nil)
+		if rerr != nil {
+			return "", rerr
+		}
+		o.lastUsage = out.Usage
+		return out.Choices[0].Message.Content, nil
+	}
+
 	body, err := json.Marshal(r)
 	if err != nil {
 		return "", err
@@ -1502,6 +1564,14 @@ func (o *OpenAI) SummarizeMessages(msgs []agent.Message, maxTokens int) (string,
 		Model:     o.Model,
 		Messages:  encoded,
 		MaxTokens: maxTokens,
+	}
+	if o.responsesMode() {
+		out, rerr := o.responsesChat(context.Background(), &req, o.Client,
+			map[string]string{"X-Mizar-Request": "summarize"})
+		if rerr != nil {
+			return "", rerr
+		}
+		return out.Choices[0].Message.Content, nil
 	}
 	body, _ := json.Marshal(req)
 	httpReq, err := http.NewRequest("POST", strings.TrimSuffix(o.BaseURL, "/")+"/chat/completions", bytes.NewReader(body))
@@ -1659,6 +1729,7 @@ func (o *OpenAI) WithModel(model string) agent.LLM {
 		Client:        o.Client,
 		ThinkingLevel: o.ThinkingLevel,
 		ThinkingStyle: o.ThinkingStyle,
+		APIMode:       o.APIMode,
 		Params:        o.Params,
 		userAgent:     o.userAgent,
 	}
