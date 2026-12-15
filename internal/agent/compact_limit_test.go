@@ -112,3 +112,37 @@ func TestCompactSegment_UpstreamLimitFromError(t *testing.T) {
 		t.Errorf("本轮消息被改动")
 	}
 }
+
+// 上游「模板假超限」（N == M+1，如 100001 > 100000）出现在**摘要请求**上时：
+// 不能把那个 100000 当真实上限（会按 8 万 token 硬裁），也不能直接放弃——
+// 应该走「按窗口比例逐级裁剪重试」的既有阶梯，最后成功。
+//
+// 线上 17 条 canned 400 全部落在摘要请求（max_tokens=1500 + summarizer 提示词）上。
+func TestSummarizeSafe_SpuriousLimitFallsBackToLadder(t *testing.T) {
+	calls := 0
+	c := DefaultCompactor(func(msgs []Message) (string, error) {
+		calls++
+		if calls == 1 {
+			// 模板假超限：N == M+1
+			return "", errors.New(`llm status 400: {"msg":"prompt is too long: 100001 tokens > 100000 maximum","extError":{"code":"400001"}}`)
+		}
+		return "## Goal\n摘要成功", nil
+	})
+	c.ContextWindow = 1000000
+
+	var msgs []Message
+	msgs = append(msgs, Message{Role: RoleSystem, Content: "sys"})
+	for i := 0; i < 400; i++ {
+		msgs = append(msgs, Message{Role: RoleUser, Content: strings.Repeat("内容", 500)})
+	}
+	s, err := c.SummarizeSafe(msgs)
+	if err != nil {
+		t.Fatalf("假超限应走裁剪阶梯自愈: %v", err)
+	}
+	if !strings.Contains(s, "摘要成功") {
+		t.Fatalf("摘要内容异常: %q", s)
+	}
+	if calls < 2 {
+		t.Fatalf("应至少重试一次（裁剪后重试），实际 %d 次调用", calls)
+	}
+}
