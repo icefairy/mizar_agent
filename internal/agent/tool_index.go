@@ -85,11 +85,16 @@ func (a *Agent) ensureToolIndex() {
 func (a *Agent) LoadToolForSession(name string) {
 	a.ensureToolIndex()
 	a.toolIndex.mu.Lock()
-	if !a.toolIndex.loaded[name] {
+	fresh := !a.toolIndex.loaded[name]
+	if fresh {
 		a.toolIndex.loaded[name] = true
 		a.toolIndex.order = append(a.toolIndex.order, name)
 	}
 	a.toolIndex.mu.Unlock()
+	if fresh {
+		// tools 数组变了（多了一项） → 缓存命中率可能下跌，记一笔供未命中提示归因。
+		a.NotePerturbation("tool_search 加载了新工具（tools 数组变化）")
+	}
 }
 
 // IsToolLoadedForSession 报告工具是否已被按需加载（非 index 模式下恒 true）。

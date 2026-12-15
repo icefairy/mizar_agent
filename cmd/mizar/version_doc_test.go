@@ -34,17 +34,27 @@ func TestReadmeVersionInSync(t *testing.T) {
 }
 
 // TestChangelogHasCurrentVersion changelog 顶部应有当前版本的段落标题。
+//
+// 顶部可能堆着若干条「[未发布]」段落（尚未发版的改动，见 changelog 约定），
+// 所以逐个跳过它们，要求第一个**已发布**版本段落就是当前版本——
+// 原来用固定 4000 字节窗口，未发布条目一多就直接失明。
 func TestChangelogHasCurrentVersion(t *testing.T) {
 	raw, err := os.ReadFile("../../docs/changelog.md")
 	if err != nil {
 		t.Fatalf("读 docs/changelog.md: %v", err)
 	}
 	md := string(raw)
-	head := md
-	if len(head) > 4000 {
-		head = head[:4000]
+	for _, line := range strings.Split(md, "\n") {
+		if !strings.HasPrefix(line, "## [") {
+			continue
+		}
+		if strings.HasPrefix(line, "## [未发布]") {
+			continue // 未发版条目，跳过
+		}
+		if strings.HasPrefix(line, "## ["+version+"]") {
+			return
+		}
+		t.Fatalf("changelog 第一个已发布段落应是当前版本 %s，实际: %q", version, line)
 	}
-	if !strings.Contains(head, "## ["+version+"]") {
-		t.Fatalf("changelog 顶部应有「## [%s] — 日期」段落（当前版本发布说明）", version)
-	}
+	t.Fatalf("changelog 顶部应有「## [%s] — 日期」段落（当前版本发布说明）", version)
 }

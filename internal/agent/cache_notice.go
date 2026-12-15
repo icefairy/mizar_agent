@@ -121,3 +121,46 @@ func (d *CacheMissDetector) Observe(u *Usage) string {
 	return fmt.Sprintf("⚠️ 缓存命中率从 %.0f%% 跌到 %.0f%%（本次 prompt %d tokens）——上下文前缀已失效，本轮更慢更贵",
 		prev*100, rate*100, u.PromptTokens)
 }
+
+// ---------------------------------------------------------------- 命中率下跌归因
+
+// perturbationWindow 归因窗口：超过这个时间的扰动不再算到本次未命中头上。
+const perturbationWindow = 2 * time.Minute
+
+// PrefixPerturbation 是一次「可能让 prompt 前缀失效」的事件（原因 + 时间）。
+type PrefixPerturbation struct {
+	Reason string
+	At     time.Time
+}
+
+// NotePerturbation 记录一次可能让 prompt 前缀失效的扰动（工具/技能/系统提示变更、
+// 上下文压缩、tool_search 加载新工具…），供缓存未命中提示归因——
+// 命中率下跌时告诉用户「大概是谁干的」，而不是只有一句「前缀已失效」。
+func (a *Agent) NotePerturbation(reason string) {
+	if a == nil || reason == "" {
+		return
+	}
+	a.perturbMu.Lock()
+	a.perturbations = append(a.perturbations, PrefixPerturbation{Reason: reason, At: time.Now()})
+	if len(a.perturbations) > 8 {
+		a.perturbations = a.perturbations[len(a.perturbations)-8:]
+	}
+	a.perturbMu.Unlock()
+}
+
+// RecentPerturbation 返回归因窗口内最近一次扰动的原因（无则空串）。
+func (a *Agent) RecentPerturbation() string {
+	if a == nil {
+		return ""
+	}
+	a.perturbMu.Lock()
+	defer a.perturbMu.Unlock()
+	now := time.Now()
+	reason := ""
+	for _, p := range a.perturbations {
+		if now.Sub(p.At) <= perturbationWindow {
+			reason = p.Reason
+		}
+	}
+	return reason
+}

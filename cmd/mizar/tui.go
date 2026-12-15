@@ -141,7 +141,15 @@ func (m *tuiModel) recordUsage(u *agent.Usage, dur time.Duration) string {
 	if m.cacheMiss == nil {
 		m.cacheMiss = agent.NewCacheMissDetector()
 	}
-	return m.cacheMiss.Observe(u)
+	notice := m.cacheMiss.Observe(u)
+	if notice != "" {
+		// 归因：最近若有「会作废前缀」的扰动（压缩 / 工具或技能变更 / 加载新工具），
+		// 附在提示后面，别让用户只看到一句「前缀已失效」却不知道是谁干的。
+		if cause := m.agent.RecentPerturbation(); cause != "" {
+			notice += "\n（可能原因：" + cause + "）"
+		}
+	}
+	return notice
 }
 
 // curSessionID 返回当前会话 ID：优先走动态函数（/session //fork 切换后跟随），

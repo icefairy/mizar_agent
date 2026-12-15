@@ -15,13 +15,11 @@ import (
 
 	"runtime/debug"
 
-	"mizar/internal/context"
 	"mizar/internal/diag"
 	"mizar/internal/engine"
 	"mizar/internal/jobs"
 	"mizar/internal/lifecycle"
 	"mizar/internal/plugins"
-	"mizar/internal/shell"
 )
 
 // CacheStats 系统提示词缓存命中率统计。
@@ -229,16 +227,18 @@ type Agent struct {
 	// 工具调用解析策略
 	callParser func(text string) (*callRequest, error)
 
-	// systemPromptCache 缓存 SystemPrompt() 结果。
-	// 缓存友好关键：system + 工具列表必须是字节级稳定前缀，
-	// 任何一次调用都返回完全相同的文本，否则整个前缀缓存全部失效。
-	//
-	// 2026-12-15 起 system prompt 在会话内 immutable：计划/拷问模式段已挪到
-	// volatile，只有 ReloadTools 能显式失效它。
-	systemPromptCache string
+	// systemPromptCache 已由 systemAdmission 接管（见 system_admission.go）：
+	// 首次准入的 system 文本在会话内**冻结**（messages[0] 不变），之后各段若变化，
+	// 只把变化的那几段发到 volatile 的「系统提示更新」里，不重写 messages[0]。
+	sysAdmit *systemAdmission
 
 	// cacheStats 系统提示词缓存命中率统计
 	cacheStats *CacheStats
+
+	// perturbMu 保护 perturbations：最近会让 prompt 前缀失效的事件（原因 + 时间），
+	// 供缓存未命中提示归因（NotePerturbation / RecentPerturbation，见 cache_notice.go）。
+	perturbMu     sync.Mutex
+	perturbations []PrefixPerturbation
 
 	// 自愈（上下文溢出应急裁剪）状态，随每次 Run 重置。
 	// emergencyAttempts 已尝试的递进档数；lastEmergencyPct 最后一档的裁剪比例。
@@ -479,26 +479,18 @@ const replyFormatSection = `
 //
 // 计划/拷问模式段已挪到 VolatilePrompt()（2026-12-15）：模式开关只是切换
 // 用户的一句话，不该让整条 system（messages[0]）重建、把后面全部历史+turn
-// 的前缀一起作废。system 因此变成会话内 immutable，只由 ReloadTools 显式失效。
+// 的前缀一起作废。
+//
+// 2026-12-15 起再加一层「准入」：首次组装的 system 在会话内**冻结**（见
+// system_admission.go），之后各段（SOUL/用户指令/AGENTS.md/…）若有变化，
+// 不再重写 messages[0]，而是把变化的那几段发到 volatile 的「系统提示更新」。
 func (a *Agent) SystemPrompt() string {
-	if a.systemPromptCache != "" {
+	if a.sysAdmit != nil && a.sysAdmit.frozen != "" {
 		a.cacheStats.RecordHit()
-		return a.systemPromptCache
+		return a.sysAdmit.frozen
 	}
 	a.cacheStats.RecordMiss()
-	var sb strings.Builder
-
-	// === 1. Stable 层：跨会话不变的 identity + 基础指令 ===
-	sb.WriteString(stableBasePrompt)
-
-	// === 2. Context 层：SOUL.md + 用户自定义指令 + 上下文文件 + 工作目录 ===
-	sb.WriteString(a.buildContextSection())
-
-	// === 3. 回复格式：协议语义，不随工具/技能变化 ===
-	sb.WriteString(replyFormatSection)
-
-	a.systemPromptCache = sb.String()
-	return a.systemPromptCache
+	return a.admitSystemPrompt()
 }
 
 // VolatilePrompt 构建 volatile 层：工具清单 + 工具索引 + 技能索引/正文 + 插件与宿主函数说明。
@@ -531,40 +523,6 @@ func (a *Agent) modePrompt() string {
 			sb.WriteString(section)
 		}
 	}
-	return sb.String()
-}
-
-// buildContextSection 构建 context 层：SOUL.md → 用户自定义指令 → AGENTS.md → 工作目录。
-// 这部分在会话内稳定，与 stable 层共同构成缓存前缀。
-func (a *Agent) buildContextSection() string {
-	var sb strings.Builder
-	// SOUL.md（identity，最高优先级）
-	if a.Soul != "" {
-		sb.WriteString("\n## 身份声明（SOUL.md）\n")
-		sb.WriteString(a.Soul)
-		sb.WriteString("\n")
-	}
-	// 用户自定义指令（来自 main.go 的 a.System）
-	if a.System != "" {
-		sb.WriteString(a.System)
-		sb.WriteString("\n")
-	}
-	// 上下文文件（AGENTS.md / .cursorrules / USER.md），经项目信任过滤（P-5）
-	if ctx := context.LoadContextFilesAllowing(a.WorkDir, a.ContextAllow); ctx != "" {
-		sb.WriteString(ctx)
-	}
-	// 工作目录：仅作为相对路径的解析基准和「当前项目」的坐标提示，不是访问边界。
-	// 内置文件工具（read/write/edit/ls/grep/find）可读写磁盘上任意绝对路径，
-	// 不受此目录限制；明确写出来，避免模型误以为只能在这个目录里操作而拒绝读外部文件。
-	if a.WorkDir != "" {
-		sb.WriteString(fmt.Sprintf("\n## 当前工作目录\n%s\n（仅作相对路径基准与项目坐标，不是访问边界；read/write/edit/ls/grep/find 可访问磁盘上任意绝对路径，包括但不限于此目录。）\n", a.WorkDir))
-	}
-	// 命令行环境：bash 工具实际调用的 shell 随平台不同（Windows=PowerShell/cmd，
-	// Unix=bash/sh/ash/mksh）。明确告知模型，避免在 Android 上写 bash 专有语法、
-	// 或依赖本机缺失的用户态工具（awk 等）导致全挂。
-	sb.WriteString(fmt.Sprintf("\n## 命令行环境\n%s；bash 工具的 command 会交给它执行，请按其语法书写命令。"+
-		"文件读写/搜索优先用内置工具（read/write/edit/grep/find/ls），它们在任何平台行为一致，不依赖本机用户态。\n"+
-		"（可用环境变量 MIZAR_SHELL 覆盖，例如指定 Git-Bash 路径。）\n", shell.Current().Hint()))
 	return sb.String()
 }
 
@@ -631,17 +589,24 @@ func (a *Agent) buildVolatileSection() string {
 	if mp := a.modePrompt(); mp != "" {
 		sb.WriteString(mp)
 	}
+	// 系统提示更新（system 段在会话内发生变化时的后缀通知，见 system_admission.go）
+	if up := a.SystemUpdatePrompt(); up != "" {
+		sb.WriteString(up)
+	}
 	return sb.String()
 }
 
-// ReloadTools 插件热加载 / 工具或技能集合变化后调用：使 system 提示缓存失效。
+// ReloadTools 插件热加载 / 工具或技能集合变化后调用。
 //
 // 2026-12-10 起工具清单已从 system 挪到 VolatilePrompt()（作为 user 消息追加在
-// 本轮 turn 之后），因此这里的失效**不再作废历史前缀**——下一轮重建出的只是
-// 那条 volatile 消息的内容。保留该调用是为了「模式段/上下文段」等仍读实时状态的
-// 场景能立刻生效。
+// 本轮 turn 之后）；2026-12-15 起 system 本身也会话内冻结（system_admission.go），
+// 所以这里**不再清空 system 缓存**：重新组装各段、把变化的那几段写进
+// 「系统提示更新」（volatile 后缀），messages[0] 保持原样。
 func (a *Agent) ReloadTools() {
-	a.systemPromptCache = ""
+	a.NotePerturbation("工具/技能/系统提示有变更（ReloadTools）")
+	if a.sysAdmit != nil && a.sysAdmit.frozen != "" {
+		a.sysAdmit.refresh(a.systemSections())
+	}
 }
 
 // SetMemoryPrompt 更新结构化记忆注入段（C-7）。
@@ -887,6 +852,7 @@ func (a *Agent) Run(task string) (reply string, err error) {
 				}
 				if compacted {
 					a.log("%s", q.FormatLog("compact", "result=", fmt.Sprintf("%d msgs, %d tokens", len(msgs), EstimateMessages(msgs))))
+					a.NotePerturbation("上下文压缩改写了历史")
 					// 真正瘦身了才落盘压缩记录（只有历史段压缩的 dropped 才能对齐会话文件下标）。
 					if a.OnCompact != nil && dropped > 0 {
 						a.OnCompact(summaryOf(msgs), dropped, est)

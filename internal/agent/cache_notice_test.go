@@ -93,3 +93,29 @@ func TestCacheMissNilUsageSafe(t *testing.T) {
 		t.Fatalf("nil usage 不应提示，得到 %q", got)
 	}
 }
+
+// 归因：ReloadTools / tool_search 加载工具 都要被记成「可能让前缀失效的扰动」，
+// 供命中率下跌提示附上「可能原因」。
+func TestRecentPerturbationRecordsCauses(t *testing.T) {
+	a := newPromptTestAgent(t)
+	if got := a.RecentPerturbation(); got != "" {
+		t.Fatalf("初始不应有扰动, got %q", got)
+	}
+	a.ReloadTools()
+	if got := a.RecentPerturbation(); !strings.Contains(got, "ReloadTools") {
+		t.Fatalf("ReloadTools 应记扰动, got %q", got)
+	}
+	a.LoadToolForSession("db_query")
+	if got := a.RecentPerturbation(); !strings.Contains(got, "tool_search") {
+		t.Fatalf("加载工具应记扰动, got %q", got)
+	}
+}
+
+// nil Agent 必须安全（TUI 里可能还没建 agent）。
+func TestNotePerturbationNilSafe(t *testing.T) {
+	var a *Agent
+	a.NotePerturbation("x")
+	if got := a.RecentPerturbation(); got != "" {
+		t.Fatalf("nil agent 不应返回扰动, got %q", got)
+	}
+}

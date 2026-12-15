@@ -1,7 +1,24 @@
-## [未发布] — 2026-12-15 缓存命中率：模式段挪出 system + index 工具声明 append-only
+## [未发布] — 2026-12-15 缓存命中率：模式段挪出 system、工具声明 append-only、system 段准入
 
-- 模式段（plan/grill）从 system 挪到 volatile：`/plan` 开关不再重建 `messages[0]`；system 会话内 immutable。
-- index 模式工具声明 append-only：`ActiveTools()` 改 core 固定 + 已加载按加载顺序追加，新工具只在 `req.Tools` 尾部长一项。
+三处会让整条 prompt 前缀缓存作废的行为：
+
+- **计划/拷问模式段从 system 挪到 volatile**（`loop.go`）：`/plan`、`/grill` 开关会重建
+  `SystemPrompt()` → `messages[0]` 变了 → system + 全部历史 + turn 的前缀一起作废。现在模式段
+  拼进 volatile（turn 之后的 user 消息），开关只改这一条；`promptModeVer` / `modeVersion()` 删除。
+- **index 模式工具声明改为 append-only**（`tool_index.go`）：`ActiveTools()` 原按名字排序输出
+  core+已加载工具，`tool_search` 新加载一个工具会插进数组中间 → `req.Tools` 顺序重排 →
+  tools 段字节变（它在请求最前）→ 前缀缓存整段失效。现在 core 固定在前、已加载按加载顺序
+  追加在尾部（`toolIndexState.order`）。
+- **system 段级「准入」**（`system_admission.go`，对齐 dsh 的 system-prompt admission）：
+  首次组装的 system 在会话内冻结（`messages[0]` 不再重写）；之后 `/reload` 让某段（SOUL /
+  用户指令 / AGENTS.md…）变化时，只把变化的那几段作为「系统提示更新」追加到 volatile 后缀。
+
+另外：`CacheMissDetector` 的「命中率下跌」提示现在会附上**可能原因**（上下文压缩 / 工具或技能
+变更 / tool_search 加载新工具），来源于新增的 `Agent.NotePerturbation`。
+
+测试：新增 `TestModeToggleKeepsSystemPrefix`、`TestIndexToolsAppendOnly`、
+`TestSystemPromptAdmissionFrozenPrefix` 等；`TestAgentPromptContainsBothModes` 改为断言
+模式段在 volatile、不在 system。
 
 ## [未发布] — 2026-12-14 `/queue` 排队发送：TUI 里区分「插嘴」与「等这轮跑完再说」
 
