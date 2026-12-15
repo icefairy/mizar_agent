@@ -2,9 +2,9 @@
 
 > 北斗第六星 · 双星系统 —— 主星与辅星，互为陪伴，缺一不可
 
-**当前版本：`v0.8.25`**
+**当前版本：`v0.8.26`**
 
-[![Version](https://img.shields.io/badge/version-v0.8.25-blue.svg)](#版本号从哪来)
+[![Version](https://img.shields.io/badge/version-v0.8.26-blue.svg)](#版本号从哪来)
 [![License](https://img.shields.io/badge/License-AGPL%20v3-blue.svg)](LICENSE)
 
 **开阳 (Mizar)** 是一个极简、零依赖、单文件、可自举的 AI Agent 框架。
@@ -44,6 +44,18 @@
 姊妹项目 [璇玑 (Xuanji)](https://github.com/icefairy/xuanji) 取北斗一二星（枢纽之意），负责 AI 网关汇聚与路由；Mizar 取北斗第六星（辅星相伴之意），负责 Agent 本体与自举扩展。一枢纽，一自举，同源同构。
 
 ---
+
+## v0.8.26 亮点：上游通信支持 OpenAI Responses API（`api_mode`）；`-serve` 首次启动打印随机登录密码
+
+- **新增 `api_mode` 配置**：`chat`（默认）| `responses` 两种上游通信模式。三种设置方式——
+  命令行 `-api-mode responses`、`config.json` 的 `"api_mode"` 字段、交互中
+  `/config api_mode responses`。默认仍走 Chat Completions（`/chat/completions`），行为零变化。
+- **`internal/llm/responses.go`**：`chatReq` ↔ Responses API 的请求/响应/SSE 事件双向转换——
+  `instructions` / input items / `function_call`(`_output`) / tools 扁平声明 /
+  `reasoning.effort` / usage；覆盖 `ChatWithTools`、`ChatStream` / `ChatWithToolsStream`、
+  `Chat`、`AIChat`、`Summarize` **全部调用路径**（含流式）。
+- **`-serve` 首次启动的随机登录密码直接打印**在启动横幅与日志（`登录密码: xxxxxxxx`），
+  无需再去 `config.json` 里翻 `web.password`。
 
 ## v0.8.25 亮点：缓存命中率再上一台阶（模式段挪出 system、工具声明 append-only、system 段准入）
 
@@ -1048,10 +1060,10 @@ mizar/
 
 ## 版本号从哪来
 
-**唯一真源**：`cmd/mizar/main.go` 第 57 行
+**唯一真源**：`cmd/mizar/main.go` 第 58 行
 
 ```go
-var version = "v0.8.25"
+var version = "v0.8.26"
 ```
 
 改版本**只改这一处**，其余各处要么自动派生、要么需要手动同步：
@@ -1059,7 +1071,7 @@ var version = "v0.8.25"
 | 位置 | 如何获取 | 是否需要手改 |
 |---|---|---|
 | `mizar --version` / TUI 横幅 / WebUI（顶栏、左侧栏底部、页面标题） | 二进制内置的 `version` 变量 | ❌ 自动 |
-| `Makefile` 的 `VERSION`（发布包命名 `mizar_v0.8.25-<平台>.tgz`） | `sed` 从 `main.go` 解析 | ❌ 自动 |
+| `Makefile` 的 `VERSION`（发布包命名 `mizar_v0.8.26-<平台>.tgz`） | `sed` 从 `main.go` 解析 | ❌ 自动 |
 | `/web/api/version` 与 `/web/api/me` 返回的 `version` 字段 | `server.cfg.Version` ← `versionString()` | ❌ 自动 |
 | 本 README 顶部的「当前版本」与 Version 徽章 | — | ✅ **需手改** |
 | `docs/changelog.md` 的版本标题 | — | ✅ **需手改** |

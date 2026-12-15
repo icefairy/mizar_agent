@@ -30,8 +30,9 @@ mizar --serve --addr :3003 --token your-token \
 | `--token` | 空 | Bearer Token；**空 = 不校验认证**（仅内网/本机用） |
 | `--http` / `--rpc` / `--ws` | 均 true | 分别开关三组服务 |
 | `--base-url` / `--api-key` / `--model` | — | 上游 LLM 配置 |
+| `--api-mode` | `chat` | 上游通信模式：`chat`（Chat Completions）\| `responses`（OpenAI Responses API，v0.8.26+）。也可写 `config.json` 的 `api_mode` 字段或交互中 `/config api_mode responses` |
 
-启动后日志会打印 Web UI 地址与登录用户。**Web UI 首次启动自动生成随机密码**，写入 `~/.mizar/config.json` 的 `web.password`。
+启动后日志会打印 Web UI 地址与登录用户。**Web UI 首次启动自动生成随机密码**，写入 `~/.mizar/config.json` 的 `web.password`，并**直接打印在启动横幅与日志**（`登录密码: xxxxxxxx`，v0.8.26+，无需再翻配置文件）。
 
 ### 认证
 
