@@ -1,4 +1,44 @@
-## [未发布] — 2026-12-16 内置技能 `mizar-config`：让 agent 不看源码也能配 mizar 自己
+## [v0.8.27] — 2026-12-16 IM 网关接飞书、WebUI 长会话 400 根治、摘要请求前缀对齐、内置技能 mizar-config
+
+四块相对独立的内容：**把 Mizar 接进飞书**（IM 网关）、**WebUI 长会话「发消息没反应」的根治**、
+**压缩/摘要请求的缓存命中率从 0 到 99%**、**让 agent 不看源码也能配 Mizar 自己**（内置技能 `mizar-config`）。
+
+### IM 网关：把 Mizar 接进飞书，在聊天里驱动 Agent
+
+新增 `internal/gateway`（+ `mizar -gateway / -gw-scan / -gw-probe`），参照 Hermes 的
+messaging gateway（`gateway/platforms/*` + 会话路由）按零依赖约束精简实现。
+
+- **飞书长连接（WSS），不用 webhook**：内网/离线单文件部署拿不到公网回调地址。
+  帧协议（proto2 `pbbp2.Frame`）手写编解码（`feishu_frame.go`，不为此引入
+  `google.golang.org/protobuf`），并用官方 SDK 生成的字节做黄金样本测试——字节不对
+  官方服务端不认。
+- **三条不 ACK 就会重复回答的硬约束**：3 秒内 ACK 且 ACK 是「入站帧原样回传 + 换 payload」；
+  因此出站全部走**异步、按会话串行**的发送队列，入站链路不做阻塞 IO；
+  事件按 `message_id` 做 LRU 幂等（飞书是至少一次投递，重推会让 Agent 把任务再跑一遍）。
+- **会话路由**：私聊一人一条、群聊默认「群+人」各一条；一个会话一个 worker（同会话严格
+  串行，不同会话并发，全局上限 `max_concurrent`）。会话历史写进与 CLI **同一套** jsonl，
+  在飞书里聊的会话回服务器 `mizar -session <id>` 可原样续接（`/id` 打印 id）。
+- **忙时不丢消息**：正在跑任务时发的消息先尝试 steer（实时纠正，当前这步做完即生效），
+  纠正槽位被占才排队并回执。`/stop` `/new` `/status` `/id` `/help` 绕过排队守卫——
+  否则任务跑着时 `/stop` 掉进队列、跑完才生效，等于没用（同 Hermes 的「两道守卫」教训）。
+- **准入默认收紧**：白名单为空且未开 `allow_all` 时只回一句「未授权」（第一次才回，不刷屏）；
+  群聊默认必须 @ 机器人。`allow_all` + 出厂 `permission_mode=auto` 是高危组合，启动时打印警告。
+- **扫码建应用**（`-gw-scan`）：走官方 SDK 同一套设备码 HTTP 协议，终端渲染二维码，
+  扫完自动把 app_id/secret 写进 `~/.mizar/gateway.json`（0600）并把自己填进白名单。
+  建完直接**自检**（`Preflight`：凭据/tenant_token、机器人身份、能否申请到长连接地址），
+  三项全绿就明确告诉用户「不用去开发者后台了，直接 `mizar -gateway`」——
+  `archetype=PersonalAgent` 模板创建的应用，飞书后端已代配好 bot 能力、IM scope、
+  事件订阅（`im.message.receive_v1`）与长连接方式，创建后即用、无需发版。
+  只有凭据或长连接确实不通时（手动建的老应用才会这样）才给出对应的修复步骤 +
+  一键授权链接；`WSHint` 把 514/403、连接数超限、凭据无效三类错误翻成可执行的下一步。
+- **`ask_user_question` 打通到聊天**：模型提问渲染成文字选项，回序号或自由文本都行
+  （answers 用 `value` 字段——权限门禁与 ask_user_question 都按 value 取值，写错会被判成没答）。
+
+测试：`internal/gateway` 新增 40+ 用例（协议编解码黄金样本、分片重组乱序、入站解析、
+路由/去重/准入/排队/并发/命令/历史落盘/提问通路），`go test -race` 通过。
+文档：`docs/im-gateway.md`，README 新增 6.5 节。
+
+### 内置技能 `mizar-config`：让 agent 不看源码也能配 Mizar 自己
 
 问题：agent 运行时看不到源码。用户问「怎么配 mizar / 飞书网关要哪些字段 / 从别的 agent
 的配置里读 app_id 怎么填」时，它只能猜字段名——而**写错的键会被 JSON 静默忽略**
@@ -31,7 +71,7 @@
 也对照 config.Config。**项目规则：功能有较大变动必须同步更新这个技能**，
 测试红了是提醒更新技能，不要改测试迁就。
 
-## [未发布] — 2026-12-16 摘要请求前缀对齐主请求（压缩从「0 命中」变 99%）
+### 摘要请求前缀对齐主请求（压缩从「0 命中」变 99%）
 
 现象：`/compact` 一次 54 万 token 的摘要请求 `prompt_cache_hit_tokens=0`，单次 0.548 元，
 而同会话的普通请求命中率 99%、只花 0.017 元 —— 差 32 倍。
@@ -74,40 +114,37 @@
 `tools` 完全相同（74 项）、`reasoning_effort` 同为 high、`messages[0]` 都是同一条 system，
 **最长公共前缀 149 条**（主请求共 245 条，分叉点正是末尾那条压缩指令）。
 
-## [未发布] — 2026-12-15 IM 网关：把 Mizar 接进飞书，在聊天里驱动 Agent
+### WebUI 长会话「发消息没反应」的根治（400 的两处成因）
 
-新增 `internal/gateway`（+ `mizar -gateway / -gw-scan / -gw-probe`），参照 Hermes 的
-messaging gateway（`gateway/platforms/*` + 会话路由）按零依赖约束精简实现。
+现象：WebUI 里一个用久了的长会话，发新消息直接没响应；璇玑 `request_log` 里每发一次就多一条
+400（`prompt is too long: 100001 tokens > 100000 maximum`）。
 
-- **飞书长连接（WSS），不用 webhook**：内网/离线单文件部署拿不到公网回调地址。
-  帧协议（proto2 `pbbp2.Frame`）手写编解码（`feishu_frame.go`，不为此引入
-  `google.golang.org/protobuf`），并用官方 SDK 生成的字节做黄金样本测试——字节不对
-  官方服务端不认。
-- **三条不 ACK 就会重复回答的硬约束**：3 秒内 ACK 且 ACK 是「入站帧原样回传 + 换 payload」；
-  因此出站全部走**异步、按会话串行**的发送队列，入站链路不做阻塞 IO；
-  事件按 `message_id` 做 LRU 幂等（飞书是至少一次投递，重推会让 Agent 把任务再跑一遍）。
-- **会话路由**：私聊一人一条、群聊默认「群+人」各一条；一个会话一个 worker（同会话严格
-  串行，不同会话并发，全局上限 `max_concurrent`）。会话历史写进与 CLI **同一套** jsonl，
-  在飞书里聊的会话回服务器 `mizar -session <id>` 可原样续接（`/id` 打印 id）。
-- **忙时不丢消息**：正在跑任务时发的消息先尝试 steer（实时纠正，当前这步做完即生效），
-  纠正槽位被占才排队并回执。`/stop` `/new` `/status` `/id` `/help` 绕过排队守卫——
-  否则任务跑着时 `/stop` 掉进队列、跑完才生效，等于没用（同 Hermes 的「两道守卫」教训）。
-- **准入默认收紧**：白名单为空且未开 `allow_all` 时只回一句「未授权」（第一次才回，不刷屏）；
-  群聊默认必须 @ 机器人。`allow_all` + 出厂 `permission_mode=auto` 是高危组合，启动时打印警告。
-- **扫码建应用**（`-gw-scan`）：走官方 SDK 同一套设备码 HTTP 协议，终端渲染二维码，
-  扫完自动把 app_id/secret 写进 `~/.mizar/gateway.json`（0600）并把自己填进白名单。
-  建完直接**自检**（`Preflight`：凭据/tenant_token、机器人身份、能否申请到长连接地址），
-  三项全绿就明确告诉用户「不用去开发者后台了，直接 `mizar -gateway`」——
-  `archetype=PersonalAgent` 模板创建的应用，飞书后端已代配好 bot 能力、IM scope、
-  事件订阅（`im.message.receive_v1`）与长连接方式，创建后即用、无需发版。
-  只有凭据或长连接确实不通时（手动建的老应用才会这样）才给出对应的修复步骤 +
-  一键授权链接；`WSHint` 把 514/403、连接数超限、凭据无效三类错误翻成可执行的下一步。
-- **`ask_user_question` 打通到聊天**：模型提问渲染成文字选项，回序号或自由文本都行
-  （answers 用 `value` 字段——权限门禁与 ask_user_question 都按 value 取值，写错会被判成没答）。
+复现（WebUI 渠道 + deepseek-flash，把上游换成本地假上游按真实 token 数拒绝）：请求超限 →
+Agent 自己压缩/裁剪 → 但**裁剪成果只活在本次 Run 的局部 msgs 里**，webStore 的历史一个字都
+没变 → 下一条消息又按原样历史重建请求 → 再 400，怎么重发都失败。璇玑日志里同一 conv_id
+连着十几条 400 就是这个形态。
 
-测试：`internal/gateway` 新增 40+ 用例（协议编解码黄金样本、分片重组乱序、入站解析、
-路由/去重/准入/排队/并发/命令/历史落盘/提问通路），`go test -race` 通过。
-文档：`docs/im-gateway.md`，README 新增 6.5 节。
+两处成因与修法：
+
+1. **裁剪不回写（主因）**：新增 `Agent.HistoryTrimmed()`，`handleWebRun` 据此把 `a.Initial`
+   落回 webStore（`persistTrimmedHistory`，与 `conversationInitial` 互逆：assistant tool_call
+   + user tool_result 合并回 `Kind=tool`）。overflow 分支改为**优先只裁「本轮之前的会话历史」
+   并写回 Initial**（`CompactSegment` 成功 → 摘要回写；摘要自己也超限则退化为丢掉历史前半段），
+   不再一上来就整段裁——整段裁会把本轮 turn 揉进摘要，Initial 就再也回写不回去。
+2. **上游「模板文案假超限」被当真超限**：17 条 400 的 N 恒等于 M+1（100001/100000），是
+   codebuddy 模板里的字面量——同一请求 25 秒后原样重试就 200，回来的 `prompt_tokens` 是
+   259429。此前 mizar 立刻压缩（白丢上下文 + 多烧一次摘要请求），更糟的是
+   `parseContextLimit` 把假的 100000 当真实上限去裁后续所有摘要输入。现在：溢出先**原样重试
+   一次**（真超限只白花一次请求，假报就此恢复）；`isSpuriousOverflow` 识别 N==M+1；
+   `parseContextLimit` 遇到它返回 0（不当上限用）。
+   补充：这 17 条假 400 经核对**全部落在摘要请求上**（request_summary 里带 `max_tokens=1500`
+   + summarizer 指令 + `messages_omitted≈3045`），所以 `isSpuriousOverflow` 只用来挡「把假上限
+   当真的」，不能跳过裁剪——摘要请求自己超限后仍要走 `SummarizeSafe` 的逐级裁剪阶梯。
+
+测试：`internal/server/webui_overflow_test.go`（WebUI 渠道复现，断言首轮自愈成功、次轮不再撞
+400、存储历史确实变短）、`internal/agent/overflow_stub_test.go`（假 400 只重试不压缩；真超限
+裁历史并置 `HistoryTrimmed`；N==M+1 判定）。
+
 ## [v0.8.26] — 2026-12-15 上游通信支持 OpenAI Responses API（`api_mode`）；`-serve` 首次启动打印随机登录密码
 
 - **新增 `api_mode` 配置**（`chat`（默认，不可删）| `responses`）：三种设置方式——命令行

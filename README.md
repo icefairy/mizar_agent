@@ -2,9 +2,9 @@
 
 > 北斗第六星 · 双星系统 —— 主星与辅星，互为陪伴，缺一不可
 
-**当前版本：`v0.8.26`**
+**当前版本：`v0.8.27`**
 
-[![Version](https://img.shields.io/badge/version-v0.8.26-blue.svg)](#版本号从哪来)
+[![Version](https://img.shields.io/badge/version-v0.8.27-blue.svg)](#版本号从哪来)
 [![License](https://img.shields.io/badge/License-AGPL%20v3-blue.svg)](LICENSE)
 
 **开阳 (Mizar)** 是一个极简、零依赖、单文件、可自举的 AI Agent 框架。
@@ -44,6 +44,25 @@
 姊妹项目 [璇玑 (Xuanji)](https://github.com/icefairy/xuanji) 取北斗一二星（枢纽之意），负责 AI 网关汇聚与路由；Mizar 取北斗第六星（辅星相伴之意），负责 Agent 本体与自举扩展。一枢纽，一自举，同源同构。
 
 ---
+
+## v0.8.27 亮点：IM 网关接飞书 · WebUI 长会话 400 根治 · 摘要请求前缀对齐 · 内置技能 mizar-config
+
+- **IM 网关（`internal/gateway/`，`mizar -gateway`）**：飞书**长连接**（WSS，不要公网回调、
+  不用验签解密），`mizar -gw-scan` 扫码建应用 + 自动自检（`-gw-probe`）。会话与 CLI 同历史
+  （`mizar -session <id>` 接着聊）、忙时 steer 不丢消息、`/status` `/stop` `/new` `/id` `/help`。
+- **WebUI 长会话「发消息没反应」根治**：Agent 在溢出兜底里压缩/裁剪只改了本次 Run 的局部
+  msgs，webStore 的历史一字未变 → 下一条又按原样历史重建请求 → 每发一次撞一次 400。
+  新增 `Agent.HistoryTrimmed()` + `persistTrimmedHistory` 把裁剪成果回写存储；另识别上游
+  「模板文案假超限」（`100001 tokens > 100000 maximum`，N 恒等于 M+1 是字面量）先原样重试一次。
+- **摘要请求前缀对齐主请求**：`/compact` 一次 54 万 token 的摘要请求 `cache_hit=0`（0.548 元），
+  同会话普通请求命中率 99%（0.017 元）。原因是摘要请求缺 **tools 段**（排最前，缺它从第一
+  字节分叉）、缺 **system**、缺 **reasoning_effort**。三者全对齐后 **0% → 99%**；摘要输出预算
+  1500 → 8000（对齐思考档位后 reasoning 与正文共用 `max_tokens`，1500 会截断）；摘要
+  `finish_reason=length` 改 fail closed。
+- **内置技能 `mizar-config`**：agent 运行时看不到源码，被问「怎么配 mizar / 网关要哪些字段」
+  只能猜——而写错的键会被 JSON 静默忽略。新增内置技能把 `~/.mizar/` 配置地图、`config.json` /
+  `gateway.json` / `mcp.json` 字段表、命令行开关、斜杠命令、环境变量、迁移配方写成可照抄的
+  手册；配套 `skill_config_drift_test.go` 把技能里的字段逐条对照结构体 json tag，**脱节即红**。
 
 ## v0.8.26 亮点：上游通信支持 OpenAI Responses API（`api_mode`）；`-serve` 首次启动打印随机登录密码
 
@@ -1108,10 +1127,10 @@ mizar/
 
 ## 版本号从哪来
 
-**唯一真源**：`cmd/mizar/main.go` 第 58 行
+**唯一真源**：`cmd/mizar/main.go` 第 60 行
 
 ```go
-var version = "v0.8.26"
+var version = "v0.8.27"
 ```
 
 改版本**只改这一处**，其余各处要么自动派生、要么需要手动同步：
@@ -1119,7 +1138,7 @@ var version = "v0.8.26"
 | 位置 | 如何获取 | 是否需要手改 |
 |---|---|---|
 | `mizar --version` / TUI 横幅 / WebUI（顶栏、左侧栏底部、页面标题） | 二进制内置的 `version` 变量 | ❌ 自动 |
-| `Makefile` 的 `VERSION`（发布包命名 `mizar_v0.8.26-<平台>.tgz`） | `sed` 从 `main.go` 解析 | ❌ 自动 |
+| `Makefile` 的 `VERSION`（发布包命名 `mizar_v0.8.27-<平台>.tgz`） | `sed` 从 `main.go` 解析 | ❌ 自动 |
 | `/web/api/version` 与 `/web/api/me` 返回的 `version` 字段 | `server.cfg.Version` ← `versionString()` | ❌ 自动 |
 | 本 README 顶部的「当前版本」与 Version 徽章 | — | ✅ **需手改** |
 | `docs/changelog.md` 的版本标题 | — | ✅ **需手改** |
