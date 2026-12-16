@@ -120,7 +120,14 @@ func ScanApp(ctx context.Context, o ScanAppOptions) (*ScanResult, error) {
 			return nil, err
 		}
 		if resp.StatusCode != http.StatusOK {
-			return nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, truncate(string(raw), 200))
+			// 飞书在「业务失败」时也用 HTTP 400（如 poll 阶段的 authorization_pending
+			// 20094、begin 阶段参数不支持 20103）。body 仍是可解析的 JSON，交给上层按
+			// error 字段分支处理；解析不出来才当传输层错误。
+			var out map[string]any
+			if json.Unmarshal(raw, &out) != nil || out["error"] == nil {
+				return nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, truncate(string(raw), 200))
+			}
+			return out, nil
 		}
 		var out map[string]any
 		if err := json.Unmarshal(raw, &out); err != nil {
@@ -167,6 +174,9 @@ func ScanApp(ctx context.Context, o ScanAppOptions) (*ScanResult, error) {
 	}
 	deviceCode, _ := beginRes["device_code"].(string)
 	if deviceCode == "" {
+		if e := errStr(beginRes); e != "" {
+			return nil, fmt.Errorf("发起扫码授权失败: %s %s", e, errDesc(beginRes))
+		}
 		return nil, fmt.Errorf("响应里没有 device_code: %v", beginRes)
 	}
 	interval := asInt(beginRes["interval"], 5)
