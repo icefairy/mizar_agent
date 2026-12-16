@@ -1,0 +1,300 @@
+package gateway
+
+// 流式刷新：把 LLM 的增量按「段落级」刷新到一条 IM 消息上（原地编辑）。
+//
+// 为什么不逐字刷：飞书对同一条消息的编辑次数有上限（20 次左右），逐 token
+// 编辑必然超限；而且用户明确要的是「一段一段输出就够」。
+// 策略（参考 feisuo 的 streamState / Hermes 的 stream_consumer）：
+//   - 刷新间隔 ≥ 1.2 秒，或新增内容 ≥ 400 字才发一次；
+//   - 每条消息的编辑预算 8 次，用完之后停止编辑，结束时只补发用户没看到的尾部；
+//   - 中间态带一个游标字符（▍）表示还在写，终稿时去掉；
+//   - 中间态若围栏未闭合，补一个 ``` 让飞书 md 渲染器不吞掉后文；
+//   - 任何一步失败都只是退化成「结束时一次性发全文」，不影响这轮任务本身。
+
+import (
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+)
+
+const (
+	streamMinInterval = 1200 * time.Millisecond // 两次刷新之间的最小间隔
+	streamMinChars    = 400                     // 或者新增这么多字符就立刻刷新
+	streamMaxEdits    = 8                       // 单条消息的编辑预算（飞书硬上限约 20）
+	streamCursor      = " ▍"                    // 生成中的游标
+	streamFirstSendAt = 60                      // 首条消息至少攒够这么多字符才发（避免 1-2 个 token 就开气泡）
+)
+
+// turnStream 一轮对话的流式刷新器。nil 表示这次不流式（适配器不支持或已降级）。
+type turnStream struct {
+	g    *Gateway
+	ad   Adapter
+	chat string
+
+	userMsgID string // 用户那条消息的 id（挂「正在处理」表情用）
+	replyTo   string // 首条回复挂在它下面
+
+	mu        sync.Mutex
+	full      strings.Builder // 累计的可显示文本
+	shown     string          // 用户当前看到的内容（不含游标）
+	msgID     string          // 流式消息 id（空=还没发出去）
+	edits     int
+	lastFlush time.Time
+	stopped   bool // 编辑预算用尽/失败 → 不再刷新
+
+	reactID string // 「正在处理」表情的 reaction_id
+}
+
+// newTurnStream 为某轮对话建流式刷新器；适配器不支持「发消息拿 id + 编辑」时返回 nil。
+func (g *Gateway) newTurnStream(s *chatSession) *turnStream {
+	ad := g.adapterFor(s.platform())
+	if ad == nil {
+		return nil
+	}
+	if _, ok := ad.(Messenger); !ok {
+		return nil
+	}
+	if _, ok := ad.(Editor); !ok {
+		return nil
+	}
+	s.mu.Lock()
+	userMsgID, replyTo := s.in.ID, s.in.ReplyToMessageID
+	s.mu.Unlock()
+	return &turnStream{g: g, ad: ad, chat: s.chatID, userMsgID: userMsgID, replyTo: replyTo}
+}
+
+// adapterFor 按平台名找适配器（找不到返回 nil）。
+func (g *Gateway) adapterFor(platform string) Adapter {
+	for _, a := range g.adapters {
+		if a.Name() == platform {
+			return a
+		}
+	}
+	return nil
+}
+
+// hasSent 已经发出过流式消息（用户能看到内容在长）。
+func (ts *turnStream) hasSent() bool {
+	if ts == nil {
+		return false
+	}
+	ts.mu.Lock()
+	defer ts.mu.Unlock()
+	return ts.msgID != ""
+}
+
+// Begin 开始一轮：给用户那条消息挂一个「正在处理」表情。
+//
+// 飞书机器人 API 没有 typing indicator，Hermes（plugins/platforms/feishu/adapter.py
+// 的 on_processing_start）就是用消息表情来表达「正在输入」——挂 Typing，跑完删掉、
+// 失败换 CrossMark。缺 im:message.reactions 权限时会失败，只记日志不影响功能。
+func (ts *turnStream) begin() {
+	if ts == nil {
+		return
+	}
+	r, ok := ts.ad.(Reactor)
+	if !ok || ts.userMsgID == "" {
+		return
+	}
+	id, err := r.AddReaction(ts.userMsgID, "Typing")
+	if err != nil {
+		ts.g.logf("加「正在处理」表情失败（不影响对话）: %v", err)
+		return
+	}
+	ts.mu.Lock()
+	ts.reactID = id
+	ts.mu.Unlock()
+}
+
+// end 收尾表情：成功删掉，失败换成 CrossMark。
+func (ts *turnStream) endReaction(failed bool) {
+	if ts == nil {
+		return
+	}
+	r, ok := ts.ad.(Reactor)
+	if !ok || ts.userMsgID == "" {
+		return
+	}
+	ts.mu.Lock()
+	id := ts.reactID
+	ts.reactID = ""
+	ts.mu.Unlock()
+	if id == "" {
+		return
+	}
+	if err := r.RemoveReaction(ts.userMsgID, id); err != nil {
+		ts.g.logf("删「正在处理」表情失败（忽略）: %v", err)
+		// 删不掉就别再叠一个，否则界面上「在处理」和「已完成/失败」同时出现。
+		return
+	}
+	if failed {
+		if _, err := r.AddReaction(ts.userMsgID, "CrossMark"); err != nil {
+			ts.g.logf("加失败表情失败（忽略）: %v", err)
+		}
+	}
+}
+
+// Chunk 收到一段可显示的增量文本。
+func (ts *turnStream) Chunk(text string) {
+	if ts == nil || text == "" {
+		return
+	}
+	ts.mu.Lock()
+	ts.full.WriteString(text)
+	full := ts.full.String()
+	stopped := ts.stopped
+	needFlush := ts.msgID == "" && utf8.RuneCountInString(full) >= streamFirstSendAt
+	if !needFlush && ts.msgID != "" && !stopped {
+		now := time.Now()
+		needFlush = now.Sub(ts.lastFlush) >= streamMinInterval ||
+			utf8.RuneCountInString(full)-utf8.RuneCountInString(ts.shown) >= streamMinChars
+	}
+	ts.mu.Unlock()
+
+	if needFlush && !stopped {
+		ts.flush()
+	}
+}
+
+// flush 把当前累计内容刷新到平台（首条消息发送，之后原地编辑）。
+func (ts *turnStream) flush() {
+	ts.mu.Lock()
+	if ts.stopped {
+		ts.mu.Unlock()
+		return
+	}
+	full := ts.full.String()
+	if strings.TrimSpace(full) == "" {
+		ts.mu.Unlock()
+		return
+	}
+	if ts.msgID != "" && full == ts.shown {
+		ts.mu.Unlock()
+		return
+	}
+	if ts.msgID != "" && ts.edits >= streamMaxEdits {
+		// 编辑预算用尽：停止刷新，结束时补发未看到的尾部。
+		ts.stopped = true
+		ts.mu.Unlock()
+		return
+	}
+	msgID := ts.msgID
+	body := closeFences(full) + streamCursor
+	ts.mu.Unlock()
+
+	if msgID == "" {
+		id, err := ts.send(body)
+		if err != nil {
+			ts.g.logf("流式首条发送失败，转为结束一次性发送: %v", err)
+			ts.disable()
+			return
+		}
+		ts.mu.Lock()
+		ts.msgID = id
+		ts.shown = full
+		ts.lastFlush = time.Now()
+		ts.mu.Unlock()
+		return
+	}
+	if err := ts.ad.(Editor).EditMessage(msgID, body); err != nil {
+		ts.g.logf("流式刷新失败，停止刷新（结束时再发全文）: %v", err)
+		ts.disable()
+		return
+	}
+	ts.mu.Lock()
+	ts.shown = full
+	ts.edits++
+	ts.lastFlush = time.Now()
+	ts.mu.Unlock()
+}
+
+// Break 分段：模型在两步之间（一次工具调用之后）会重新输出，
+// 这时把当前气泡定稿、后续内容开一个新气泡。
+//
+// 为什么要分段：一步的「工具调用前说明」和下一步的「最终回复」是两件事，
+// 挤在同一个气泡里会连成一段谁也看不懂的文字。
+func (ts *turnStream) Break() {
+	if ts == nil {
+		return
+	}
+	ts.mu.Lock()
+	full := ts.full.String()
+	msgID := ts.msgID
+	ts.mu.Unlock()
+
+	if msgID != "" && strings.TrimSpace(full) != "" {
+		// 定稿当前段：去掉游标，不用再补围栏（正文已经写完）。
+		if err := ts.ad.(Editor).EditMessage(msgID, full); err != nil {
+			ts.g.logf("分段定稿失败（忽略）: %v", err)
+		}
+	}
+	ts.mu.Lock()
+	ts.full.Reset()
+	ts.shown = ""
+	ts.msgID = ""
+	ts.edits = 0
+	ts.stopped = false
+	ts.mu.Unlock()
+}
+
+// send 发一条消息（有 reply 目标就挂在它下面），返回 message_id。
+func (ts *turnStream) send(text string) (string, error) {
+	if ts.replyTo != "" {
+		if r, ok := ts.ad.(ReplierID); ok {
+			if id, err := r.ReplyMessage(ts.replyTo, text); err == nil && id != "" {
+				return id, nil
+			}
+		}
+	}
+	return ts.ad.(Messenger).SendMessage(ts.chat, text)
+}
+
+// disable 停止接力刷新（后面的内容等结束一次性发）。
+func (ts *turnStream) disable() {
+	ts.mu.Lock()
+	ts.stopped = true
+	ts.mu.Unlock()
+}
+
+// Finish 结束本轮：把终稿落到同一条消息上（去掉游标）。
+// 返回 true 表示终稿已经交付，调用方不要再单独发一次；false 表示没交付（请走普通发送）。
+func (ts *turnStream) Finish(final string, failed bool) bool {
+	if ts == nil {
+		return false
+	}
+	ts.endReaction(failed)
+	ts.mu.Lock()
+	msgID := ts.msgID
+	shown := ts.shown
+	ts.mu.Unlock()
+	if msgID == "" {
+		return false // 还没发出过流式消息 → 交给常规发送
+	}
+	if strings.TrimSpace(final) == "" {
+		final = shown // 没有终稿（比如被中止）：把已显示的内容定稿
+	}
+	if err := ts.ad.(Editor).EditMessage(msgID, final); err != nil {
+		// 终稿写不进这条消息 → 退回常规发送（宁可重复一点，也不要丢答复）。
+		ts.g.logf("终稿编辑失败，改发新消息: %v", err)
+		return false
+	}
+	return true
+}
+
+// closeFences 补齐未闭合的代码围栏。
+//
+// 为什么：飞书的 md 渲染器遇到没闭合的 ``` 会把其后的内容吞掉，
+// 中间态恰好停在一个代码块中间是很常见的（模型正在写代码）。
+func closeFences(text string) string {
+	n := 0
+	for _, line := range strings.Split(text, "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), "```") {
+			n++
+		}
+	}
+	if n%2 == 1 {
+		return text + "\n```"
+	}
+	return text
+}

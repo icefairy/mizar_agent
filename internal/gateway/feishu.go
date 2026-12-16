@@ -642,63 +642,182 @@ func collectInlineText(v any, buf *strings.Builder) {
 // 出站：发消息 / 回复 / token
 // ============================================================================
 
-// Send 以机器人身份发文本到会话。
+// Send 以机器人身份发文本到会话（markdown 自动走 post+md 渲染）。
 func (a *FeishuAdapter) Send(chatID, text string) error {
-	content, _ := json.Marshal(map[string]string{"text": text})
-	body, _ := json.Marshal(map[string]any{
-		"receive_id": chatID,
-		"msg_type":   "text",
-		"content":    string(content),
-	})
-	return a.imPost("/open-apis/im/v1/messages?receive_id_type=chat_id", body)
+	_, err := a.SendMessage(chatID, text)
+	return err
 }
 
 // Reply 把文本挂在某条消息下（群里能看出在回谁）。
 func (a *FeishuAdapter) Reply(messageID, text string) error {
-	content, _ := json.Marshal(map[string]string{"text": text})
-	body, _ := json.Marshal(map[string]any{
-		"msg_type": "text",
-		"content":  string(content),
-	})
-	return a.imPost("/open-apis/im/v1/messages/"+url.PathEscape(messageID)+"/reply", body)
+	_, err := a.ReplyMessage(messageID, text)
+	return err
 }
 
-// imPost 带 tenant_access_token 的 POST，401/token 失效时自动刷新重试一次。
-func (a *FeishuAdapter) imPost(path string, body []byte) error {
+// ReplyMessage 回复某条消息并返回新消息的 message_id（流式刷新用）。
+func (a *FeishuAdapter) ReplyMessage(messageID, text string) (string, error) {
+	msgType, content := outboundBody(text, false)
+	body, _ := json.Marshal(map[string]any{
+		"msg_type": msgType,
+		"content":  content,
+	})
+	data, err := a.imCall(http.MethodPost,
+		"/open-apis/im/v1/messages/"+url.PathEscape(messageID)+"/reply", body)
+	if err != nil {
+		return "", err
+	}
+	var out struct {
+		MessageID string `json:"message_id"`
+	}
+	_ = json.Unmarshal(data, &out)
+	return out.MessageID, nil
+}
+
+// SendMessage 发消息并返回 message_id（流式刷新要拿它做后续编辑）。
+func (a *FeishuAdapter) SendMessage(chatID, text string) (string, error) {
+	data, err := a.sendRaw(chatID, text, false)
+	if err == errPostContentInvalid {
+		// post 格式被拒 → 退回纯文本再发一次
+		data, err = a.sendRaw(chatID, text, true)
+	}
+	if err != nil {
+		return "", err
+	}
+	var out struct {
+		MessageID string `json:"message_id"`
+	}
+	_ = json.Unmarshal(data, &out)
+	return out.MessageID, nil
+}
+
+// sendRaw 发一条消息（forcePlain=true 时强制纯文本），返回 data 字段。
+func (a *FeishuAdapter) sendRaw(chatID, text string, forcePlain bool) (json.RawMessage, error) {
+	msgType, content := outboundBody(text, forcePlain)
+	body, _ := json.Marshal(map[string]any{
+		"receive_id": chatID,
+		"msg_type":   msgType,
+		"content":    content,
+	})
+	return a.imCall(http.MethodPost, "/open-apis/im/v1/messages?receive_id_type=chat_id", body)
+}
+
+// EditMessage 原地编辑已发出的消息（流式刷新同一个气泡用）。
+//
+// 注意：飞书同一条消息的编辑次数有上限（20 次左右），调用方必须自己节流
+// （见 streamEdit 的 minInterval 与每条消息的编辑预算）。
+func (a *FeishuAdapter) EditMessage(messageID, text string) error {
+	_, err := a.editRaw(messageID, text, false)
+	if err == errPostContentInvalid {
+		_, err = a.editRaw(messageID, text, true)
+	}
+	return err
+}
+
+// editRaw 编辑消息（forcePlain=true 时强制纯文本）。
+func (a *FeishuAdapter) editRaw(messageID, text string, forcePlain bool) (json.RawMessage, error) {
+	msgType, content := outboundBody(text, forcePlain)
+	body, _ := json.Marshal(map[string]any{
+		"msg_type": msgType,
+		"content":  content,
+	})
+	return a.imCall(http.MethodPut, "/open-apis/im/v1/messages/"+url.PathEscape(messageID), body)
+}
+
+// AddReaction 给某条消息加表情回复，返回 reaction_id。
+//
+// 用途：「正在处理」提示。飞书机器人没有 typing indicator，Hermes 的做法是
+// 给用户那条消息挂一个 Typing 表情，跑完删掉、失败换 CrossMark。
+func (a *FeishuAdapter) AddReaction(messageID, emoji string) (string, error) {
+	body, _ := json.Marshal(map[string]any{
+		"reaction_type": map[string]string{"emoji_type": emoji},
+	})
+	data, err := a.imCall(http.MethodPost,
+		"/open-apis/im/v1/messages/"+url.PathEscape(messageID)+"/reactions", body)
+	if err != nil {
+		return "", err
+	}
+	var out struct {
+		ReactionID string `json:"reaction_id"`
+	}
+	_ = json.Unmarshal(data, &out)
+	return out.ReactionID, nil
+}
+
+// RemoveReaction 删掉自己加的表情回复。
+func (a *FeishuAdapter) RemoveReaction(messageID, reactionID string) error {
+	_, err := a.imCall(http.MethodDelete,
+		"/open-apis/im/v1/messages/"+url.PathEscape(messageID)+"/reactions/"+url.PathEscape(reactionID), nil)
+	return err
+}
+
+// outboundBody 决定这条消息用 text 还是 post(md) 发，并返回 msg_type 与 content。
+func outboundBody(text string, forcePlain bool) (msgType, content string) {
+	if !forcePlain && looksMarkdown(text) {
+		return "post", markdownPostContent(text)
+	}
+	b, _ := json.Marshal(map[string]string{"text": text})
+	return "text", string(b)
+}
+
+// imCall 带 tenant_access_token 的 REST 调用；token 失效时刷新重试一次。
+// 返回响应里的 data 字段（没有则返回整个 body）。
+func (a *FeishuAdapter) imCall(method, path string, body []byte) (json.RawMessage, error) {
 	for attempt := 0; attempt < 2; attempt++ {
 		tok, err := a.tokenFor(context.Background())
 		if err != nil {
-			return err
+			return nil, err
 		}
-		req, err := http.NewRequest(http.MethodPost, a.base+path, bytes.NewReader(body))
+		var rd io.Reader
+		if body != nil {
+			rd = bytes.NewReader(body)
+		}
+		req, err := http.NewRequest(method, a.base+path, rd)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		req.Header.Set("Content-Type", "application/json; charset=utf-8")
 		req.Header.Set("Authorization", "Bearer "+tok)
 		resp, err := a.http.Do(req)
 		if err != nil {
-			return a.ra.alarm(fmt.Errorf("发送失败: %w", err))
+			return nil, a.ra.alarm(fmt.Errorf("发送失败: %w", err))
 		}
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 		resp.Body.Close()
 		var out struct {
-			Code int    `json:"code"`
-			Msg  string `json:"msg"`
+			Code int             `json:"code"`
+			Msg  string          `json:"msg"`
+			Data json.RawMessage `json:"data"`
 		}
 		_ = json.Unmarshal(raw, &out)
 		if resp.StatusCode == http.StatusOK && out.Code == 0 {
 			a.ra.ok()
-			return nil
+			if len(out.Data) > 0 {
+				return out.Data, nil
+			}
+			return raw, nil
 		}
 		// 99991663/99991661 ≈ token 无效/过期：清缓存重来一次。
 		if out.Code == 99991663 || out.Code == 99991661 || resp.StatusCode == http.StatusUnauthorized {
 			a.token.Store(cachedToken{})
 			continue
 		}
-		return a.ra.alarm(fmt.Errorf("飞书返回 code=%d msg=%s", out.Code, out.Msg))
+		// post 消息被服务端判为格式非法（content format of the post type is incorrect）：
+		// 退回纯文本重发一次，宁可少渲染也不要这轮回复发不出去。
+		if out.Code != 0 && strings.Contains(strings.ToLower(out.Msg), "content format of the post type") {
+			return nil, errPostContentInvalid
+		}
+		return nil, a.ra.alarm(fmt.Errorf("飞书返回 code=%d msg=%s", out.Code, out.Msg))
 	}
-	return fmt.Errorf("token 刷新后仍失败")
+	return nil, fmt.Errorf("token 刷新后仍失败")
+}
+
+// errPostContentInvalid post 消息格式被服务端拒绝（调用方据此降级为纯文本）。
+var errPostContentInvalid = fmt.Errorf("post 消息格式被飞书拒绝")
+
+// imPost 保持旧签名（向后兼容内部调用方）：只关心成功与否。
+func (a *FeishuAdapter) imPost(path string, body []byte) error {
+	_, err := a.imCall(http.MethodPost, path, body)
+	return err
 }
 
 // tokenFor 取 tenant_access_token（进程内缓存，提前 2 分钟刷新）。

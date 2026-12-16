@@ -56,6 +56,23 @@ type Adapter interface {
 	Stop()
 }
 
+// Messenger 可选能力：发消息并拿回平台侧 message_id。
+// 流式刷新（后面要原地编辑这条消息）必须要有 id，故与 Send 分开成独立接口。
+type Messenger interface {
+	// SendMessage 发消息到会话，返回 message_id。
+	SendMessage(chatID, text string) (string, error)
+}
+
+// ReplierID 可选能力：回复某条消息并拿回新消息的 message_id（流式刷新挂在原消息下）。
+type ReplierID interface {
+	ReplyMessage(messageID, text string) (string, error)
+}
+
+// Editor 可选能力：原地编辑已发出的消息（流式刷新用）。
+type Editor interface {
+	EditMessage(messageID, text string) error
+}
+
 // ============================================================================
 // 长文本分块
 // ============================================================================

@@ -252,6 +252,16 @@ type Replier interface {
 	Reply(messageID, text string) error
 }
 
+// Reactor 可选能力：给消息加/删表情（「正在处理」提示）。
+// 飞书机器人 API 没有 typing indicator，Hermes 的做法就是给用户那条消息
+// 挂一个 Typing 表情，跑完删掉、失败换 CrossMark。
+type Reactor interface {
+	// AddReaction 加表情，返回 reaction_id（删除时要用）。
+	AddReaction(messageID, emoji string) (string, error)
+	// RemoveReaction 删掉自己加的表情。
+	RemoveReaction(messageID, reactionID string) error
+}
+
 // sendText 异步投递到平台（按会话串行，失败只记日志）。
 func (g *Gateway) sendText(platform, chatID, replyTo, text string) {
 	if strings.TrimSpace(text) == "" {
@@ -381,6 +391,7 @@ type chatSession struct {
 	busy      bool
 	queue     []string
 	pendingCh chan string // 等待用户回答 ask_user_question 时的收件通道
+	stream    *turnStream // 本轮流式刷新器（nil=不流式）
 	steered   string      // 最近一次注入但可能未被消费的纠正文本
 	lastTask  string      // 本轮正在处理的任务（已落盘，回灌历史时要排除它）
 	worker    bool
@@ -606,17 +617,31 @@ func (s *chatSession) turn(text string) string {
 	// 进度提示：Agent 在 IM 里跑几分钟很正常（读代码、跑测试），
 	// 但没有 TUI 的那行 spinner，用户只会以为机器人死了。
 	stopAck := s.ackSlow()
+	// 流式：把 LLM 的段落增量刷到一条消息上（适配器支持就地编辑才启用）。
+	// 「正在处理」表情也在这里挂上（飞书没有 typing indicator，Hermes 用表情替代）。
+	ts := s.g.newTurnStream(s)
+	s.mu.Lock()
+	s.stream = ts
+	s.mu.Unlock()
+	ts.begin()
 	start := time.Now()
 	reply, err := s.g.run(s, text)
 	stopAck()
-	if err != nil && !errors.Is(err, agent.ErrAborted) {
+	failed := err != nil && !errors.Is(err, agent.ErrAborted)
+	delivered := ts.Finish(reply, failed)
+	s.mu.Lock()
+	s.stream = nil
+	s.mu.Unlock()
+	if failed {
 		s.g.logf("会话 %s 运行失败: %v", s.convID, err)
 		s.sendf("⚠️ 这一轮失败了：%v", err)
 		reply = ""
 	}
 	if strings.TrimSpace(reply) != "" {
 		s.append(agent.Message{Role: agent.RoleAssistant, Content: reply})
-		s.sendf("%s", reply)
+		if !delivered {
+			s.sendf("%s", reply)
+		}
 	}
 	s.g.logf("会话 %s 一轮结束: %d 字答复, %s", s.convID, len(reply), time.Since(start).Round(time.Second))
 
@@ -646,6 +671,13 @@ func (s *chatSession) currentAgent() *agent.Agent {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.ag
+}
+
+// currentStream 当前轮次的流式刷新器（没有则 nil）。
+func (s *chatSession) currentStream() *turnStream {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.stream
 }
 
 // history 回灌用的历史：落盘历史去掉末尾「本轮刚写入的用户消息」。
@@ -699,7 +731,34 @@ func (g *Gateway) runWithAgent(s *chatSession, text string) (string, error) {
 			g.logf("会话 %s 压缩记录落盘失败: %v", convID, err)
 		}
 	}
+	// 流式：把每步 LLM 的可显示增量接给本轮 turnStream（提取器剥掉控制 JSON）。
+	var stopStream func()
+	if ts := s.currentStream(); ts != nil {
+		var extr agent.StreamTextExtractor
+		curStep := -1
+		ag.OnLLMStream = func(step int, d agent.StreamDelta) {
+			if step != curStep {
+				// 步骤切换：工具调用后模型会重新输出，提取器要重置；
+				// 已经吐过的前导说明自成一段气泡，最终答复另起一条。
+				extr.Reset()
+				if curStep >= 0 {
+					ts.Break()
+				}
+				curStep = step
+			}
+			if d.Content == "" {
+				return
+			}
+			if inc := extr.Feed(d.Content); inc != "" {
+				ts.Chunk(inc)
+			}
+		}
+		stopStream = func() { ag.OnLLMStream = nil }
+	}
 	reply, err := ag.Run(text)
+	if stopStream != nil {
+		stopStream()
+	}
 	ag.OnToolExchange = nil
 	ag.OnCompact = nil
 	return reply, err
@@ -707,6 +766,8 @@ func (g *Gateway) runWithAgent(s *chatSession, text string) (string, error) {
 
 // ackSlow 起一个延迟提示：超过 ackAfter 秒还没结束就发一句「还在跑」。
 // 返回的函数必须调用（停掉定时器）。
+//
+// 已经在流式刷新（用户能看到内容在长）时不再发这句——两条消息会互相干扰。
 func (s *chatSession) ackSlow() func() {
 	secs := s.g.cfg.ackAfter()
 	if secs <= 0 {
@@ -718,9 +779,13 @@ func (s *chatSession) ackSlow() func() {
 		mu.Lock()
 		done := stopped
 		mu.Unlock()
-		if !done {
-			s.sendf("还在处理，请稍等（跑久了可以直接发消息纠正方向，或 /stop 停止）")
+		if done {
+			return
 		}
+		if ts := s.currentStream(); ts != nil && ts.hasSent() {
+			return // 已经在流式输出，不用再提醒
+		}
+		s.sendf("还在处理，请稍等（跑久了可以直接发消息纠正方向，或 /stop 停止）")
 	})
 	return func() {
 		mu.Lock()
