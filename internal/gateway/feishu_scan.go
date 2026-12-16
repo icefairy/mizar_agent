@@ -151,8 +151,10 @@ func ScanApp(ctx context.Context, o ScanAppOptions) (*ScanResult, error) {
 		"action":      {"begin"},
 		"archetype":   {"PersonalAgent"},
 		"auth_method": {"client_secret"},
-		// 同时要 tenant_brand：租户属于国际版 Lark 时靠它切域名（只问 open_id 就要不到）。
-		"request_user_info": {"open_id,tenant_brand"},
+		// 只能传单个值：飞书服务端对逗号分隔的多值直接报
+		// error=invalid_request / code=20103（"request user info is unsupported"）。
+		// 官方 SDK（lark-oapi python）同样是只传 open_id。
+		"request_user_info": {"open_id"},
 	}
 	if o.AppName != "" {
 		form.Set("name", o.AppName)
