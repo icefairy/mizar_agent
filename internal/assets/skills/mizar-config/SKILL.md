@@ -131,6 +131,51 @@ JSON 结构（`Config`），**只有这些键名有效**：
 
 ---
 
+## 2.5 上下文文件加载（AGENTS.md / SOUL.md / 项目信任）
+
+> 源码真相：`internal/context/context.go`、`internal/agent/system_admission.go`、`cmd/mizar/main.go` 的 `context.LoadContextFilesAllowing` 调用处。agent 看不见源码时以本节为准。
+
+### 文件与查找规则
+
+| 文件 | 位置 | 查找方式 |
+|---|---|---|
+| `SOUL.md` | 固定 `~/.mizar/SOUL.md` | 只读这一处，不向上查找；身份声明，stable 层跨会话稳定 |
+| 全局 `AGENTS.md` | 固定 `~/.mizar/AGENTS.md` | 只读这一处；所有项目共享，**始终放行** |
+| 局部 `AGENTS.md` | 从 `-workdir`（默认当前目录）**向上递归**查找 | 最近者优先（类似 git 向上找 `.git`），命中第一个即停 |
+| `.cursorrules` / `USER.md` | 同样从 `-workdir` 向上递归查找 | 与局部 AGENTS.md 同目录规则，各自独立查找 |
+
+- 找不到即跳过，不报错；文件内容 `TrimSpace` 后为空也跳过。
+- **没有 `--agents-file` 开关**（源码注释曾提到，但未实现；别照注释写）。
+
+### 注入顺序（system 提示里的排列）
+
+```
+基础提示(stable)
+→ SOUL.md（身份声明）
+→ 用户自定义指令(a.System)
+→ 上下文文件：全局 AGENTS.md → 局部 AGENTS.md → .cursorrules → USER.md
+→ 当前工作目录（仅相对路径基准，非访问边界）
+→ 命令行环境提示
+→ 回复格式
+```
+
+- 每个文件渲染成 `\n=== 标签 (绝对路径) ===\n<内容>\n`，标签：全局 AGENTS.md / 局部为「全局」「项目配置」「用户档案」。
+- 全局 AGENTS.md 固定排在最前；局部 AGENTS.md 若与全局同一文件则去重跳过。
+- 同名文件只取向上查找命中的**第一个**（最近的那个），不会把父目录和子目录的同名文件都注入。
+
+### 项目信任门控（P-5）
+
+- `~/.mizar/project_trust.json` 记录项目目录的 trusted/denied。
+- **未信任项目**：局部 `AGENTS.md` / `.cursorrules` / `USER.md` 全部跳过，只注入全局 `~/.mizar/AGENTS.md`；用 `/trust` 管理信任。
+- 判定在 `main.go` 设 `a.ContextAllow`，由 `LoadContextFilesAllowing` 逐个局部文件放行。
+
+### 变更生效（前缀缓存友好）
+
+- system 提示是 `messages[0]`，**会话内首次组装后冻结**。
+- `/reload` 改了 AGENTS.md / SOUL.md 后，**不重写 messages[0]**，只把变化的段作为「系统提示更新」追加到 volatile（本轮 user 消息后），旧段作废旧段声明忽略——避免作废整段 provider 前缀缓存。
+
+---
+
 ## 3. 命令行开关与斜杠命令
 
 ### 常用命令行开关（`mizar -h` 可查全）
