@@ -163,11 +163,25 @@ mizar -gw-probe    # 三项逐条打勾：凭据/tenant_token、机器人身份�
 | 不做 | 影响 / 以后怎么补 |
 |---|---|
 | 图片/文件收发 | 收到会回一句「我收到了但读不了」；补 `im/v1/images`、`im/v1/files` 上传下载即可 |
-| 打字机流式（占位消息 + PATCH 编辑） | 现在是一问一答；要流式需实现 `PATCH /im/v1/messages/:id` + 节流 |
 | 卡片/按钮交互 | 提问退化成文字选项，回序号即可（体验稍差但不阻塞） |
-| 表情回应状态（处理中/失败标记） | 靠 `ack_after_seconds` 的文字提示替代 |
 | webhook 模式 | 只实现了长连接；专有云若禁用长连接则需另写 webhook 入口 |
 | 除飞书外的其它 IM | `Adapter` 接口只有 `Serve/Send/Stop`（可选 `Reply`）三个方法，加一个平台只需一个新文件 |
+
+已经做了的（踩坑结论也记在这里）：
+
+- **Markdown 渲染**：含 md 语法的消息走 `msg_type=post` +
+  `{"zh_cn":{"content":[[{"tag":"md","text":"…"}]]}}`。围栏代码块要各自成一行
+  （飞书 md 渲染器在一个元素里遇到 ``` 会吞掉后文）。服务端若回
+  `content format of the post type is incorrect`，自动降级成 `text` 重发。
+- **段落级流式**（`stream.go`）：LLM 增量 → `StreamTextExtractor` 剥掉控制 JSON →
+  每 1.2 秒或 400 字**编辑同一条消息**（`PUT /im/v1/messages/:id`）。
+  首条消息攒够 60 字才发（避免 1-2 个 token 就弹气泡）；中间态带 `▍` 游标、
+  未闭合围栏自动补 ```；单条消息编辑预算 8 次（飞书硬上限约 20），用尽即停刷、
+  终稿一次补齐；步骤切换（工具调用后）自动分段开新气泡。
+- **「正在处理」表情**：飞书机器人没有 typing indicator，给用户那条消息挂
+  `emoji_type=Typing` 的表情，跑完删掉、失败换 `CrossMark`
+  （`POST/DELETE /im/v1/messages/:id/reactions`）。缺 `im:message.reactions`
+  权限时只记日志，不影响对话。
 
 ## 8. 代码结构
 
@@ -181,6 +195,8 @@ internal/gateway/
   feishu_frame.go    pbbp2.Frame 手写 protobuf 编解码（含黄金样本测试）
   feishu_scan.go     扫码建应用（设备码流程，与官方 SDK 同一 HTTP 协议）
   feishu_qr.go       终端二维码渲染
+  feishu_markdown.go 出站 markdown → post/md 载荷（围栏分块）
+  stream.go          段落级流式刷新（原地编辑 + 编辑预算）+ 处理中表情
 ```
 
 接线只动了 `cmd/mizar/main.go` 一处（`-gateway` / `-gw-scan` / `-gw-probe` 三个开关），
