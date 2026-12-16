@@ -13,9 +13,11 @@ import (
 // cancellableScriptLLM 实现 LLMWithContext 接口：
 // 在 ChatWithToolsCtx 中监听 ctx.Done()，模拟非流式路径也可被取消。
 type cancellableScriptLLM struct {
-	canceled chan struct{}
-	callCnt  int
-	mu       sync.Mutex
+	canceled  chan struct{}
+	started   chan struct{}
+	startOnce sync.Once
+	callCnt   int
+	mu        sync.Mutex
 }
 
 func (c *cancellableScriptLLM) Chat(messages []Message) (string, error) {
@@ -31,6 +33,9 @@ func (c *cancellableScriptLLM) ChatWithToolsCtx(ctx context.Context, messages []
 	c.mu.Lock()
 	c.callCnt++
 	c.mu.Unlock()
+	if c.started != nil {
+		c.startOnce.Do(func() { close(c.started) })
+	}
 	select {
 	case <-ctx.Done():
 		close(c.canceled)
@@ -50,13 +55,21 @@ func TestAbortCancelsNonStreamLLMWithContext(t *testing.T) {
 	// 不设置 OnLLMStream → 走非流式路径
 	// 但 LLM 实现了 LLMWithContext → 会调用 ChatWithToolsCtx 并接受 ctx
 
+	// started 由 ChatWithToolsCtx 在请求真正进入时关闭：以此同步「在途」时刻，
+	// 不能用 sleep 赌 Run 已走到 LLM 调用（插件加载/提示词组装耗时不定，
+	// sleep 过期时可能还没发起请求，Abort 走的是「循环头检查点」而非取消在途 ctx）。
+	llm.started = make(chan struct{})
 	done := make(chan error, 1)
 	go func() {
 		_, err := a.Run("task")
 		done <- err
 	}()
-	// 等 LLM 调用开始
-	time.Sleep(50 * time.Millisecond)
+	// 等 LLM 调用真正开始（在途）
+	select {
+	case <-llm.started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("LLM request never started (ChatWithToolsCtx not reached)")
+	}
 	a.Abort()
 
 	select {

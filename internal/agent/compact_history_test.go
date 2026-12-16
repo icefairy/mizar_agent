@@ -65,12 +65,16 @@ func TestCompactionWritesBackInitial(t *testing.T) {
 		summarized = append([]Message(nil), msgs...)
 		return "## Goal\n压缩摘要", nil
 	})
-	a.Compactor.ContextWindow = 3000
+	// 阈值要卡在「第一轮（system + 大历史）必触发，第二轮（system + 压缩后小历史）不触发」
+	// 之间。system 提示本身已有数千 tokens（压缩判定估算的是整个请求，含 system），
+	// 窗口定得太小会让第二轮仅凭 system 就再次越线——那样测的就不是「压缩成果是否
+	// 留在 Initial 里」，而是阈值没配好。
+	a.Compactor.ContextWindow = 6000
 	a.Compactor.ReserveTokens = 300
 	a.Compactor.KeepRecentTokens = 200
 
-	// 造 3 轮历史（每条约 100~200 tokens）
-	for i := 0; i < 3; i++ {
+	// 造 8 轮历史（每轮约 400 tokens，合计 ~3200）——足够把第一轮推过阈值。
+	for i := 0; i < 8; i++ {
 		a.Initial = append(a.Initial,
 			Message{Role: RoleUser, Content: strings.Repeat("用户问题", 50)},
 			Message{Role: RoleAssistant, Content: strings.Repeat("回答内容", 50)},
