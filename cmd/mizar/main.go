@@ -4061,8 +4061,12 @@ exit 2 = 拒绝（stderr 作为原因）；其它非零/超时 = 记日志放行
 		log.Printf("  WebSocket:      %s/ws (实时事件 + 快速纠正)", *addr)
 		log.Printf("  admin:          GET %s/admin/status  POST %s/admin/switch", *addr, *addr)
 		log.Printf("  Web UI:         http://%s/web/  (登录用户: %s)", hostPort(*addr), webCfg.Username)
+		// 登录密码一律在启动时打印（所有平台/分支一致）：否则用户只能去
+		// ~/.mizar/config.json 里翻 web.password，现场排查很痛苦。
 		if genPwd {
 			log.Printf("  Web UI 登录密码: %s（首次启动随机生成，已写入 %s）", webCfg.Password, config.DefaultPath())
+		} else {
+			log.Printf("  Web UI 登录密码: %s（来自 %s 的 web.password）", webCfg.Password, config.DefaultPath())
 		}
 		// 先探测端口可用性，避免"正在运行"横幅后跟启动失败的尴尬
 		probe, err := net.Listen("tcp", *addr)
@@ -4083,7 +4087,8 @@ exit 2 = 拒绝（stderr 作为原因）；其它非零/超时 = 记日志放行
 			// 无需再去 ~/.mizar/config.json 里找。
 			fmt.Printf("   登录密码:    %s  （首次启动随机生成，已写入 %s）\n", webCfg.Password, config.DefaultPath())
 		} else {
-			fmt.Printf("   登录密码:    已配置（见 %s 的 web.password）\n", config.DefaultPath())
+			// 已配置的密码同样打印：所有平台/分支统一展示，省得去翻配置文件。
+			fmt.Printf("   登录密码:    %s  （来自 %s 的 web.password）\n", webCfg.Password, config.DefaultPath())
 		}
 		fmt.Printf("   Ctrl+C 停止服务\n\n")
 		// 优雅退出（2026-11-15 审计修复）：Server.Shutdown 此前全仓零调用，

@@ -325,6 +325,22 @@ type tuiModel struct {
 	pasteStartAt time.Time
 	pasteTimer   *time.Timer
 
+	// 按键重复抑制（见 key_dedup.go）：部分终端/ConPTY 组合会把一次按键送到两遍
+	// （win32-input-mode 的重复编码 / 重复计数为 2），表现为「按一下出两个字符」。
+	// 记录上一个按键内容与时间，几毫秒内的同键同字符判为重复并丢弃。
+	keyDedup     bool
+	dedupLastKey tcell.Key
+	dedupLastR   rune
+	dedupLastMod tcell.ModMask
+	dedupLastAt  time.Time
+
+	// 输入框光标纠偏（见 ime_caret.go）：tview 的 TextArea 在某些状态下会把
+	// findCursor 走到底，把光标复位成「文本末尾」——输入法一次提交多字时表现为
+	// 「只有第一个字在原位，剩下的字全跑末尾」。这里记下每次可打印字符输入前的
+	// 文本，下一次按键前用 diff 定位插入点并 Select 把光标拨回正确位置。
+	caretFix      *caretSnapshot
+	caretFixDrawn bool // 输入框至少被绘制过一次（未绘制时 lastWidth=0，不能碰 Select）
+
 	// 上下文占用估算缓存（见 statusBarDirect）：lines 长度不变则估算值不变
 	ctxEst      int
 	ctxEstLines int
@@ -1716,6 +1732,7 @@ func newTuiModel(a *agent.Agent, st *session.Store, sid string, titleCache *sess
 		copyMode:     false,
 		pasteGuard:   pasteGuardEnabledFor(os.Getenv),
 		pasteBurst:   pasteBurstEnabled(),
+		keyDedup:     dupKeyEnabled(),
 		escConfirm:   escConfirmEnabled(),
 		escSeqDecode: escSeqDecodeEnabled(),
 		renderer: func() *glamour.TermRenderer {
@@ -1868,6 +1885,9 @@ func newTuiModel(a *agent.Agent, st *session.Store, sid string, titleCache *sess
 	// 也不干扰滚动/换行计算。
 	m.app.SetAfterDrawFunc(func(screen tcell.Screen) {
 		m.drawSelectionHighlight(screen)
+		// 输入框已至少绘制过一次：此后 tview 的行缓存/宽度可用，可以安全地
+		// 用 Select 纠偏光标（见 key_dedup.go 的 repairInputCaret）。
+		m.caretFixDrawn = true
 	})
 
 	// 全局按键捕获：Enter 发送、Alt+Enter 换行
@@ -1877,6 +1897,19 @@ func newTuiModel(a *agent.Agent, st *session.Store, sid string, titleCache *sess
 		// 注意：本函数返回 nil 表示事件被吞掉（InputCapture 语义），与 MouseCapture 相反。
 		now := time.Now()
 		defer func() { m.lastKeyAt = now }()
+		// 上一次字符输入留下的光标纠偏（见 key_dedup.go 的 repairInputCaret）：
+		// 必须在按键交给 tview 之前做，否则这一次字符会插到被 tview 弄错的位置上。
+		m.repairInputCaret()
+		// 重复按键抑制（见 key_dedup.go）：部分 Windows 终端会把一次按键投递两遍。
+		if m.dupKeyGuard(event, now) {
+			return nil
+		}
+		// 可打印字符入框：先记快照，供下一次按键前纠偏用（tview 的 findCursor
+		// 在某些状态下会把光标复位到文本末尾，输入法多字提交就会散架）。
+		if event.Key() == tcell.KeyRune &&
+			event.Modifiers()&(tcell.ModAlt|tcell.ModCtrl|tcell.ModMeta) == 0 {
+			m.snapshotBeforeKey(event.Rune())
+		}
 		// 有拖选选区时，Esc 只清选区（不取消任务、不退出其它界面）：
 		// 与常见 GUI「按 Esc 取消选择」一致，也避免误按 Esc 就把正在跑的任务停掉。
 		if event.Key() == tcell.KeyEsc && m.escClearsSelection() {

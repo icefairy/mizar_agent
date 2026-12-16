@@ -1053,8 +1053,11 @@
     try {
       const j = await api("/web/api/conversation?id=" + encodeURIComponent(id) + "&limit=50");
       const c = j.conversation;
+      // 期间用户又切到了别的会话（或新建了会话）：这批历史已不属于当前 DOM，
+      // 直接丢弃——否则会把 A 的历史画进 B 的窗口（观感「消息显示错会话」）。
+      if (curConv !== id) return;
       // 记录本次渲染对应的历史版本（竞态：期间用户已切到别的会话则不覆盖）。
-      if (curConv === id) renderedStamp[id] = c.updated_at || "";
+      renderedStamp[id] = c.updated_at || "";
       // 历史分页状态：默认只拉最近 50 条，向上滚动再按需加载更早批次。
       // before = 已加载最老消息的绝对索引（新增消息不影响锚点，比尾部 offset 稳）。
       historyState[id] = {
