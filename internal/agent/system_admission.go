@@ -60,6 +60,18 @@ func (a *Agent) systemSections() []systemSection {
 			"文件读写/搜索优先用内置工具（read/write/edit/grep/find/ls），它们在任何平台行为一致，不依赖本机用户态。\n"+
 			"（可用环境变量 MIZAR_SHELL 覆盖，例如指定 Git-Bash 路径。）\n", shell.Current().Hint()),
 	})
+	// 批量调用内置工具：一次 bash 循环顶几十轮工具调用（省 token 的关键手段）。
+	secs = append(secs, systemSection{
+		name: "批量调用内置工具",
+		text: "\n## 批量调用内置工具（省 token）\n" +
+			"内置工具能用命令行单独调用，可以写进 bash 循环里一次跑完，把 N 轮工具往返折叠成一轮：\n" +
+			"  mizar -tool grep -tool-args '{\"pattern\":\"TODO\",\"path\":\".\"}'\n" +
+			"  mizar -tool list                     # 列出有哪些工具可这样调\n" +
+			"  mizar -tool find -tool-args '{\"pattern\":\"*.go\",\"path\":\"internal\"}' | tail -n +2\n" +
+			"  for f in $(mizar -tool find -tool-args '{\"pattern\":\"*.go\"}' | tail -n +2); do mizar -tool grep -tool-args \"{\\\"pattern\\\":\\\"TODO\\\",\\\"path\\\":\\\"$f\\\"}\"; done\n" +
+			"stdout 只有工具结果本身（可直接进管道），-tool-args 传 `-` 则从 stdin 读参数；相对路径用 -tool-cwd 指定基准。\n" +
+			"何时用：同一类工具要反复调 5 次以上（批量检索/批量读文件/批量统计）时用它，别发 N 轮工具调用。\n",
+	})
 	// === 3. 回复格式：协议语义，不随工具/技能变化 ===
 	secs = append(secs, systemSection{name: "回复格式", text: replyFormatSection})
 	return secs

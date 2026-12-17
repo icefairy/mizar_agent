@@ -119,6 +119,12 @@ type Agent struct {
 	toolInjectMode string
 	// toolIndex 会话级已加载工具集合（index 模式）。
 	toolIndex *toolIndexState
+	// ToolUses 可选：工具名 → 历史累计使用次数（由 main.go 接 skill_stats.json 的快照）。
+	//
+	// index 模式的索引段里，0 次使用的长尾工具一律不列（仍可被 tool_search
+	// 检索到，能力不丢）。实测这样能省下索引段约 73% 的字节（51/86 个工具
+	// 常年 0 使用）。nil / 空表 = 不做隐藏。
+	ToolUses func() map[string]int
 	PluginDir string // 插件目录（如 ~/.mizar/extensions），用于系统提示引导模型自行创建插件
 	WorkDir   string // 当前工作目录，注入系统提示供模型锚定搜索范围
 	// ContextAllow 项目级上下文文件放行判定（P-5 项目信任；nil = 全部放行）。

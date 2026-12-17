@@ -955,7 +955,26 @@ worktree_leave  {"path":"exp-refactor","force":true}
 - **开关**：`config.json` 的 `tool_inject_mode`（`index` 默认；显式 `full` 才全量注入）。
 - **index 模式**：系统提示与发给 LLM 的 tools 清单只含**核心工具**（bash/read/write/edit/grep/find/ls/respond/todo/ask_user_question/skill/skill_search/委派系列/tool_search），其余工具只列「名称 + 一句话描述」的静态索引（缓存友好）。
 - **tool_search**：模型需要时先调 `tool_search {"names":["db_query"]}` 或 `{"query":"数据库"}`, 加载后本会话保持可用，下一轮即可正常调用。
+- **检索用 BM25**（`internal/agent/tool_bm25.go`）：tf 饱和 + 文档长度归一化 + IDF 权重，分词是 CJK unigram+bigram / ASCII 整词（中文没有词边界，按空格切一个工具都匹配不上），名称里的 token 计 3 倍 tf。一个都没命中才回退旧的子串打分。
+- **索引段自动隐藏 0 次使用的工具**：由 `skill_stats.json` 的累计使用次数判断（`a.ToolUses` 由 main.go 接 `stats.UsesSnapshot`），`renderToolIndexSection` 把长期没被调过的长尾工具从索引里拿掉，只留一行「另有 N 个未列出，用 tool_search 一样能搜到」。实测 51/86 个延迟工具属此列，省掉索引段约 73% 字节（11512 → 9061 字节）。隐藏集合在会话内首次渲染时**冻结**（字节稳定，不逐轮抖动），统计表为空时不做任何隐藏。
 - **隔离**：已加载集合随 Agent 实例（会话）隔离，Web 多会话互不串台。
+
+### 18.1 批量调用内置工具（`mizar -tool`，省 token 的结构性手段）
+内置工具可以脱离 LLM 单独执行，于是能写进 bash 循环，一次跑完几十次同类工具调用：
+
+```bash
+mizar -tool list                                            # 有哪些工具可这样调
+mizar -tool grep -tool-args '{"pattern":"TODO","path":"."}'
+mizar -tool find -tool-args '{"pattern":"*.go","path":"internal"}' | tail -n +2
+for f in $(mizar -tool find -tool-args '{"pattern":"*.go"}' | tail -n +2); do
+  mizar -tool grep -tool-args "{\"pattern\":\"TODO\",\"path\":\"$f\"}"
+done
+```
+
+- **stdout 只有工具结果本身**，可直接进管道；`-tool-args -` 从 stdin 读参数；`-tool-cwd` 指定相对路径基准。
+- **轻量初始化**：刻意不加载插件、不连 MCP、不解析技能 —— 单次约 60ms，循环几百次也不肉痛。
+- 退出码：0 成功 / 1 工具报错 / 2 用法或工具不存在（脚本可据此判断）。
+- 这就是 Programmatic Tool Calling 的轻量形态：N 轮工具往返折叠成一轮，上下文里只留一条结果。系统提示的「命令行环境」段已告知模型何时用它。
 
 ### 19. 项目信任（P-5）
 克隆来的仓库可借 `AGENTS.md` / `.cursorrules` / `USER.md` / `.mizar/prompts/*.md` 注入任意指令（提示注入）。首次进入含项目级资源的目录时询问一次是否信任：

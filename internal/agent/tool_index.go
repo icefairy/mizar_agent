@@ -53,6 +53,11 @@ type toolIndexState struct {
 	// 字节变（它在请求最前）→ 前缀缓存整段失效。改成「只在尾部追加」后，已声明的
 	// 那一截逐项不变（与 dsh 的 deferLoading 增量声明同一取舍）。
 	order []string
+	// unusedLatched 首次渲染索引段时冻结的「0 次使用」工具集合（nil=尚未冻结）。
+	//
+	// 为什么要冻结：索引段虽在 volatile 层，但每轮字节变仍会让那一条消息的缓存
+	// 反复失效；而且第一轮就已经省下的 token 不该因为后来用了一次而回来。
+	unusedLatched map[string]bool
 }
 
 // SetToolInjectMode 设置工具注入模式（full 默认 / index 按需）。
@@ -172,11 +177,32 @@ func (a *Agent) renderToolIndexSection() string {
 	if len(deferred) == 0 {
 		return ""
 	}
+	hidden := 0
+	if u := a.unusedToolSet(); len(u) > 0 {
+		kept := deferred[:0:0]
+		for _, t := range deferred {
+			if u[t.Name] {
+				hidden++
+				continue
+			}
+			kept = append(kept, t)
+		}
+		deferred = kept
+		if len(deferred) == 0 {
+			// 极端情况（全是 0 使用工具）：索引段不留空标题，退化为一句指路。
+			return "\n## 按需加载的工具（延迟注入）\n" +
+				"全部工具都是按需加载的；用 `tool_search {\"query\": \"关键词\"}` 按需检索并加载。\n"
+		}
+	}
 	var sb strings.Builder
 	sb.WriteString("\n## 按需加载的工具（延迟注入）\n")
 	sb.WriteString("下列工具的完整参数定义尚未注入。需要使用时先调用 `tool_search` 加载：\n")
 	sb.WriteString("  tool_search {\"names\": [\"db_query\"]}  或  {\"query\": \"数据库 查询\"}\n")
-	sb.WriteString("加载成功后，下一轮即可正常调用该工具（本会话内保持可用）。\n\n")
+	sb.WriteString("加载成功后，下一轮即可正常调用该工具（本会话内保持可用）。\n")
+	if hidden > 0 {
+		sb.WriteString(fmt.Sprintf("（另有 %d 个长期未用过的工具未列出，用 `tool_search` 按关键词一样能搜到）\n", hidden))
+	}
+	sb.WriteString("\n")
 	for _, t := range deferred {
 		desc := t.Description
 		if i := strings.IndexAny(desc, "\n"); i >= 0 {
@@ -185,6 +211,39 @@ func (a *Agent) renderToolIndexSection() string {
 		sb.WriteString(fmt.Sprintf("- %s: %s\n", t.Name, clampRunes(desc, 100)))
 	}
 	return sb.String()
+}
+
+// unusedToolSet 返回「索引段里不列出的工具名集合」（0 次使用的长尾工具）。
+//
+// 冻结时机：首次渲染时算一次并记住（会话内字节稳定，不因后来用了一次而抖）。
+// 「0 次使用」的判据：统计表里**没有该名字**或计数为 0 —— skill_stats.json 是
+// 全历史累计，没记上就是一次都没被调过（实测 51/86 个延迟工具属此列）。
+// 统计表整个为空（新装环境 / 统计关闭）时不隐藏任何工具，避免把能力全藏掉。
+func (a *Agent) unusedToolSet() map[string]bool {
+	if a.ToolUses == nil {
+		return nil
+	}
+	a.ensureToolIndex()
+	a.toolIndex.mu.Lock()
+	defer a.toolIndex.mu.Unlock()
+	if a.toolIndex.unusedLatched != nil {
+		return a.toolIndex.unusedLatched
+	}
+	uses := a.ToolUses()
+	if len(uses) == 0 {
+		return nil
+	}
+	out := map[string]bool{}
+	for _, t := range a.Plugins.Tools() {
+		if IsCoreTool(t.Name) {
+			continue
+		}
+		if uses[t.Name] == 0 {
+			out[t.Name] = true
+		}
+	}
+	a.toolIndex.unusedLatched = out
+	return out
 }
 
 // clampRunes 按字符数截断（避免切坏多字节字符）。
@@ -267,8 +326,23 @@ func ToolSearchTool(a *Agent) plugins.Tool {
 	}
 }
 
-// searchToolsByKeyword 在延迟工具里按关键词模糊匹配（名称命中优先，其次描述）。
+// searchToolsByKeyword 在延迟工具里检索（BM25，见 tool_bm25.go）。
+//
+// 2026-12-17 从「term 命中名 +3 / 描述 +1」的子串加法打分换成 BM25：
+// 子串版没有 IDF（人人皆有的「参数/何时用」也得分）也没有长度归一化
+// （描述长的工具天然刷分高），且中文按空格切完基本匹配不上。
+// BM25 一个都没有命中时才回退子串匹配——宁可多给候选也别漏。
 func (a *Agent) searchToolsByKeyword(query string, limit int) []plugins.Tool {
+	deferred := a.DeferredTools()
+	if hits := newBM25Index(deferred).search(query, limit); len(hits) > 0 {
+		return hits
+	}
+	return substringToolSearch(deferred, query, limit)
+}
+
+// substringToolSearch 旧的子串打分（BM25 无命中时的兜底）。
+// 保留的理由：单字符 ASCII（"c"）不入 BM25 词表，但子串仍可能命中工具名。
+func substringToolSearch(deferred []plugins.Tool, query string, limit int) []plugins.Tool {
 	q := strings.ToLower(strings.TrimSpace(query))
 	if q == "" {
 		return nil
@@ -279,7 +353,7 @@ func (a *Agent) searchToolsByKeyword(query string, limit int) []plugins.Tool {
 		s int
 	}
 	var cands []scored
-	for _, t := range a.DeferredTools() {
+	for _, t := range deferred {
 		name := strings.ToLower(t.Name)
 		desc := strings.ToLower(t.Description)
 		s := 0

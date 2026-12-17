@@ -723,6 +723,9 @@ func main() {
 		task       = flag.String("task", "", "任务内容 (非空则单次执行)")
 		showVer    = flag.Bool("version", false, "显示版本")
 		mcpCmd     = flag.String("mcp", "", "非交互执行 /mcp 子命令并退出（如 -mcp \"list\"、-mcp \"auth ones\"）")
+		toolName   = flag.String("tool", "", "非交互执行单个内置工具后退出（如 -tool grep -tool-args '{...}'；-tool list 列可用工具）")
+		toolArgs   = flag.String("tool-args", "", "配合 -tool 的工具参数（JSON；- 表示从 stdin 读）")
+		toolCwd    = flag.String("tool-cwd", "", "配合 -tool 的工作目录（相对路径解析基准，默认进程 cwd）")
 		exportHTML = flag.Bool("export", false, "把会话导出为自包含 HTML（配合 -session <id> 或 -c；输出到 -export-out）")
 		exportOut  = flag.String("export-out", "", "HTML 导出路径（空=stdout）")
 		lspBinary  = flag.String("lsp", "", "LSP 语言服务器路径 (如 gopls/tsserver，空=禁用 LSP)")
@@ -797,6 +800,13 @@ func main() {
 			os.Exit(1)
 		}
 		fmt.Println(out)
+		return
+	}
+
+	// —— 非交互单工具执行：让 bash 管道能调内置工具（Programmatic Tool Calling 的轻量形态）——
+	// 模型可以用一条 bash 循环跑几十次工具，把 N 轮工具往返折叠成一轮。
+	if *toolName != "" {
+		runToolCLI(toolCLIFlagsFrom(*toolName, *toolArgs, *toolCwd, *toolName == "list"))
 		return
 	}
 
@@ -1577,6 +1587,11 @@ func main() {
 		}
 		return skm.RenderRelevant(task, skOpt)
 	}
+	// 工具使用次数快照：index 模式的索引段据此隐藏 0 次使用的长尾工具
+	// （实测 51/86 个延迟工具常年 0 使用，占索引段 73% 的字节）。
+	// 传函数而不是快照 map：进程长期运行时（gateway/serve）统计会变，
+	// 每次取最新值；agent 侧在会话内首次渲染时冻结，不逐轮抖动。
+	a.ToolUses = stats.UsesSnapshot
 	// 项目信任（P-5 简化版）：工作目录里的 AGENTS.md/.cursorrules/USER.md 与
 	// .mizar/prompts/*.md 属「项目级资源」，克隆来的仓库可借此注入指令。
 	// 首次进入需确认一次（交互环境询问；非交互按拒绝跳过项目资源，不阻塞）。

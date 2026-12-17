@@ -29,6 +29,7 @@ func (a *Agent) Clone() *Agent {
 		ContextAllow:   a.ContextAllow,   // P-5 项目信任放行判定（进程级策略）
 		TodoInject:     a.TodoInject,     // H-2 压缩后待办重注入（共用同一回调）
 		toolInjectMode: a.toolInjectMode, // 注入模式进程级策略；toolIndex（已加载集合）每会话独立，留空
+		ToolUses:       a.ToolUses,       // 使用统计快照（进程级只读回调）：子代理同样隐藏 0 次使用的长尾工具
 		PluginDir:      a.PluginDir,
 		WorkDir:        a.WorkDir,
 		MaxSteps:       a.MaxSteps,
