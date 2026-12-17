@@ -307,6 +307,28 @@ Agent 自己压缩/裁剪 → 但**裁剪成果只活在本次 Run 的局部 msg
 `TestSystemPromptAdmissionFrozenPrefix` 等；`TestAgentPromptContainsBothModes` 改为断言
 模式段在 volatile、不在 system。
 
+## [未发布] — 2026-12-17 上下文窗口按模型取值（`model_context_windows`）
+
+全局只有一个 `context_window` 时，各模型上限差一个数量级（32K / 128K / 1M）的现实没法表达：
+配小了白扔上下文，配大了（小模型场景）会持续撞 400。现在窗口可以按模型配，未设置的模型仍回退全局值。
+
+- **配置**：`config.json` 新增 `model_context_windows: {"模型名": token}`，全局 `context_window` 保留为兜底。
+  生效优先级 **模型专属 → `providers[].context_window` → 全局 `context_window` → 默认 128000**
+  （`Config.EffectiveContextWindow / ContextWindowFor / ModelContextWindowOf / ActiveProviderWindow`）。
+  匹配大小写不敏感；值 ≤0 视为未设置，继续回退。
+- **`/config model_context_windows`**：`gpt-4o=128000,qwen3-235b-a22b=262144` 设值（格式与显示一致，
+  可复制回来改）、`gpt-4o=default` 删一项、`all` 清空；非法项跳过并提示，不整条拒绝。
+  `/config context_window` 现在显示「实际生效值 + 来源」（模型专属 / 供应商覆盖 / 全局 / 默认）。
+- **切模型自动重算**：`/model`、`/provider use`、`/reload`、WebUI 设置与 WebUI 切 provider
+  都会按新模型重算窗口并 `Compactor.TuneForWindow`（`cmd/mizar/ctxwindow.go: applyEffectiveWindow`
+  收敛成一处），从 1M 的模型切到 32K 的模型不会再沿用旧窗口撞 400。
+- **不再把生效窗口写回全局字段**：`/model`、`/apikey`、`/save`、provider 切换与 WebUI 保存
+  原先都会 `cfg.ContextWindow = *ctxWindow`，在「按模型取值」后这等于把模型专属值悄悄变成
+  全局默认值（换模型就串），这些赋值已删除。
+- **向导**：`/context <数字|auto>` 除了写全局值，同时给当前模型记一条专属值。
+- **测试**：`internal/config/config_test.go`（ContextWindowFor / EffectiveContextWindow / 持久化）、
+  `cmd/mizar/ctxwindow_test.go`（生效窗口同步压缩器、`/config model_context_windows` 解析、来源说明）。
+
 ## [未发布] — 2026-12-14 `/queue` 排队发送：TUI 里区分「插嘴」与「等这轮跑完再说」
 
 TUI 任务运行中发消息一直是「插嘴」——消息 steer 进当前循环，在下一次 LLM 调用前注入，

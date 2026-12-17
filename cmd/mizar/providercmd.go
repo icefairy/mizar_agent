@@ -34,18 +34,27 @@ func maskKey(k string) string {
 	return string(r[:3]) + "..." + string(r[len(r)-2:])
 }
 
-// applyProvider 把某条 provider 应用到运行中的 client + agent 压缩器。
-func applyProvider(client *llm.OpenAI, a *agent.Agent, ctxWindow *int, p config.Provider) {
+// applyProvider 把某条 provider 应用到运行中的 client + 压缩器。
+//
+// 上下文窗口走 EffectiveContextWindow（模型专属 → 该 provider 覆盖 → 全局 → 默认）：
+// 切换 provider 往往同时换了模型，只认 provider.context_window 会漏掉
+// 「该模型在 model_context_windows 里配过」的情况，也会在 provider 没配窗口时
+// 把上一条 provider 的窗口留下来（切到小模型就撞 400）。
+func applyProvider(client *llm.OpenAI, a *agent.Agent, ctxWindow *int, cfg *config.Config, p config.Provider) {
 	client.SetEndpoint(p.BaseURL, p.APIKey)
 	if p.Model != "" {
 		client.SetModel(p.Model)
 	}
-	if p.ContextWindow > 0 && ctxWindow != nil {
-		*ctxWindow = p.ContextWindow
-		if a != nil && a.Compactor != nil {
-			a.Compactor.TuneForWindow(p.ContextWindow)
-		}
+	if ctxWindow == nil {
+		return
 	}
+	if cfg == nil {
+		return
+	}
+	// 先把 active 指到新 provider：applyEffectiveWindow 内部的
+	// ActiveProviderWindow() 才是「这条 provider 的覆盖值」，否则拿到的是旧值。
+	cfg.ActiveProvider = p.Name
+	*ctxWindow = applyEffectiveWindow(cfg, client.Model, ctxWindow, a)
 }
 
 // saveProviderConfig 将当前 client 状态 + providers 收藏夹落盘。
@@ -60,9 +69,9 @@ func saveProviderConfig(client *llm.OpenAI, ctxWindow *int, active string) error
 	cfg.BaseURL = client.BaseURL
 	cfg.APIKey = client.APIKey
 	cfg.Model = client.Model
-	if ctxWindow != nil {
-		cfg.ContextWindow = *ctxWindow
-	}
+	// ctxWindow 现在是「按当前模型算出的生效值」，不写回全局 context_window
+	// （否则模型专属值会悄悄变成全局默认值）。
+	_ = ctxWindow
 	cfg.ThinkingLevel = client.ThinkingEnabled()
 	cfg.UserAgent = client.UserAgent()
 	if active != "" {
@@ -92,6 +101,9 @@ func providerListText(client *llm.OpenAI, cfg *config.Config) string {
 		line := fmt.Sprintf("  %s %-14s %s  key=%s", mark, p.Name, p.BaseURL, maskKey(p.APIKey))
 		if p.Model != "" {
 			line += "  model=" + p.Model
+		}
+		if p.ContextWindow > 0 {
+			line += fmt.Sprintf("  window=%d", p.ContextWindow)
 		}
 		sb.WriteString(line + "\n")
 	}
@@ -190,14 +202,12 @@ func newProviderCommand(client *llm.OpenAI, a *agent.Agent, ctxWindow *int) agen
 					return "", fmt.Errorf("未找到供应商 %q（/provider list 查看已有）", rest[0])
 				}
 				old := client.BaseURL
-				applyProvider(client, a, ctxWindow, *p)
-				cfg.ActiveProvider = p.Name
+				applyProvider(client, a, ctxWindow, cfg, *p)
 				cfg.BaseURL = client.BaseURL
 				cfg.APIKey = client.APIKey
 				cfg.Model = client.Model
-				if ctxWindow != nil {
-					cfg.ContextWindow = *ctxWindow
-				}
+				// 不把生效窗口写回全局 context_window（见 /model 分支说明）；
+				// provider 自己的 context_window 已经在收藏夹那条记录里了。
 				if err := config.Save(config.DefaultPath(), cfg); err != nil {
 					return "", fmt.Errorf("已切换但保存失败: %w", err)
 				}
@@ -225,9 +235,7 @@ func newProviderCommand(client *llm.OpenAI, a *agent.Agent, ctxWindow *int) agen
 			cfg.BaseURL = client.BaseURL
 			cfg.APIKey = client.APIKey
 			cfg.Model = client.Model
-			if ctxWindow != nil {
-				cfg.ContextWindow = *ctxWindow
-			}
+			// 同「case use」：不写回全局窗口。
 			if err := config.Save(config.DefaultPath(), cfg); err != nil {
 				log.Printf("/provider 持久化失败: %v", err)
 			}

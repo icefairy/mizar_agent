@@ -235,7 +235,7 @@ func (w *wizard) cmdContext(p func(string, ...any), args string) {
 			p("需要先配置供应商和模型才能自动探测。手动输入数字：/context 128000\n")
 			return
 		}
-		w.cfg.ContextWindow = w.probeContext(w.cfg.BaseURL, w.cfg.Model, w.cfg.UserAgent)
+		w.setContextWindow(w.probeContext(w.cfg.BaseURL, w.cfg.Model, w.cfg.UserAgent))
 		p("✓ 已自动探测上下文窗口: %d\n", w.cfg.ContextWindow)
 		return
 	}
@@ -244,8 +244,23 @@ func (w *wizard) cmdContext(p func(string, ...any), args string) {
 		p("无效数字。用法：/context [数字|auto]\n")
 		return
 	}
-	w.cfg.ContextWindow = n
+	w.setContextWindow(n)
 	p("✓ 上下文窗口已设置: %d\n", n)
+}
+
+// setContextWindow 记录上下文窗口：既写全局兜底值，也写「当前模型」的专属值。
+//
+// 为什么不只写全局：向导里选定的就是某个具体模型，窗口是量出来的那个模型的
+// 真实上限。只写全局的话，之后换到别的模型仍按这个数算（小模型会撞 400）。
+func (w *wizard) setContextWindow(n int) {
+	w.cfg.ContextWindow = n
+	if n <= 0 || w.cfg.Model == "" {
+		return
+	}
+	if w.cfg.ModelContextWindows == nil {
+		w.cfg.ModelContextWindows = map[string]int{}
+	}
+	w.cfg.ModelContextWindows[w.cfg.Model] = n
 }
 
 // String 展示当前配置。

@@ -39,9 +39,14 @@ type Config struct {
 	//   "responses" — OpenAI Responses API（POST /responses）
 	// 也可用 -api-mode 参数或 `/config api_mode responses` 设置。
 	APIMode       string `json:"api_mode,omitempty"`
-	ContextWindow int    `json:"context_window"`       // 上下文窗口（token）
-	MaxOutput     int    `json:"max_output,omitempty"` // 模型单次输出上限（token，0=未知，用于摘要预算等）
-	MaxSteps      int    `json:"max_steps,omitempty"`  // 最大循环步数（0=默认 60）
+	ContextWindow int    `json:"context_window"`       // 上下文窗口（token，全局兜底值）
+	// ModelContextWindows 按模型的上下文窗口覆盖表（model → token）。
+	// 未列出的模型回退 ContextWindow，再回退 DefaultContextWindow。
+	// 为什么需要：不同模型上限差异极大（32K / 128K / 1M），全局只配一个值
+	// 要么浪费（小模型场景配大了会撞 400），要么束手束脚（大模型场景配小了白扔上下文）。
+	ModelContextWindows map[string]int `json:"model_context_windows,omitempty"`
+	MaxOutput           int            `json:"max_output,omitempty"` // 模型单次输出上限（token，0=未知，用于摘要预算等）
+	MaxSteps            int            `json:"max_steps,omitempty"`  // 最大循环步数（0=默认 60）
 	// Retry 重试策略（nil = 使用默认值：maxRetries=2, baseDelayMs=1000）
 	RetryMaxRetries   int    `json:"retry_max_retries,omitempty"`   // LLM 失败最大重试次数（0=不重试）
 	RetryBaseDelayMs  int    `json:"retry_base_delay_ms,omitempty"` // LLM 重试初始退避毫秒（默认 1000）
@@ -246,6 +251,71 @@ func (c *Config) SkillStatsTop() int {
 		return 10
 	}
 	return c.SkillStatsTopN
+}
+
+// ContextWindowFor 返回指定模型的上下文窗口（token）。
+//
+// 优先级：
+//  1. model_context_windows 里的模型专属值（大小写不敏感；0/负数视为未设置）
+//  2. 全局 context_window
+//  3. DefaultContextWindow
+//
+// 为什么要按模型区分：各模型上限差一个数量级（32K / 128K / 1M）。全局只配一个值，
+// 小模型场景配大了会持续撞 400（见 README 那条"上下文窗口配得过大"故障），
+// 大模型场景配小了等于白扔上下文。切模型（/model、/provider use、WebUI 设置）
+// 时应重新取一次本函数的值并 TuneForWindow。
+func (c *Config) ContextWindowFor(model string) int {
+	return c.EffectiveContextWindow(model, 0)
+}
+
+// ModelContextWindowOf 取「模型专属」窗口（ok=false = 没配或配了个无效值）。
+func (c *Config) ModelContextWindowOf(model string) (int, bool) {
+	if c == nil || model == "" || len(c.ModelContextWindows) == 0 {
+		return 0, false
+	}
+	// 精确命中优先
+	if n, ok := c.ModelContextWindows[model]; ok && n > 0 {
+		return n, true
+	}
+	// 大小写/空格不敏感兜底（各家对模型名大小写写法不一）
+	m := strings.ToLower(strings.TrimSpace(model))
+	for k, v := range c.ModelContextWindows {
+		if v > 0 && strings.ToLower(strings.TrimSpace(k)) == m {
+			return v, true
+		}
+	}
+	return 0, false
+}
+
+// ActiveProviderWindow 当前生效 provider 的上下文窗口（0=没配）。
+func (c *Config) ActiveProviderWindow() int {
+	if c == nil || c.ActiveProvider == "" {
+		return 0
+	}
+	if p := c.FindProvider(c.ActiveProvider); p != nil {
+		return p.ContextWindow
+	}
+	return 0
+}
+
+// EffectiveContextWindow 计算当前「实际生效」的上下文窗口。
+//
+// 优先级：模型专属（model_context_windows）→ provider 覆盖（>0 时）→
+// 全局 context_window → DefaultContextWindow。
+//
+// providerWindow 是 providers 收藏夹里那条 provider 的 context_window
+// （0=没配）。模型专属排在最前，因为它是用户针对某个模型明确写死的值。
+func (c *Config) EffectiveContextWindow(model string, providerWindow int) int {
+	if n, ok := c.ModelContextWindowOf(model); ok {
+		return n
+	}
+	if providerWindow > 0 {
+		return providerWindow
+	}
+	if c != nil && c.ContextWindow > 0 {
+		return c.ContextWindow
+	}
+	return DefaultContextWindow
 }
 
 // SkillEvolutionEnabled 技能自动沉淀默认开启（nil 或 true 均开启，显式 false 关闭）。

@@ -203,3 +203,107 @@ func TestConfigUserAgentOmitEmpty(t *testing.T) {
 		t.Fatalf("empty user_agent should be omitted, got %s", raw)
 	}
 }
+
+// TestContextWindowForModel 按模型的上下文窗口：
+// 模型专属（model_context_windows）→ 全局 context_window → DefaultContextWindow。
+func TestContextWindowForModel(t *testing.T) {
+	c := &Config{
+		ContextWindow: 1024000,
+		ModelContextWindows: map[string]int{
+			"gpt-4o":       128000,
+			"deepseek-flash": 1000000,
+		},
+	}
+	// 1. 模型专属命中
+	if got := c.ContextWindowFor("gpt-4o"); got != 128000 {
+		t.Errorf("gpt-4o = %d, want 128000", got)
+	}
+	// 2. 未设置的模型 → 回退全局
+	if got := c.ContextWindowFor("unknown-model"); got != 1024000 {
+		t.Errorf("unknown-model 应回退全局 1024000，got %d", got)
+	}
+	// 3. 大小写不敏感（模型名大小写各端写法不一）
+	if got := c.ContextWindowFor("GPT-4O"); got != 128000 {
+		t.Errorf("大小写应归一，got %d", got)
+	}
+	// 4. 全局也没配 → 默认窗口
+	empty := &Config{}
+	if got := empty.ContextWindowFor("whatever"); got != DefaultContextWindow {
+		t.Errorf("都未设置应回退 DefaultContextWindow=%d，got %d", DefaultContextWindow, got)
+	}
+	// 5. nil 配置不 panic
+	var nilCfg *Config
+	if got := nilCfg.ContextWindowFor("x"); got != DefaultContextWindow {
+		t.Errorf("nil 配置应回退默认，got %d", got)
+	}
+	// 6. 空模型名 → 走全局
+	if got := c.ContextWindowFor(""); got != 1024000 {
+		t.Errorf("空模型名应回退全局，got %d", got)
+	}
+}
+
+// TestContextWindowForModelZeroValue 映射里写了 0/负数时视为未设置，继续回退。
+func TestContextWindowForModelZeroValue(t *testing.T) {
+	c := &Config{ContextWindow: 200000, ModelContextWindows: map[string]int{"m": 0, "n": -1}}
+	if got := c.ContextWindowFor("m"); got != 200000 {
+		t.Errorf("0 应视为未设置，回退全局 200000，got %d", got)
+	}
+	if got := c.ContextWindowFor("n"); got != 200000 {
+		t.Errorf("负数应视为未设置，回退全局 200000，got %d", got)
+	}
+}
+
+// TestModelContextWindowsPersist model_context_windows 要能存能读。
+func TestModelContextWindowsPersist(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "config.json")
+	c := &Config{BaseURL: "http://x/v1", Model: "gpt-4o", ContextWindow: 1024000,
+		ModelContextWindows: map[string]int{"gpt-4o": 128000}}
+	if err := Save(p, c); err != nil {
+		t.Fatal(err)
+	}
+	got, err := Load(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.ModelContextWindows["gpt-4o"] != 128000 {
+		t.Fatalf("model_context_windows 未持久化: %+v", got.ModelContextWindows)
+	}
+	if got.ContextWindowFor("gpt-4o") != 128000 || got.ContextWindowFor("other") != 1024000 {
+		t.Fatalf("解析错误: %+v", got)
+	}
+}
+
+// TestEffectiveContextWindow 优先级：模型专属 → provider 覆盖 → 全局 → 默认。
+func TestEffectiveContextWindow(t *testing.T) {
+	c := &Config{
+		ContextWindow:       1024000,
+		ModelContextWindows: map[string]int{"gpt-4o": 128000},
+		Providers:           []Provider{{Name: "p1", BaseURL: "http://x/v1", ContextWindow: 200000}},
+		ActiveProvider:      "p1",
+	}
+	// 模型专属最优先（压过 provider 与全局）
+	if got := c.EffectiveContextWindow("gpt-4o", 200000); got != 128000 {
+		t.Errorf("模型专属应最优先，got %d", got)
+	}
+	// 模型没配 → provider 覆盖
+	if got := c.EffectiveContextWindow("other", 200000); got != 200000 {
+		t.Errorf("模型未设置应回退 provider 覆盖，got %d", got)
+	}
+	// provider 也没配 → 全局
+	if got := c.EffectiveContextWindow("other", 0); got != 1024000 {
+		t.Errorf("provider 未设置应回退全局，got %d", got)
+	}
+	// 全局也没有 → 默认
+	empty := &Config{}
+	if got := empty.EffectiveContextWindow("x", 0); got != DefaultContextWindow {
+		t.Errorf("都没设置应回退默认，got %d", got)
+	}
+	// ActiveProviderWindow 取当前 provider 的窗口
+	if got := c.ActiveProviderWindow(); got != 200000 {
+		t.Errorf("ActiveProviderWindow = %d, want 200000", got)
+	}
+	if got := (&Config{}).ActiveProviderWindow(); got != 0 {
+		t.Errorf("无 active provider 应返回 0，got %d", got)
+	}
+}

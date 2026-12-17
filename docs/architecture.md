@@ -586,7 +586,7 @@ export function rpc_notify(params) {
 | `/provider` | 输入 OpenAI 兼容端点 + API Key，自动 GET /v1/models 验证连接并列出模型 |
 | `/model` | 列出供应商全部模型（真实探测），输入序号或模型名选择 |
 | `/think` | 思考模式：`on`/`off`/空=自动探测（发请求试 thinking 参数，不支持则关闭） |
-| `/context` | 上下文窗口：数字 / `auto`=自动探测（优先模型元数据 → 内置窗口表 → 默认 128000） |
+| `/context` | 上下文窗口：数字 / `auto`=自动探测（优先模型元数据 → 内置窗口表 → 默认 128000）。同时写入 `model_context_windows[当前模型]`，换模型不会串用 |
 | `/save` | 保存到 `~/.mizar/config.json` |
 | `/quit` `/help` | 退出 / 帮助 |
 

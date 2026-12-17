@@ -58,7 +58,8 @@ JSON 结构（`Config`），**只有这些键名有效**：
 | `base_url` | string | OpenAI 兼容端点，如 `http://127.0.0.1:3002/v1` |
 | `api_key` | string | Bearer token（可空） |
 | `model` | string | 模型名（如 `deepseek-flash`） |
-| `context_window` | int | 上下文窗口 token（压缩触发线） |
+| `context_window` | int | 全局上下文窗口 token（压缩触发线）；**模型专属值优先**，见 `model_context_windows` |
+| `model_context_windows` | object | 按模型的上下文窗口，如 `{"gpt-4o":128000}`。未列出的模型回退 `context_window` → 默认 128000。**优先级：模型专属 → providers[].context_window → context_window → 默认** |
 | `max_output` | int | 模型单次输出上限（0=未知；用于摘要预算） |
 | `api_mode` | string | `chat`（默认）｜`responses`（OpenAI Responses API） |
 | `thinking_level` | string | `auto`｜`off`｜`low`｜`medium`｜`high`｜`xhigh`｜`max` |
@@ -123,11 +124,19 @@ JSON 结构（`Config`），**只有这些键名有效**：
 /config permission_mode default
 ```
 
-可改的 key：`thinking_level` `thinking_style` `api_mode` `context_window` `max_output`
-`max_steps` `retry_max_retries` `retry_base_delay_ms` `skill_evolution` `skill_stats_enabled`
+可改的 key：`thinking_level` `thinking_style` `api_mode` `context_window` `model_context_windows`
+`max_output` `max_steps` `retry_max_retries` `retry_base_delay_ms` `skill_evolution` `skill_stats_enabled`
 `skill_stats_top_n` `skill_inject_mode` `security_redact` `image_read` `tool_inject_mode`
 `memory_enabled` `user_agent` `cache_miss_notice` `diag_log` `permission_mode`
 `user_color` `ai_color`
+
+按模型设置上下文窗口（推荐，切模型自动跟着走）：
+
+```
+/config model_context_windows gpt-4o=128000,qwen3-235b-a22b=262144
+/config model_context_windows gpt-4o=default   删除该项（回退全局）
+/config model_context_windows all              清空全部
+```
 
 ---
 
@@ -183,7 +192,7 @@ JSON 结构（`Config`），**只有这些键名有效**：
 | 开关 | 作用 |
 |---|---|
 | `-base-url` `-api-key` `-model` | 临时覆盖 LLM 端点/凭据/模型（不写配置） |
-| `-ctx-window` | 上下文窗口 |
+| `-ctx-window` | 上下文窗口（显式传入时**优先于**模型专属值与全局配置） |
 | `-workdir` | 工作目录（AGENTS.md 查找起点、工具默认路径） |
 | `-session <id>` / `-c` | 续接指定会话 / 续接最后一次 |
 | `-history N` | 恢复的最大历史消息数（默认 50） |

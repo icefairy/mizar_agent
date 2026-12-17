@@ -726,6 +726,23 @@ bot 能力、IM 权限、事件订阅（`im.message.receive_v1`）和长连接�
 
 最常见的故障是 `context_window` 配得比模型真实上限大（比如配 128000 但模型实际只支持 32K）。此时本地估算看不出问题，但**发任何消息都会持续撞 400**（最大上下文超限），此前只能手工删会话。
 
+**按模型的窗口（`model_context_windows`）**——各模型上限差一个数量级（32K / 128K / 1M），全局配一个值要么浪费要么撞 400：
+
+```jsonc
+{
+  "context_window": 1024000,                       // 全局兜底值
+  "model_context_windows": {                       // 模型专属，优先级最高
+    "gpt-4o": 128000,
+    "qwen3-235b-a22b": 262144
+  }
+}
+```
+
+生效优先级：**模型专属 → `providers[].context_window` → 全局 `context_window` → 默认 128000**。
+命令行对应 `/config model_context_windows gpt-4o=128000,qwen3-235b=262144`（`=default` 删一项，`all` 清空）。
+`/model`、`/provider use`、`/reload`、WebUI 换模型时都会**自动按新模型重算**窗口并同步压缩器（`TuneForWindow`），
+所以从 1M 的模型切到 32K 的模型不会再沿用旧窗口撞 400。`/config context_window` 显示的是「实际生效值 + 来源」。
+
 现在会自动自愈：
 
 | 阶段 | 动作 |
@@ -1045,6 +1062,8 @@ chmod +x mizar
   # /model <name>                   切换模型（自动列出供应商可用模型）
   # /think <level>                  设置思考等级（auto/off/low/medium/high）
   # /config                        查看当前配置（max_steps / context_window / user_agent）
+  # /config model_context_windows gpt-4o=128000,qwen3-235b=262144   按模型设上下文窗口（切模型自动跟着走）
+  # /config context_window 1024000  全局兜底值（模型没专属值时用）
   # /config user_agent MyApp/1.0   自定义 User-Agent，立即生效并持久化（覆盖对话/列模型/MCP/插件请求）
   # /mcp list                      列出已配置的 MCP server 及其连接状态（别名 /mcp ls）
   # /mcp add <name> <url|command>  添加 MCP server（http 或 stdio，写入 ~/.mizar/mcp.json）

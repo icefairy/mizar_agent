@@ -58,7 +58,9 @@ func (s *Server) handleWebProviders(w http.ResponseWriter, r *http.Request) {
 			BaseURL   string `json:"base_url"`
 			APIKey    string `json:"api_key"`
 			Model     string `json:"model"`
-			ReloadCfg bool   `json:"reload"` // action=use 时可指定从磁盘重载
+			// ContextWindow 该 provider 的上下文窗口（0=不设，走全局/模型专属）
+			ContextWindow int  `json:"context_window"`
+			ReloadCfg     bool `json:"reload"` // action=use 时可指定从磁盘重载
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			errJSON(w, http.StatusBadRequest, "invalid json")
@@ -80,6 +82,13 @@ func (s *Server) handleWebProviders(w http.ResponseWriter, r *http.Request) {
 			p.Model = strings.TrimSpace(body.Model)
 			if p.Model == "" {
 				p.Model = s.agent.Model()
+			}
+			// 上下文窗口：只在显式传了正数时设置，否则保留原名下的值
+			// （与 api_key 同理：前端只改 URL 不该把别的字段清掉）。
+			if body.ContextWindow > 0 {
+				p.ContextWindow = body.ContextWindow
+			} else if old := cfg.FindProvider(p.Name); old != nil {
+				p.ContextWindow = old.ContextWindow
 			}
 			cfg.UpsertProvider(p)
 			if err := config.Save(config.DefaultPath(), cfg); err != nil {
@@ -108,9 +117,9 @@ func (s *Server) handleWebProviders(w http.ResponseWriter, r *http.Request) {
 			if p.Model != "" {
 				cfg.Model = p.Model
 			}
-			if p.ContextWindow > 0 {
-				cfg.ContextWindow = p.ContextWindow
-			}
+			// 注意：不把 p.ContextWindow 写进全局 cfg.ContextWindow ——
+			// 它已经在 providers 那条记录里了，写进全局等于把「这条 provider 的
+			// 覆盖值」变成所有 provider 的兜底值（切到别的 provider 会串）。
 			if err := config.Save(config.DefaultPath(), cfg); err != nil {
 				errJSON(w, http.StatusInternalServerError, "已切换但保存失败: "+err.Error())
 				return
@@ -159,8 +168,15 @@ func (s *Server) applyProviderConfig(p config.Provider) {
 			ms.SetModel(p.Model)
 		}
 	}
-	if p.ContextWindow > 0 && s.agent.Compactor != nil {
-		s.agent.Compactor.TuneForWindow(p.ContextWindow)
+	// 上下文窗口：按「模型专属 → 该 provider 覆盖 → 全局 → 默认」重算。
+	// 只看 p.ContextWindow 会漏掉 model_context_windows 里给该模型配的值，
+	// 也会在 provider 没配窗口时把上一个 provider 的窗口留下来。
+	if s.agent.Compactor != nil {
+		cfg, err := config.Load(config.DefaultPath())
+		if err != nil || cfg == nil {
+			cfg = &config.Config{}
+		}
+		s.agent.Compactor.TuneForWindow(cfg.EffectiveContextWindow(s.agent.Model(), p.ContextWindow))
 	}
 	// 模型切换后速度统计重置
 	s.stats.resetModel()

@@ -1356,6 +1356,13 @@ func (s *Server) applySettings(v webSettings) {
 			ts.SetThinking(v.Thinking)
 		}
 	}
+	// 换模型后必须重算上下文窗口（模型专属 → provider 覆盖 → 全局 → 默认）。
+	// 否则 WebUI 选了个 32K 的模型，压缩触发线仍按上一个模型的 1M 算 → 撞 400。
+	if s.agent.Compactor != nil {
+		if cfg, err := config.Load(config.DefaultPath()); err == nil && cfg != nil {
+			s.agent.Compactor.TuneForWindow(cfg.EffectiveContextWindow(s.agent.Model(), cfg.ActiveProviderWindow()))
+		}
+	}
 }
 
 // handleModelsList GET /web/api/models → 从供应商拉取可用模型清单

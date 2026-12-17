@@ -1067,8 +1067,10 @@ func main() {
 		if !explicit["model"] {
 			*model = cfg.Model
 		}
-		if !explicit["ctx-window"] && cfg.ContextWindow > 0 {
-			*ctxWindow = cfg.ContextWindow
+		if !explicit["ctx-window"] {
+			// 循环依赖：*model 必须先定下来（上面刚赋过），窗口才能按模型取。
+			// 优先级：model_context_windows（模型专属）→ provider 覆盖 → 全局 → 默认。
+			*ctxWindow = cfg.EffectiveContextWindow(*model, cfg.ActiveProviderWindow())
 		}
 		loadedMode := cfg.APIMode
 		if strings.TrimSpace(*apiMode) != "" {
@@ -2250,16 +2252,22 @@ func main() {
 			cfg.BaseURL = client.BaseURL
 			cfg.Model = client.Model
 			cfg.APIKey = client.APIKey
-			cfg.ContextWindow = *ctxWindow
+			// 注意：**不要**把 *ctxWindow 写回 cfg.ContextWindow ——
+			// *ctxWindow 现在是「按当前模型算出的生效值」，写回全局字段等于
+			// 把模型专属值悄悄变成全局默认值，回头换模型就串了。
 			cfg.ThinkingLevel = client.ThinkingEnabled()
 			cfg.UserAgent = client.UserAgent()
 			if err := config.Save(config.DefaultPath(), cfg); err != nil {
 				log.Printf("/model 持久化失败: %v", err)
 				return "", fmt.Errorf("模型已切换为 %s 但写入配置失败: %w", name, err)
 			}
+			// 换模型必须重算上下文窗口（模型专属 → provider 覆盖 → 全局 → 默认）。
+			// 不重算的话：从 1M 的模型切到 32K 的模型，压缩触发线还按 1M 算 → 撞 400。
+			w := applyEffectiveWindow(cfg, client.Model, ctxWindow, a)
 			// 若当前生效的是收藏夹里的 provider，把模型名同步进去（下次 use 时恢复）
 			syncActiveProviderModel(client.Model)
-			return fmt.Sprintf("✓ 模型已切换: %s → %s", old, name), nil
+			return fmt.Sprintf("✓ 模型已切换: %s → %s\n  上下文窗口: %d（来源: %s）",
+				old, name, w, windowSource(cfg, client.Model)), nil
 		},
 	))
 	// 内置 /shell 命令：手动切换命令执行器（详见 shellcmd.go）。
@@ -2292,7 +2300,7 @@ func main() {
 			cfg.BaseURL = client.BaseURL
 			cfg.Model = client.Model
 			cfg.APIKey = client.APIKey
-			cfg.ContextWindow = *ctxWindow
+			// 同上：生效窗口不写回全局字段（见 /model 分支的说明）。
 			cfg.ThinkingLevel = client.ThinkingEnabled()
 			cfg.UserAgent = client.UserAgent()
 			if p := cfg.FindProvider(cfg.ActiveProvider); p != nil {
@@ -2328,20 +2336,16 @@ func main() {
 			} else {
 				client.SetThinkingLevel("")
 			}
-			// 应用上下文窗口
-			if cfg.ContextWindow > 0 {
-				*ctxWindow = cfg.ContextWindow
-				if a.Compactor != nil {
-					a.Compactor.TuneForWindow(cfg.ContextWindow)
-				}
-			}
+			// 应用上下文窗口：按新模型重算（模型专属 → provider 覆盖 → 全局 → 默认）
+			w := applyEffectiveWindow(cfg, client.Model, ctxWindow, a)
 			// 插件热重载 + 命令同步 + 系统提示缓存失效（统一逻辑见 reloadPlugins）
 			pluginSummary := reloadPlugins(pm, a)
 			// Prompt 模板热重载
 			promptReg.Reload()
 			// 汇总
 			var sb strings.Builder
-			fmt.Fprintf(&sb, "✓ 配置已重载: model=%s window=%d thinking=%s\n", cfg.Model, cfg.ContextWindow, cfg.ThinkingStr())
+			fmt.Fprintf(&sb, "✓ 配置已重载: model=%s window=%d（来源: %s）thinking=%s\n",
+				cfg.Model, w, windowSource(cfg, client.Model), cfg.ThinkingStr())
 			fmt.Fprintf(&sb, "%s\n", pluginSummary)
 			return sb.String(), nil
 		},
@@ -3002,19 +3006,40 @@ func main() {
 		},
 		{
 			key: "context_window", alias: []string{"窗口"}, typ: "int",
-			desc: "上下文窗口 token（压缩触发线）",
-			get:  func(cfg *config.Config) string { return fmt.Sprintf("%d", *ctxWindow) },
+			desc: "全局上下文窗口 token（压缩触发线；模型专属值见 model_context_windows）",
+			get: func(cfg *config.Config) string {
+				// 显示「实际生效值」+ 来源，而不是只吐全局变量：按模型取值后，
+				// 光看 *ctxWindow 会让人以为全局改了就一定生效（其实模型专属优先）。
+				return fmt.Sprintf("%d（来源: %s）", *ctxWindow, windowSource(cfg, client.Model))
+			},
 			apply: func(cfg *config.Config, raw string) (string, error) {
 				n, err := parseIntStrict(raw)
 				if err != nil || n < 4096 || n > 10_000_000 {
 					return "", fmt.Errorf("context_window 需为 4096-10000000 的整数")
 				}
 				cfg.ContextWindow = n
-				*ctxWindow = n
-				if a.Compactor != nil {
-					a.Compactor.TuneForWindow(n)
+				// 改完全局值也要按当前模型重算：若该模型有专属值，实际生效的仍是专属值。
+				w := applyEffectiveWindow(cfg, client.Model, ctxWindow, a)
+				if w != n {
+					return fmt.Sprintf("上下文窗口全局值已设为 %d，但当前模型 %s 有专属值，实际生效 %d（来源: %s）",
+						n, client.Model, w, windowSource(cfg, client.Model)), nil
 				}
-				return fmt.Sprintf("上下文窗口已设为 %d", n), nil
+				return fmt.Sprintf("上下文窗口已设为 %d", w), nil
+			},
+		},
+		{
+			key: "model_context_windows", alias: []string{"模型窗口"}, typ: "string",
+			desc: "按模型的上下文窗口，如 gpt-4o=128000,qwen3=262144（= 号后可跟 default 删除该项；all 清空）",
+			get: func(cfg *config.Config) string { return renderModelWindows(cfg) },
+			apply: func(cfg *config.Config, raw string) (string, error) {
+				msg, err := applyModelWindows(cfg, raw)
+				if err != nil {
+					return "", err
+				}
+				// 改完立刻按当前模型重算生效窗口
+				w := applyEffectiveWindow(cfg, client.Model, ctxWindow, a)
+				return fmt.Sprintf("%s\n当前模型 %s 生效窗口: %d（来源: %s）",
+					msg, client.Model, w, windowSource(cfg, client.Model)), nil
 			},
 		},
 		{
@@ -3718,7 +3743,7 @@ exit 2 = 拒绝（stderr 作为原因）；其它非零/超时 = 记日志放行
 			cfg.BaseURL = client.BaseURL
 			cfg.Model = client.Model
 			cfg.APIKey = client.APIKey
-			cfg.ContextWindow = *ctxWindow
+			// 同上：生效窗口不写回全局字段（见 /model 分支的说明）。
 			cfg.ThinkingLevel = client.ThinkingEnabled()
 			cfg.UserAgent = client.UserAgent()
 			if err := config.Save(config.DefaultPath(), cfg); err != nil {
