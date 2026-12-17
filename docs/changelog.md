@@ -307,6 +307,23 @@ Agent 自己压缩/裁剪 → 但**裁剪成果只活在本次 Run 的局部 msg
 `TestSystemPromptAdmissionFrozenPrefix` 等；`TestAgentPromptContainsBothModes` 改为断言
 模式段在 volatile、不在 system。
 
+## [未发布] — 2026-12-17 网关 `/restart`：远程重启让原地更新的二进制生效（探测 supervisor/systemd/裸进程）
+
+常驻网关换二进制后不重启还是旧代码；以前只能 SSH 上去敲 `supervisorctl`。现在 IM 里一条
+`/restart` 就行。
+
+- **不固定实现方式，第一次执行时探测**（`internal/gateway/restart.go`）：
+  `SUPERVISOR_ENABLED=1` / `SUPERVISOR_PROCESS_NAME` → `supervisorctl restart <name>`；
+  `INVOCATION_ID` 或 `/proc/self/cgroup` 里带 `.service` → `systemctl restart <unit>`；
+  都没有（裸进程）→ `syscall.Exec` 原地换映像（磁盘上的新二进制立即生效）。
+- **探测结论写成技能**：`~/.mizar/skills/gateway-restart/SKILL.md`（启动方式 + 重启命令 +
+  「替换二进制必须 mv 不能 cp 覆盖」的坑），换模型/换会话都读得到，下次照做。
+- **回复走同步投递**（`g.deliver` 而不是 `sendText` 的异步队列）——进程一重启，队列里没发出去的
+  消息就没了；同时 `g.restartFn` 可注入（测试不真重启自己）。
+- **忙时拒绝**：本会话或其它会话在跑任务时 `/restart` 只回一句提示；`/restart force` 强制。
+- 测试 `internal/gateway/restart_test.go`（三种启动方式探测、cgroup unit 解析、技能正文、
+  写技能+调重启、忙时拒绝、`/help` 收录）。
+
 ## [未发布] — 2026-12-17 上下文窗口按模型取值（`model_context_windows`）
 
 全局只有一个 `context_window` 时，各模型上限差一个数量级（32K / 128K / 1M）的现实没法表达：

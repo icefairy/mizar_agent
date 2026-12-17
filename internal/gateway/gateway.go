@@ -52,6 +52,8 @@ type Gateway struct {
 	sem      chan struct{}           // 全局并发闸（每轮占一格）
 	idx      *sessionIndex
 	stopped  bool
+	// restartFn 执行重启（默认 doRestart）。测试注入替身，避免真把测试进程重启掉。
+	restartFn func(restartPlan) error
 }
 
 // Options 构造参数。
@@ -93,6 +95,7 @@ func New(o Options) *Gateway {
 		idx:      loadIndex(path),
 	}
 	g.run = g.runWithAgent
+	g.restartFn = doRestart
 	return g
 }
 

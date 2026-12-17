@@ -59,8 +59,15 @@
   `-gw-chats`、`-gw-send`。
 - **网关斜杠命令与 CLI 对齐**：`/model` `/think` `/permission` `/skills` `/tasks` `/memory`
   `/search` `/mcp` `/config` `/plan` `/todos` … 直接转交 `template.Commands`（与 TUI 同一个注册表），
-  新增 `/queue` `/compact`；只有破坏网关不变量的（`/quit` `/session` `/fork` `/handoff` `/export`…）
+  新增 `/queue` `/compact` `/restart`；只有破坏网关不变量的（`/quit` `/session` `/fork` `/handoff` `/export`…）
   被拦下并给替代说明。
+- **`/restart` 重启网关（`internal/gateway/restart.go`）**：原地更新过二进制后，在 IM 里一条
+  `/restart` 就让新版本生效（`/restart force` 强制中断在跑的任务）。**不固定实现方式**——第一次
+  执行时按进程环境探测是谁拉起的：`SUPERVISOR_*` → `supervisorctl restart <name>`；
+  `INVOCATION_ID`/cgroup 的 `.service` → `systemctl restart <unit>`；都没有（裸进程）→
+  `syscall.Exec` 原地换映像。探测结论会写成技能 `~/.mizar/skills/gateway-restart/SKILL.md`
+  （命令就写在正文里，换模型/换会话也读得到）。重启提示走**同步投递**（`deliver`），
+  异步队列那条会随进程退出丢消息。
 - **飞书渲染与流式**：Markdown 走 `post` + `md` 元素（围栏代码块独立成 row）；段落级流式原地编辑
   同一条消息（1.2s / 400 字节流、`▍` 游标、自动补围栏、每条 8 次编辑预算）；「正在处理」表情
   （Typing → 删除 / 失败 CrossMark）。

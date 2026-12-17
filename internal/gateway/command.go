@@ -53,6 +53,8 @@ func (g *Gateway) runCommand(s *chatSession, text string) cmdReply {
 		return g.cmdQueue(s, args)
 	case "compact", "压缩":
 		return g.cmdCompact(s, args)
+	case "restart", "重启":
+		return g.cmdRestart(s, args)
 	}
 	// 其余命令转交 CLI 注册表（/model /think /permission /skills /tasks /memory …），
 	// 未注册的返回 Handled=false → 当普通消息交给 Agent（保住 "/data/xxx 看一下"）。
@@ -67,6 +69,7 @@ func (g *Gateway) helpText() string {
 		"/new — 清空本会话上下文，重新开始\n" +
 		"/queue <消息> — 排队，不打断当前任务（直接发消息=实时纠正）\n" +
 		"/compact — 手动压缩上下文（可带摘要指引）\n" +
+		"/restart — 重启网关（让原地更新过的二进制生效；/restart force 强制中断任务）\n" +
 		"/id — 看会话 id（回 CLI 用 mizar -session <id> 续接）与 chat id\n" +
 		"/help — 本帮助")
 	if cmds := g.cliCommandList(); len(cmds) > 0 {

@@ -268,6 +268,19 @@ mizar -gw-probe    # 随时自检：凭据 / 机器人身份 / 长连接 三项�
 mizar -gateway     # 起网关
 ```
 
+### 网关专属斜杠命令（聊天里发）
+
+| 命令 | 作用 |
+|---|---|
+| `/status` `/id` `/help` | 状态 / 会话与 chat id / 帮助 |
+| `/stop` `/new` | 停止当前任务 / 清空本会话上下文 |
+| `/queue <消息>` | 排队，本轮结束再处理（直接发消息=实时纠正 steer） |
+| `/compact` | 手动压缩本会话上下文 |
+| **`/restart`** | **重启网关，让原地更新过的二进制生效**（`/restart force` 强制中断任务）。第一次执行时自动探测启动方式（`SUPERVISOR_*`→`supervisorctl restart`；`INVOCATION_ID`/cgroup `.service`→`systemctl restart`；裸进程→`syscall.Exec` 原地换映像），并把结论写成技能 `~/.mizar/skills/gateway-restart/SKILL.md` |
+
+⚠ 换二进制时**不要直接 cp 覆盖运行中的文件**（Linux 报 "Text file busy"）：正确姿势是
+`mv xuanji-server xuanji-server.running.$(date +%s)` 后再放新的，然后 `/restart`。
+
 ### ⚠ 别和别的框架共用同一个 app_id
 
 飞书同一应用最多 50 条长连接，消息**只投给随机一个**连接。和 Hermes / 别的机器人共用
