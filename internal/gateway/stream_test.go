@@ -16,9 +16,9 @@ type fakeStreamAdapter struct {
 	nextID    int
 }
 
-func (f *fakeStreamAdapter) Name() string                     { return "feishu" }
-func (f *fakeStreamAdapter) Serve(ctx context.Context) error   { <-ctx.Done(); return nil }
-func (f *fakeStreamAdapter) Stop()                             {}
+func (f *fakeStreamAdapter) Name() string                       { return "feishu" }
+func (f *fakeStreamAdapter) Serve(ctx context.Context) error    { <-ctx.Done(); return nil }
+func (f *fakeStreamAdapter) Stop()                              {}
 func (f *fakeStreamAdapter) Reply(messageID, text string) error { return nil }
 
 func (f *fakeStreamAdapter) Send(chatID, text string) error {
