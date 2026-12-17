@@ -1172,6 +1172,32 @@ var version = "v0.8.28"
 > ⚠️ 发版三步：① 改 `main.go` 的 `version` ② 在 `docs/changelog.md` 顶部新增 `## [vX.Y.Z] — 日期` 段
 > ③ 同步本 README 顶部那两行（正文 + 徽章）。漏了第③步不影响功能，但会让人从文档看到的版本过时。
 
+### 发版：推一个 tag 就出包（GitHub Actions 自动编译）
+
+```bash
+# 1) 改版本号 + changelog + README（见上）
+# 2) 提交并推 main
+git commit -am "chore: bump version to vX.Y.Z"
+git push github main
+# 3) 打 tag 并推 —— 这一步就会触发 Actions 自动编译+打包+上传 Release
+git tag -a vX.Y.Z -m "vX.Y.Z: <一句话>"
+git push github vX.Y.Z
+```
+
+`.github/workflows/release-assets.yml` 监听 `v*` tag 的 push，在 GitHub 的 runner 上：
+
+1. `make release` 出 linux/amd64、windows/amd64（各内嵌对应 Zig 工具链）
+2. `scripts/build-win7.sh` 出 Windows 7 兼容版（go-win7 补丁 SDK，失败不阻断）
+3. `xz -T0 -6` 压缩 → `gh release create`（若 release 不存在）→ `gh release upload --clobber`
+   → 删掉同名未压缩资产
+
+**为什么不在本地出包上传**：产物含内嵌 Zig，未压缩 129/122/170 MB，本机经 socks5 代理
+上传 `uploads.github.com` 极不稳定（常被 RST / 60 秒无数据超时），xz 后仍有 72/66/107 MB。
+本地脚本 `tools/github_release_upload.py` 仍保留（离线/无 Actions 时兜底，用法见其文件头）。
+
+也可以在 Actions 页面手动 `workflow_dispatch` 指定任意 tag 重跑（`skip_zig` 跳过内嵌 Zig、
+`keep_raw` 保留未压缩产物）。
+
 ---
 
 ## 构建与发布

@@ -11,10 +11,14 @@ name: release-assets
 # xz -6 可压到 74/68/110 MB，配合 runner 的高速链路才能可靠完成。
 # 上传后会自动删除 release 上同名的未压缩资产，避免重复占位。
 on:
+  # 推版本 tag 就自动出包：发版 = `git push <remote> vX.Y.Z`，不用再手动点 Actions。
+  push:
+    tags:
+      - 'v*'
   workflow_dispatch:
     inputs:
       tag:
-        description: '目标 release tag（如 v0.7.0）'
+        description: '目标 release tag（如 v0.7.0）；push tag 触发时用 tag 名本身'
         required: true
         default: 'v0.7.0'
       skip_zig:
@@ -80,10 +84,23 @@ jobs:
       - name: 产物清单
         run: ls -lh dist/
 
+      - name: 确保 release 存在（push tag 触发时还没有 release）
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "release $TAG 已存在"
+          else
+            echo "创建 release $TAG"
+            gh release create "$TAG" --title "$TAG" --generate-notes
+          fi
+
       - name: 上传压缩包到 release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ inputs.tag }}
+          TAG: ${{ inputs.tag || github.ref_name }}
         run: |
           set -euo pipefail
           for f in dist/*.xz; do
@@ -96,7 +113,7 @@ jobs:
         if: ${{ !inputs.keep_raw }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ inputs.tag }}
+          TAG: ${{ inputs.tag || github.ref_name }}
         run: |
           for n in mizar-linux-amd64 mizar-linux-arm64 \
                    mizar-windows-amd64.exe mizar-win7.exe; do
@@ -107,5 +124,5 @@ jobs:
       - name: 最终资产清单
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ inputs.tag }}
+          TAG: ${{ inputs.tag || github.ref_name }}
         run: gh release view "$TAG" --json assets --jq '.assets[] | "\(.name)\t\(.size)\t\(.state)"'
