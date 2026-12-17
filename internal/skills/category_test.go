@@ -130,3 +130,79 @@ func contains(s, sub string) bool {
 		return false
 	})()
 }
+
+// 多级分类（Hermes dev profile 的 mlops/cloud/modal/SKILL.md 就是这种）：
+// 递归扫描要能找到，且 Category 是父目录拼起来的。
+func TestLoadMultiLevelCategory(t *testing.T) {
+	dir := t.TempDir()
+	writeSkillRel(t, dir, "mlops/cloud/modal/SKILL.md", skillDoc("modal", "Modal 云"))
+	writeSkillRel(t, dir, "mlops/inference/gguf/SKILL.md", skillDoc("gguf", "GGUF"))
+
+	m := NewManager(dir)
+	loaded, failed := m.LoadAll()
+	if len(failed) > 0 {
+		t.Fatalf("failed: %v", failed)
+	}
+	if len(loaded) != 2 {
+		t.Fatalf("三层分类技能应被加载，loaded=%v", loaded)
+	}
+	s, ok := m.Get("modal")
+	if !ok {
+		t.Fatal("modal 未加载")
+	}
+	if s.Category != "mlops/cloud" {
+		t.Fatalf("Category=%q，want mlops/cloud", s.Category)
+	}
+}
+
+// 技能包内部的 references/ 等附属目录里的 .md 不是技能（不能把资料当技能灌进索引）。
+func TestSupportDirsNotScannedAsSkills(t *testing.T) {
+	dir := t.TempDir()
+	writeSkillRel(t, dir, "reverse/SKILL.md", skillDoc("reverse", "逆向"))
+	// references 里居然放了个 SKILL.md（Hermes 的包里就有参考资料是 md）
+	writeSkillRel(t, dir, "reverse/references/deep/SKILL.md", skillDoc("deep-ref", "参考资料"))
+
+	m := NewManager(dir)
+	m.LoadAll()
+	if _, ok := m.Get("deep-ref"); ok {
+		t.Fatal("references/ 里的 SKILL.md 不该被当成技能")
+	}
+	if _, ok := m.Get("reverse"); !ok {
+		t.Fatal("reverse 技能本身应加载")
+	}
+}
+
+// .archive / node_modules 这类目录不扫（Hermes dev profile 有 5MB 的 .archive）。
+func TestExcludedDirsNotScanned(t *testing.T) {
+	dir := t.TempDir()
+	writeSkillRel(t, dir, ".archive/old/SKILL.md", skillDoc("old-skill", "已归档"))
+	writeSkillRel(t, dir, "pkg/node_modules/foo/SKILL.md", skillDoc("nm-skill", "依赖里的"))
+	writeSkillRel(t, dir, "real/SKILL.md", skillDoc("real", "真技能"))
+
+	m := NewManager(dir)
+	m.LoadAll()
+	if _, ok := m.Get("old-skill"); ok {
+		t.Fatal(".archive 里的技能不该加载")
+	}
+	if _, ok := m.Get("nm-skill"); ok {
+		t.Fatal("node_modules 里的技能不该加载")
+	}
+	if _, ok := m.Get("real"); !ok {
+		t.Fatal("真技能应加载")
+	}
+}
+
+// 指向目录的符号链接也算技能（Hermes 的技能库里有一批这种软链）。
+func TestSymlinkSkillDirLoaded(t *testing.T) {
+	dir := t.TempDir()
+	outside := t.TempDir()
+	writeSkillRel(t, outside, "linked/ext/SKILL.md", skillDoc("ext", "外部软链技能"))
+	if err := os.Symlink(filepath.Join(outside, "linked"), filepath.Join(dir, "linked")); err != nil {
+		t.Skipf("symlink 不可用: %v", err)
+	}
+	m := NewManager(dir)
+	m.LoadAll()
+	if _, ok := m.Get("ext"); !ok {
+		t.Fatal("指向目录的符号链接技能应被加载")
+	}
+}

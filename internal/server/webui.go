@@ -24,6 +24,7 @@ import (
 	"mizar/internal/agent"
 	"mizar/internal/config"
 	"mizar/internal/llm"
+	"mizar/internal/profile"
 )
 
 //go:embed webui
@@ -58,9 +59,7 @@ func (s *Server) resolveFrontend() frontendSource {
 	if d := strings.TrimSpace(s.cfg.Web.FrontendDir); d != "" {
 		candidates = append(candidates, d)
 	}
-	if home, err := os.UserHomeDir(); err == nil {
-		candidates = append(candidates, filepath.Join(home, ".mizar", "webui"))
-	}
+	candidates = append(candidates, filepath.Join(profile.Dir(), "webui"))
 	for _, d := range candidates {
 		abs, err := filepath.Abs(d)
 		if err != nil {
@@ -193,14 +192,8 @@ func (u *webUI) dropSession(tok string) {
 	delete(u.sessions, tok)
 }
 
-// webStorePath Web UI 数据文件路径（~/.mizar/webui.json）。
-func webStorePath() string {
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
-		home = "."
-	}
-	return filepath.Join(home, ".mizar", "webui.json")
-}
+// webStorePath Web UI 数据文件路径（<配置根>/webui.json）。
+func webStorePath() string { return filepath.Join(profile.Dir(), "webui.json") }
 
 // cachedFileServer 给前端静态资源补 ETag + Cache-Control。
 // embed.FS 的 ModTime 为零值，http.FileServer 不会生成 Last-Modified/ETag，

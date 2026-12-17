@@ -98,57 +98,119 @@ func (m *Manager) SetDisabledFromList(names []string) {
 	m.SetDisabled(set)
 }
 
+// skillCand 一个候选技能文档。
+type skillCand struct {
+	rel  string // 相对技能根目录的路径，如 "devops/x/SKILL.md"、"handoff/SKILL.md"、"db.md"
+	file string // 完整路径
+}
+
+// maxSkillDepth 技能目录的最大层级：0=顶层，4 层足够
+// （mlops/cloud/modal/SKILL.md 是 3 层）。再深基本是杂物（node_modules 之类）。
+const maxSkillDepth = 4
+
+// excludedSkillDirs 不当作技能目录的目录名（与 Hermes 的 EXCLUDED_SKILL_DIRS 对齐）。
+var excludedSkillDirs = map[string]bool{
+	".git": true, ".github": true, ".hub": true, ".archive": true,
+	".curator_backups": true, ".locks": true, ".venv": true, "venv": true,
+	"node_modules": true, "site-packages": true, "__pycache__": true,
+	".tox": true, ".nox": true, ".pytest_cache": true, ".mypy_cache": true,
+	".ruff_cache": true, ".hidden": true,
+}
+
+// skillSupportDirs 技能包内部的附属目录：里面的 .md 是参考资料，不是技能。
+var skillSupportDirs = map[string]bool{
+	"references": true, "templates": true, "assets": true, "scripts": true,
+}
+
+// walkSkillDocs 递归找 SKILL.md（从 dir 往下 depth 层）。
+//
+// 为什么递归而不是只扫两层：Hermes 的 dev profile 里有 3 层分类
+// （mlops/cloud/modal/SKILL.md），只扫两层会漏掉 17 个技能。
+func (m *Manager) walkSkillDocs(root, dir string, depth int, cands *[]skillCand) {
+	if depth > maxSkillDepth {
+		return
+	}
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	// 本目录是技能目录（含 SKILL.md）：记下它，且不再往下找（技能包内部是资料）。
+	if depth > 0 {
+		if p := findSkillDoc(dir); p != "" {
+			if rel, err := filepath.Rel(root, p); err == nil {
+				*cands = append(*cands, skillCand{rel: rel, file: p})
+			}
+			return
+		}
+	}
+	for _, e := range ents {
+		if !isDirOrSymlinkDir(filepath.Join(dir, e.Name()), e) {
+			continue
+		}
+		name := e.Name()
+		if excludedSkillDirs[name] {
+			continue
+		}
+		// 技能包内部的附属目录（references/…）不是技能树，别往里扫。
+		if skillSupportDirs[name] {
+			if p := findSkillDoc(dir); p != "" {
+				continue
+			}
+		}
+		m.walkSkillDocs(root, filepath.Join(dir, name), depth+1, cands)
+	}
+}
+
+// isDirOrSymlinkDir 目录或「指向目录的符号链接」都算目录。
+//
+// 为什么要跟符号链接：Hermes 的技能库里有一批 skill 是指向别处的软链
+// （anidoodle -> /root/.agents/skills/anidoodle），不跟就会漏掉它们。
+func isDirOrSymlinkDir(full string, e os.DirEntry) bool {
+	if e.IsDir() {
+		return true
+	}
+	if e.Type()&os.ModeSymlink == 0 {
+		return false
+	}
+	st, err := os.Stat(full)
+	return err == nil && st.IsDir()
+}
+
 // LoadAll 加载技能目录下的技能。
 //
-// 支持三种布局（可混用）：
+// 支持多种布局（可混用）：
 //  1. 顶层单文件：`<name>.md`
 //  2. 子目录（可携带 references/ 等附属文件）：`<name>/SKILL.md`
 //  3. 分类子目录（对齐 Hermes）：`<category>/<name>/SKILL.md`，Category=category
+//  4. 多级分类（如 mlops/cloud/modal/SKILL.md）：Category = 全部父目录用 / 拼起来
 //
 // 同名时层级深的优先。跳过 README.md 与不含 SKILL.md 的目录（分类目录本身不是技能）。
+//
+// 目录遍历跳过与 Hermes 同一套「不是技能」的目录（EXCLUDED_SKILL_DIRS）与
+// 技能包内部的附属目录（references/templates/assets/scripts）——后者里的 .md
+// 是资料不是技能，扫进来会把技能库灌爆。
+// 递归深度上限 maxSkillDepth，避免 node_modules 之类的深树把启动拖死。
 func (m *Manager) LoadAll() (loaded []string, failed map[string]error) {
 	failed = make(map[string]error)
-	entries, err := os.ReadDir(m.dir)
-	if err != nil {
+	if _, err := os.ReadDir(m.dir); err != nil {
 		failed["<dir>"] = err
 		return nil, failed
 	}
-	// 收集候选：{相对路径（相对 m.dir）, 完整路径}
-	type cand struct {
-		rel  string // 相对技能目录的路径，如 "devops/x/SKILL.md"、"handoff/SKILL.md"、"db.md"
-		file string // 完整路径
-	}
-	var cands []cand
-	for _, e := range entries {
-		name := e.Name()
-		if e.IsDir() {
-			sub := filepath.Join(m.dir, name)
-			// 2. 本层是技能目录？
-			if p := findSkillDoc(sub); p != "" {
-				rel, _ := filepath.Rel(m.dir, p)
-				cands = append(cands, cand{rel: rel, file: p})
+	var cands []skillCand
+	// 顶层单文件（<name>.md）
+	if entries, err := os.ReadDir(m.dir); err == nil {
+		for _, e := range entries {
+			if e.IsDir() {
 				continue
 			}
-			// 3. 分类目录：扫一层子目录找 SKILL.md（分类目录自身不算技能）
-			subs, err := os.ReadDir(sub)
-			if err != nil {
-				continue
+			name := e.Name()
+			if strings.HasSuffix(name, ".md") && !strings.EqualFold(name, "README.md") {
+				cands = append(cands, skillCand{rel: name, file: filepath.Join(m.dir, name)})
 			}
-			for _, se := range subs {
-				if !se.IsDir() {
-					continue
-				}
-				if p := findSkillDoc(filepath.Join(sub, se.Name())); p != "" {
-					rel, _ := filepath.Rel(m.dir, p)
-					cands = append(cands, cand{rel: rel, file: p})
-				}
-			}
-			continue
-		}
-		if strings.HasSuffix(name, ".md") && !strings.EqualFold(name, "README.md") {
-			cands = append(cands, cand{rel: name, file: filepath.Join(m.dir, name)})
 		}
 	}
+	// 递归找 SKILL.md（1..maxSkillDepth 层目录）
+	m.walkSkillDocs(m.dir, m.dir, 0, &cands)
 	sort.Slice(cands, func(i, j int) bool {
 		di := strings.Count(cands[i].rel, string(os.PathSeparator))
 		dj := strings.Count(cands[j].rel, string(os.PathSeparator))
@@ -191,13 +253,14 @@ func buildSearchText(s Skill) string {
 }
 
 // categoryFromRel 从技能文档相对路径推导分类：
-//   - "devops/docker-ops/SKILL.md" → "devops"
-//   - "handoff/SKILL.md"           → ""（单层目录=未分类）
-//   - "db.md"                      → ""
+//   - "devops/docker-ops/SKILL.md"      → "devops"
+//   - "mlops/cloud/modal/SKILL.md"      → "mlops/cloud"（多级分类用 / 拼）
+//   - "handoff/SKILL.md"                → ""（单层目录=未分类）
+//   - "db.md"                           → ""
 func categoryFromRel(rel string) string {
 	parts := strings.Split(filepath.ToSlash(rel), "/")
 	if len(parts) >= 3 {
-		return parts[0]
+		return strings.Join(parts[:len(parts)-2], "/")
 	}
 	return ""
 }

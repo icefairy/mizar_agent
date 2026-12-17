@@ -16,6 +16,8 @@ import (
 	"path/filepath"
 	"sync"
 	"time"
+
+	"mizar/internal/profile"
 )
 
 // draftFlushInterval 草稿落盘最小间隔（避免每个 token 都写盘）。
@@ -40,14 +42,8 @@ func newDraftStore() *draftStore {
 	return &draftStore{buf: map[string]*draftBuf{}, last: map[string]time.Time{}, dir: dir}
 }
 
-// mizarHomeDir ~/.mizar（与 webui.json 同目录）。
-func mizarHomeDir() string {
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
-		home = "."
-	}
-	return filepath.Join(home, ".mizar")
-}
+// mizarHomeDir 当前生效的配置根目录（~/.mizar 或 profile 目录）。
+func mizarHomeDir() string { return profile.Dir() }
 
 // append 追加一段增量正文；按间隔把内容刷到磁盘。
 func (d *draftStore) append(conv, delta string) {

@@ -42,6 +42,7 @@ import (
 	"mizar/internal/mcp"
 	"mizar/internal/memory"
 	"mizar/internal/plugins"
+	"mizar/internal/profile"
 	"mizar/internal/prompts"
 	"mizar/internal/redact"
 	"mizar/internal/reflect"
@@ -761,6 +762,10 @@ func main() {
 		gwSend     = flag.String("gw-send", "", "发一条消息到 IM 后退出（文本或 -；配合 -gw-to 指定会话）")
 		gwTo       = flag.String("gw-to", "", "投递目标 chat_id（-gw-send 用；空=gateway.json 的 feishu.home_channel）")
 		gwChats    = flag.Bool("gw-chats", false, "列出已知的飞书 chat_id（写任务书 notify 时用）后退出")
+
+		// profile（对齐 Hermes 的 profiles）：一个 profile 就是 ~/.mizar/profiles/<name>/
+		// 下一套同构的配置/技能/插件/会话/网关凭据，多实例互不干扰。
+		profileName = flag.String("profile", "", "profile 名（默认空=用 ~/.mizar；指定后用 ~/.mizar/profiles/<name>/）。也可用环境变量 MIZAR_PROFILE")
 	)
 	// 兼容别名：-server → -serve（Go flag 无别名机制，解析前替换）
 	// 避免用户拼写 -server 时直接 flag 报错
@@ -770,6 +775,12 @@ func main() {
 		}
 	}
 	flag.Parse()
+
+	// profile 必须在任何配置/路径解析之前定下来：ConfigDir()、gateway.Path()、
+	// skills/extensions/memory/sessions 全都跟着它走。
+	if *profileName != "" {
+		profile.SetName(*profileName)
+	}
 
 	if *showVer {
 		fmt.Println("mizar", versionString())
@@ -985,9 +996,7 @@ func main() {
 	if *webuiOut != "" {
 		dir := *webuiOut
 		if dir == "-" {
-			if home, err := os.UserHomeDir(); err == nil {
-				dir = filepath.Join(home, ".mizar", "webui")
-			}
+			dir = filepath.Join(config.ConfigDir(), "webui")
 		}
 		n, err := server.ReleaseFrontend(dir)
 		if err != nil {
@@ -1593,6 +1602,11 @@ func main() {
 
 	// 会话存储（模仿 pi Agent：按工作路径自动分目录，路径记忆）
 	sessAbs := *sessDir
+	// 默认值（字面量 "~/.mizar/sessions"）要跟着 profile 走，否则 -profile 下会话
+	// 还是写进默认 ~/.mizar —— 多实例的上下文就串了。显式传 -sessions 时按用户给的走。
+	if sessAbs == "~/.mizar/sessions" {
+		sessAbs = filepath.Join(profile.Dir(), "sessions")
+	}
 	if strings.HasPrefix(sessAbs, "~/") {
 		if home, err := os.UserHomeDir(); err == nil {
 			sessAbs = filepath.Join(home, strings.TrimPrefix(sessAbs, "~/"))
@@ -1768,8 +1782,7 @@ func main() {
 	// 2026-11-15 审计修复：此前只 New 不 Start，而 Advance() 依赖 running 标志 →
 	// 该功能实际从未工作。现在改成「只看配置」，无需常驻循环；
 	// 记忆写入走 OnMemory 回调写进结构化 MEMORY.md（避免裸 append 破坏四分类格式）。
-	homeDir, _ := os.UserHomeDir()
-	skillsDir := filepath.Join(homeDir, ".mizar", "skills")
+	skillsDir := filepath.Join(config.ConfigDir(), "skills")
 	bgReviewEnabled := true
 	if cfgBg, err := config.Load(config.DefaultPath()); err == nil {
 		bgReviewEnabled = cfgBg.SkillEvolutionEnabled()
@@ -1821,7 +1834,7 @@ func main() {
 	// 用户自定义子代理类型（GAP-S1 第二层）：~/.mizar/agents/*.md，
 	// frontmatter(name/description/tools/model) + 正文 = system 附加层。
 	// 加载须在 delegate_task 注册（下方 DelegateTool）之前——类型清单要写进工具描述。
-	agentTypesDir := filepath.Join(homeDir, ".mizar", "agents")
+	agentTypesDir := filepath.Join(config.ConfigDir(), "agents")
 	if agentTypes, errs := agent.LoadAgentTypeFiles(agentTypesDir); len(agentTypes) > 0 {
 		a.SubAgents.SetAgentTypes(agentTypes)
 		log.Printf("已加载 %d 个自定义子代理类型（%s/*.md）", len(agentTypes), agentTypesDir)

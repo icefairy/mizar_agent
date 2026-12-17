@@ -13,6 +13,7 @@ import (
 	"io"
 	"mime"
 	"mizar/internal/agent"
+	"mizar/internal/profile"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -47,7 +48,7 @@ func defaultWorkspaceRoot() string {
 	if err != nil || strings.TrimSpace(home) == "" {
 		return filepath.Join(os.TempDir(), "mizar-workspaces")
 	}
-	return filepath.Join(home, ".mizar", "workspaces")
+	return filepath.Join(profile.Dir(), "workspaces")
 }
 
 // workspaceRoot 返回当前生效的工作空间根目录（配置值或默认值）。

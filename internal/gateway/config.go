@@ -20,6 +20,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"mizar/internal/profile"
 )
 
 // Config 网关配置，落盘在 ~/.mizar/gateway.json。
@@ -82,17 +84,14 @@ func Path() string {
 	return filepath.Join(configDir(), "gateway.json")
 }
 
-// configDir 与 internal/config 同目录（~/.mizar），但不 import 该包，
+// configDir 与 internal/config 生效的目录一致（~/.mizar 或 profile 目录）。
+// 只 import 纯路径包 internal/profile，不 import internal/config——
 // 免得网关被 config 的加载副作用（写回密码等）牵连。
 func configDir() string {
 	if d := os.Getenv("MIZAR_HOME"); d != "" {
 		return d
 	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return ".mizar"
-	}
-	return filepath.Join(home, ".mizar")
+	return profile.Dir()
 }
 
 // LoadConfig 读取配置。文件不存在返回零值配置（不报错）；

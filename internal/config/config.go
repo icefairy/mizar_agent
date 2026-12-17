@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"mizar/internal/engine"
+	"mizar/internal/profile"
 	"mizar/internal/userhooks"
 	"net/http"
 	"os"
@@ -263,13 +264,14 @@ func (c *Config) ThinkingOn() bool {
 	return c.ThinkingLevel == "low" || c.ThinkingLevel == "medium" || c.ThinkingLevel == "high"
 }
 
-// ConfigDir 返回配置目录（~/.mizar/），配置文件与全局 AGENTS.md 都放这里。
+// ConfigDir 返回当前生效的配置目录。
+//
+// 默认是 ~/.mizar/；指定了 profile（-profile dev / MIZAR_PROFILE=dev）时
+// 变成 ~/.mizar/profiles/dev/ —— 与 Hermes 的 profiles 机制对齐：一个 profile
+// 目录里放的是与 ~/.mizar 同构的一整套（config.json / gateway.json / skills /
+// extensions / memory / sessions…），多实例互不干扰。
 func ConfigDir() string {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return ".mizar"
-	}
-	return filepath.Join(home, ".mizar")
+	return profile.Dir()
 }
 
 // DefaultPath 默认配置文件路径（~/.mizar/config.json）。

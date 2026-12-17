@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"mizar/internal/profile"
 	"mizar/internal/redact"
 )
 
@@ -46,12 +47,7 @@ func Init(en bool) {
 	}
 	dir := os.Getenv("MIZAR_LOG_DIR")
 	if dir == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			enabled = false
-			return
-		}
-		dir = filepath.Join(home, ".mizar", "logs")
+		dir = filepath.Join(profile.Dir(), "logs")
 	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		enabled = false

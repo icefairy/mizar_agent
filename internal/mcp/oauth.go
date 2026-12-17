@@ -30,6 +30,8 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+
+	"mizar/internal/profile"
 	"time"
 )
 
@@ -378,11 +380,7 @@ func OAuthTokenDir() string {
 	if d := strings.TrimSpace(os.Getenv("MIZAR_OAUTH_DIR")); d != "" {
 		return d
 	}
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
-		return filepath.Join(".mizar", "mcp_oauth")
-	}
-	return filepath.Join(home, ".mizar", "mcp_oauth")
+	return filepath.Join(profile.Dir(), "mcp_oauth")
 }
 
 // OAuthTokenPath 某 server 的 token 文件路径。
