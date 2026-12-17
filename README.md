@@ -2,9 +2,9 @@
 
 > 北斗第六星 · 双星系统 —— 主星与辅星，互为陪伴，缺一不可
 
-**当前版本：`v0.8.27`**
+**当前版本：`v0.8.28`**
 
-[![Version](https://img.shields.io/badge/version-v0.8.27-blue.svg)](#版本号从哪来)
+[![Version](https://img.shields.io/badge/version-v0.8.28-blue.svg)](#版本号从哪来)
 [![License](https://img.shields.io/badge/License-AGPL%20v3-blue.svg)](LICENSE)
 
 **开阳 (Mizar)** 是一个极简、零依赖、单文件、可自举的 AI Agent 框架。
@@ -44,6 +44,32 @@
 姊妹项目 [璇玑 (Xuanji)](https://github.com/icefairy/xuanji) 取北斗一二星（枢纽之意），负责 AI 网关汇聚与路由；Mizar 取北斗第六星（辅星相伴之意），负责 Agent 本体与自举扩展。一枢纽，一自举，同源同构。
 
 ---
+
+## v0.8.28 亮点：profiles 多实例 · 任务书全链路（脚本模式/启用禁用/兜底） · 网关命令与渲染对齐 CLI
+
+- **多 profile 多实例（对齐 Hermes profiles）**：`~/.mizar/profiles/<name>/` 是与 `~/.mizar`
+  **同构的一整套**（config/gateway/skills/extensions/memory/sessions/taskbooks/AGENTS.md/SOUL.md），
+  用 `-profile <name>` 或 `MIZAR_PROFILE` 选择。同一个二进制跑成多个互不干扰的实例——
+  各自的模型、各自的飞书机器人、各自的技能与记忆。任务书注册到 crontab 时自动带 `MIZAR_PROFILE`。
+- **任务书不再「必须依赖 AI」**：`script:` 脚本模式（对齐 Hermes cron 的 `no_agent`，一个 token 都不花；
+  stdout 非空才推、空=静默、非 0 推错误）；`fallback_script:` 兜底（AI 挂了立刻改跑脚本并告知原因）；
+  启用/禁用开关 `-taskbook-enable/-taskbook-disable`（一步做完「改 frontmatter + 同步系统调度器」）。
+- **任务书跑完推飞书**：`notify: <chat_id>` / `notify: home`、`notify_config:` 换另一个机器人；
+  不依赖常驻 `-gateway`（cron 拉起的短命进程直接调飞书开放平台发）。配套 `im_send` 工具、
+  `-gw-chats`、`-gw-send`。
+- **网关斜杠命令与 CLI 对齐**：`/model` `/think` `/permission` `/skills` `/tasks` `/memory`
+  `/search` `/mcp` `/config` `/plan` `/todos` … 直接转交 `template.Commands`（与 TUI 同一个注册表），
+  新增 `/queue` `/compact`；只有破坏网关不变量的（`/quit` `/session` `/fork` `/handoff` `/export`…）
+  被拦下并给替代说明。
+- **飞书渲染与流式**：Markdown 走 `post` + `md` 元素（围栏代码块独立成 row）；段落级流式原地编辑
+  同一条消息（1.2s / 400 字节流、`▍` 游标、自动补围栏、每条 8 次编辑预算）；「正在处理」表情
+  （Typing → 删除 / 失败 CrossMark）。
+- **LLM 流式补洞**：模型用原生 tool_calls 调 `respond` 作答时正文不在 `delta.content` 里
+  → UI/网关收不到增量、整段一次性弹出。新增 `respond_stream.go` 把 arguments 增量转成协议回复增量，
+  TUI/WebUI/Server/IM 网关全部受益。
+- **技能目录递归加载**：支持多级分类（`mlops/cloud/modal/SKILL.md`）、跳过
+  `.archive`/`node_modules`/`references` 等、跟随目录软链。实测 Hermes dev profile 的 144 个技能全加载。
+- **插件版本号**：源码前 40 行 `// @version x.y.z`，`/plugins` 显示。
 
 ## v0.8.27 亮点：IM 网关接飞书 · WebUI 长会话 400 根治 · 摘要请求前缀对齐 · 内置技能 mizar-config
 
@@ -1130,7 +1156,7 @@ mizar/
 **唯一真源**：`cmd/mizar/main.go` 第 60 行
 
 ```go
-var version = "v0.8.27"
+var version = "v0.8.28"
 ```
 
 改版本**只改这一处**，其余各处要么自动派生、要么需要手动同步：
@@ -1138,7 +1164,7 @@ var version = "v0.8.27"
 | 位置 | 如何获取 | 是否需要手改 |
 |---|---|---|
 | `mizar --version` / TUI 横幅 / WebUI（顶栏、左侧栏底部、页面标题） | 二进制内置的 `version` 变量 | ❌ 自动 |
-| `Makefile` 的 `VERSION`（发布包命名 `mizar_v0.8.27-<平台>.tgz`） | `sed` 从 `main.go` 解析 | ❌ 自动 |
+| `Makefile` 的 `VERSION`（发布包命名 `mizar_v0.8.28-<平台>.tgz`） | `sed` 从 `main.go` 解析 | ❌ 自动 |
 | `/web/api/version` 与 `/web/api/me` 返回的 `version` 字段 | `server.cfg.Version` ← `versionString()` | ❌ 自动 |
 | 本 README 顶部的「当前版本」与 Version 徽章 | — | ✅ **需手改** |
 | `docs/changelog.md` 的版本标题 | — | ✅ **需手改** |

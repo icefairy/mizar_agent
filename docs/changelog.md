@@ -1,4 +1,91 @@
-## [未发布] — 2026-12-16 输入健壮性 + WebUI 会话切换竞态 + `-serve` 密码统一展示
+## [v0.8.28] — 2026-12-17 profiles 多实例、任务书全链路（脚本模式/启用禁用/兜底）、网关命令与渲染对齐 CLI
+
+这一版把「Mizar 能不能顶替 Hermes 干活」这件事做实了：**多 profile 隔离**（一个 profile 一套
+配置/技能/凭据/会话）、**任务书体系补齐**（不依赖 AI 的脚本模式 + 启用禁用开关 + AI 挂了改跑兜底脚本 +
+跑完推飞书）、**网关与 CLI 的体验对齐**（斜杠命令桥接注册表、飞书 Markdown 渲染、段落级流式、正在处理表情）。
+
+### 🆕 多 profile 多实例（对齐 Hermes profiles）
+
+`~/.mizar/profiles/<name>/` 是**与 `~/.mizar` 同构的一整套**（config.json / gateway.json /
+skills / extensions / memory / sessions / taskbooks / logs / AGENTS.md / SOUL.md），
+用 `-profile <name>` 或环境变量 `MIZAR_PROFILE` 选择（名字只允许 `[A-Za-z0-9._-]`，挡住路径穿越）。
+同一个二进制因此能按 profile 跑成多个互不干扰的实例（各自模型、各自飞书机器人、各自技能与记忆）。
+
+- 新增 `internal/profile`（只依赖标准库的纯路径包，避免 config↔diag↔mcp 循环依赖）。
+- 全链路跟随 profile：`config.ConfigDir`、diag 日志、MCP OAuth token、WebUI 数据与工作区、
+  `gateway.Path()`、技能/插件/agents 目录、memory、AGENTS.md/SOUL.md，
+  以及默认 `-sessions`（字面量 `~/.mizar/sessions` 会重定向到 profile 目录，否则多实例上下文会串）。
+- 任务书注册到 crontab 时自动带上 `MIZAR_PROFILE=<name>`（否则 cron 拉起的 mizar 会用默认
+  `~/.mizar` 的模型与凭据）。
+
+### 🆕 任务书：脚本模式 / 启用禁用 / AI 兜底
+
+任务书不再「都必须依赖 AI」——三种执行方式：
+
+| 方式 | 写法 | 依赖 AI |
+|---|---|---|
+| 脚本模式 | `script: xxx.sh`（不写正文） | ❌ 完全不碰 LLM |
+| Agent 模式 | 只写正文 | ✅ |
+| Agent + 兜底 | 正文 + `fallback_script: fb.sh` | ✅ 主路，挂了改跑脚本 |
+
+- **`script:` 脚本模式**（对齐 Hermes cron 的 `no_agent`）：退出码 0 + stdout 非空 → stdout 原样推送；
+  空 stdout → 静默（巡检类靠这个语义）；非 0 → 推退出码 + stderr + stdout。
+  解释器按后缀定（`.sh`→bash、`.py`→python3），裸文件名先找 `<配置根>/scripts/`。
+- **`fallback_script:`**：Agent 环节失败（LLM 挂了/限流/余额/端点不通）时立刻改跑该脚本，
+  推送「⚠️ AI 环节失败 + 原因 + 脚本 stdout」；空 stdout 也会推一句「兜底脚本静默」，
+  因为用户需要知道这轮没走 AI。
+- **启用/禁用开关**：`mizar -taskbook-enable/-taskbook-disable <名>`、`/tasks enable|disable <名>`。
+  以前 `enabled: false` 只是「注册时的一道闸」——改了 md 已注册的 cron 照样跑；现在一步做完
+  「改 frontmatter + 同步系统调度器」。`-tasks` 也改成显式两列（启用/禁用 + 已注册/未注册）。
+- **跑完推飞书**：frontmatter `notify: <chat_id>`（或 `home`= `feishu.home_channel`）、
+  `notify_config:` 换另一份 gateway.json（多机器人）。不依赖常驻 `-gateway` 进程
+  （任务书是 cron 拉起的短命进程，直接调飞书开放平台发）。
+  配套：内置工具 `im_send`（任务中途主动发）、`mizar -gw-chats`（列 chat_id）、
+  `mizar -gw-send "正文" -gw-to oc_xxx`（试发）。
+
+### 🆕 插件版本号 `@version`
+
+插件源码前 40 行写 `// @version x.y.z`，`/plugins` 与 `/plugins info <名>` 就显示它
+（没写显示 `-`，不编造）。`internal/plugins/version.go`；7 个内置插件都补了 `@version 1.0.0`。
+
+### 🔧 网关（飞书）
+
+- **斜杠命令与 CLI 对齐**：网关只保留 IM 专属命令（`/status` `/stop` `/new` `/id` `/help`，
+  新增 `/queue` `/compact`），其余同名命令**原样转交 `template.Commands`**（与 TUI/CLI 同一个
+  注册表）→ 异步执行 + Ack 提示 + 超时兜底 + 输出回发聊天。`/plan` `/grill` 这类
+  「进入模式即开跑」的命令接了 `TakeKickoff`。真正拦下的只有 `/quit` `/session` `/fork`
+  `/handoff` `/export` `/color` `/mouse` `/shell` `/zig`（破坏网关不变量或纯终端概念），
+  回一句替代说明；未注册的 `/xxx` 仍当普通消息交给 Agent（保住 `/data/xxx 看一下` 这类输入）。
+- **Markdown 渲染**：含 md 语法的消息走 `msg_type=post` + `zh_cn` 的 `md` 元素；围栏代码块
+  各自成 row（否则飞书 md 渲染器吞后文）；post 被服务端拒时自动降级 text。
+- **段落级流式**：LLM 增量经 `StreamTextExtractor` 剥控制 JSON 后，每 1.2s 或 400 字
+  **原地编辑同一条消息**（`PUT /im/v1/messages/:id`）；首条攒够 60 字才发；中间态带 `▍` 游标、
+  未闭合围栏自动补；每条消息编辑预算 8 次（飞书硬上限约 20），用尽即停刷、终稿一次补齐；
+  步骤切换自动分段开新气泡。
+- **「正在处理」表情**：飞书机器人没有 typing indicator，给用户那条消息挂 `Typing` 表情，
+  跑完删掉、失败换 `CrossMark`（缺 `im:message.reactions` 权限时只记日志）。
+- **扫码建应用两处修复**：`request_user_info` 不能传多值（飞书报 20103，只能传单个 `open_id`）；
+  poll 阶段飞书业务错误也用 HTTP 400（如 `authorization_pending` 20094），原先把 400 一律
+  当传输层失败 → 正常轮询被当失败。
+
+### 🔧 LLM 流式：respond 走 tool_calls 时不流式
+
+模型用原生 tool_calls 调 `respond` 作答时，SSE 的 `delta.content` 全程为空
+（日志特征 `content=0 toolCalls=1`），正文全在 `tool_calls[].function.arguments` 里，
+而 `OnLLMStream` 只转发 Content → UI/网关收不到任何增量，整段回答只能在本轮结束时一次性弹出。
+新增 `internal/llm/respond_stream.go`：把 respond 的 arguments 增量重组成协议回复增量
+`{"action":"reply","text":"…"}` 喂给既有 `StreamTextExtractor` 通路，
+chat 与 responses 两条流式路径都接上，TUI/WebUI/Server/IM 网关消费代码零改动。
+
+### 🔧 技能目录递归加载
+
+`internal/skills` 从「只扫两层」改成**递归（上限 4 层）**：支持多级分类
+（`mlops/cloud/modal/SKILL.md` → Category = `mlops/cloud`）；跳过 `.archive`/`.curator_backups`/
+`node_modules`/`.git` 等（对齐 Hermes 的 `EXCLUDED_SKILL_DIRS`）、跳过技能包内部的
+`references`/`templates`/`assets`/`scripts`、跟随指向目录的符号链接。
+用 Hermes dev profile 的技能目录实测：加载 144 个技能 / 17 个分类，0 失败。
+
+### 🐛 修复
 
 ### 🐛 修复
 
@@ -26,6 +113,15 @@
 
 测试：`cmd/mizar/key_dedup_test.go`（去重窗口/修饰键放行/开关、插入点推算含歧义用例、
 「tview 把光标复位到末尾」后纠偏能救回原位、正常路径纠偏为无害空操作）。
+
+### 🧪 测试
+
+新增：`internal/profile/profile_test.go`、`internal/systask`（script 模式输出语义、裸名解析、
+cron 行带 profile、启用禁用改 frontmatter、fallback_script 解析）、
+`internal/plugins/version_test.go`、`internal/gateway/commands_bridge_test.go`、
+`internal/gateway/feishu_markdown_test.go`、`internal/gateway/stream_test.go`、
+`internal/gateway/send_test.go`、`internal/server/webui_steps_scroll_test.go`、
+`internal/llm/respond_stream_test.go`、`internal/skills`（多级分类/附属目录/排除目录/软链）。
 
 ## [v0.8.27] — 2026-12-16 IM 网关接飞书、WebUI 长会话 400 根治、摘要请求前缀对齐、内置技能 mizar-config
 

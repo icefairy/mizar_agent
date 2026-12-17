@@ -110,7 +110,7 @@
 <body>
   <div class="container">
     <header>
-      <div class="badge">AGPL v3</div><div class="badge">v0.8.27</div>
+      <div class="badge">AGPL v3</div><div class="badge">v0.8.28</div>
       <h1>开阳 <span>Mizar</span></h1>
       <div class="tagline">北斗第六星 · 双星系统 —— 主星与辅星，互为陪伴，缺一不可。</div>
       <div class="stars">⭐ 极简 · 零依赖 · 单文件 · 可自举 AI Agent 框架</div>
@@ -159,6 +159,15 @@
     <section id="news">
       <h2>最新动态</h2>
       <div class="grid cols-2">
+        <div class="card">
+          <h3>v0.8.28 · profiles 多实例 · 任务书全链路（脚本模式/启用禁用/兜底） · 网关命令与渲染对齐 CLI</h3>
+          <p><strong>多 profile 多实例</strong>：<code>~/.mizar/profiles/&lt;name&gt;/</code> 是与 <code>~/.mizar</code> <strong>同构的一整套</strong>（config / gateway / skills / extensions / memory / sessions / taskbooks / AGENTS.md / SOUL.md），用 <code>-profile &lt;name&gt;</code> 或 <code>MIZAR_PROFILE</code> 选择。同一个二进制跑成多个互不干扰的实例——各自的模型、各自的飞书机器人、各自的技能与记忆；任务书注册到 crontab 时自动带 <code>MIZAR_PROFILE</code>。</p>
+          <p><strong>任务书不再「必须依赖 AI」</strong>：<code>script:</code> 脚本模式（对齐 Hermes cron 的 <code>no_agent</code>，一个 token 都不花；stdout 非空才推、空=静默、非 0 推错误）；<code>fallback_script:</code> 兜底（AI 挂了立刻改跑脚本并告知原因）；启用/禁用开关 <code>-taskbook-enable / -taskbook-disable</code>（一步做完「改 frontmatter + 同步系统调度器」）；<code>notify:</code> 跑完推飞书（不依赖常驻 <code>-gateway</code>）。</p>
+          <p><strong>网关斜杠命令与 CLI 对齐</strong>：<code>/model</code> <code>/think</code> <code>/permission</code> <code>/skills</code> <code>/tasks</code> <code>/memory</code> <code>/search</code> <code>/mcp</code> <code>/config</code> <code>/plan</code> <code>/todos</code> … 原样转交 <code>template.Commands</code>（与 TUI 同一个注册表），新增 <code>/queue</code> <code>/compact</code>；只有破坏网关不变量的（<code>/quit</code> <code>/session</code> <code>/fork</code> <code>/handoff</code> <code>/export</code>…）被拦下并给替代说明。</p>
+          <p><strong>飞书渲染与流式</strong>：Markdown 走 <code>post</code> + <code>md</code> 元素（围栏代码块独立成 row）；段落级流式原地编辑同一条消息（1.2s / 400 字节流、<code>▍</code> 游标、自动补围栏、每条 8 次编辑预算）；「正在处理」表情（Typing → 删除 / 失败 CrossMark）。</p>
+          <p><strong>LLM 流式补洞</strong>：模型用原生 tool_calls 调 <code>respond</code> 作答时正文不在 <code>delta.content</code> 里 → UI/网关收不到增量、整段一次性弹出。新增 <code>respond_stream.go</code> 把 arguments 增量转成协议回复增量，TUI / WebUI / Server / IM 网关全部受益。</p>
+          <p><strong>技能目录递归加载 + 插件版本号</strong>：支持多级分类（<code>mlops/cloud/modal/SKILL.md</code>）、跳过 <code>.archive</code>/<code>node_modules</code>/<code>references</code> 等、跟随目录软链（实测 Hermes dev profile 的 144 个技能全加载）；插件源码前 40 行写 <code>// @version x.y.z</code>，<code>/plugins</code> 显示。</p>
+        </div>
         <div class="card">
           <h3>v0.8.27 · IM 网关接飞书 · WebUI 长会话 400 根治 · 摘要请求前缀对齐 · 内置技能 mizar-config</h3>
           <p><strong>IM 网关</strong>：<code>internal/gateway/</code> 用飞书<strong>长连接</strong>（WSS，不要公网回调、不用验签解密），<code>mizar -gw-scan</code> 扫码建应用并自动自检（<code>-gw-probe</code>）；会话与 CLI 同历史（<code>mizar -session &lt;id&gt;</code> 接着聊）、忙时 steer 不丢消息。</p>
@@ -314,7 +323,7 @@
       <h2>快速开始</h2>
       <div class="code">
 <span class="cm"># 从 GitHub Release 下载 xz 预编译包（选对应平台）</span>
-curl -LO https://github.com/icefairy/mizar_agent/releases/download/v0.8.27/mizar-linux-amd64.xz
+curl -LO https://github.com/icefairy/mizar_agent/releases/download/v0.8.28/mizar-linux-amd64.xz
 xz -d mizar-linux-amd64.xz
 chmod +x mizar-linux-amd64
 ./mizar-linux-amd64
