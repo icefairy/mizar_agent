@@ -25,7 +25,8 @@ enabled: true               # 可选，false 时不参与注册
 notify: oc_xxx              # 可选，跑完把结果推到这个飞书会话（见下节）
 notify_config: ~/b/.mizar/gateway.json  # 可选，换另一个机器人的凭据
 script: hardware_check.sh   # 可选，脚本模式（见下节）；写了就不跑 Agent
-timeout: 600                # 可选，脚本模式超时（秒，默认 600）
+fallback_script: fb.sh      # 可选，Agent 模式失败时改跑这个脚本（不依赖 AI）
+timeout: 600                # 可选，脚本超时（秒，默认 600）
 ---
 检查昨天的 CI 结果，汇总失败用例，并把报告写到 reports/daily.md。
 ```
@@ -57,6 +58,37 @@ notify: home
   `.py` → python3，其它 → 直接执行（可执行位要在）。
 - 工作目录：`workdir` 优先，否则脚本所在目录。
 - 运行记录照常落盘（`taskruns/<name>/*.json`，`reply` 就是那份 stdout）。
+
+### 三种执行方式怎么选
+
+| 方式 | 写法 | 依赖 AI？ | 适合 |
+|---|---|---|---|
+| **脚本模式** | `script: xxx.sh`（不写正文） | ❌ 完全不依赖 | 巡检、备份、监控、自动提交——本来就不需要 AI |
+| **Agent 模式** | 只写正文 | ✅ | 需要判断/总结/写作的活儿（如政策解读） |
+| **Agent + 兜底** | 正文 + `fallback_script: fb.sh` | ✅ 主路 | AI 挂了也要有回音的任务 |
+
+**AI 渠道出问题时**（余额/限流/端点不通/模型报错）：
+
+- 纯 `script:` 的任务书**根本不受影响**——它不碰 LLM，照常跑照常推。
+- Agent 模式会整轮失败。配了 `fallback_script:` 的话，失败后立刻改跑那个脚本，
+  推送内容是「⚠️ AI 环节失败 + 原因 + 兜底脚本的 stdout」：
+
+```markdown
+---
+schedule: 0 9 * * 1
+notify: home
+fallback_script: policy_watch_fallback.sh
+---
+解读本周国家政策要点。（需要 AI）
+```
+
+兜底脚本的语义与 `script:` 完全一致（stdout 非空才推；空 stdout 也会推一句
+「兜底脚本静默：它认为一切正常」，因为用户需要知道这轮没走 AI）。
+进程仍以退出码 1 结束，日志/调度器里能看出这轮不完整。
+
+> 实践建议：**能用脚本模式就别用 Agent 模式**。目前 dev profile 的 10 个任务书里
+> 9 个是纯脚本（硬件巡检/备份/自动提交/监控），只有 `policy-watch`（政策解读）需要 AI
+> ——它就是该配 `fallback_script` 的那一类。
 
 ## 跑完推到飞书（notify）
 

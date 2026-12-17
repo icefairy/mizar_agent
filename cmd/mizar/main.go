@@ -3856,6 +3856,19 @@ exit 2 = 拒绝（stderr 作为原因）；其它非零/超时 = 记日志放行
 		reply, err := a.Run(*task)
 		a.OnToolExchange = nil
 		if err != nil {
+			// AI 环节失败（LLM 挂了/限流/余额/端点不通）时，若任务书配了
+			// fallback_script，改跑那个不依赖 AI 的脚本 —— 定时任务至少还能
+			// 报个平安，而不是只留一条报错。
+			if taskBook != nil && strings.TrimSpace(taskBook.FallbackScript) != "" {
+				log.Printf("AI 环节失败，改跑兜底脚本 %s: %v", taskBook.FallbackScript, err)
+				text, failed := runFallbackScript(taskBook, err)
+				if runRec != nil {
+					_ = systask.FinishRun(runRec, text, runTrace, err)
+				}
+				notifyTaskbookRaw(taskBook, text, failed, *gwConfig)
+				fmt.Println(text)
+				os.Exit(1) // 仍然失败退出：调度器/日志里要能看出这轮不完整
+			}
 			if runRec != nil {
 				_ = systask.FinishRun(runRec, reply, runTrace, err)
 			}

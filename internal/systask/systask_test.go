@@ -381,3 +381,29 @@ func TestSetEnabledNeedsFrontmatter(t *testing.T) {
 		t.Fatal("没有 frontmatter 应报错")
 	}
 }
+
+// fallback_script：AI 模式任务书的兜底脚本字段（AI 挂了时改跑它）。
+func TestParseTaskBookFallbackScript(t *testing.T) {
+	body := "---\nschedule: daily 09:00\nfallback_script: fb.sh\n---\n让 AI 干活\n"
+	tb, err := ParseTaskBook("/tmp/f.md", []byte(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tb.FallbackScript != "fb.sh" {
+		t.Fatalf("fallback_script 应解析出来: %q", tb.FallbackScript)
+	}
+	if tb.Prompt != "让 AI 干活" {
+		t.Fatalf("正文应保留: %q", tb.Prompt)
+	}
+	// 别名也认
+	for _, k := range []string{"fallback-script", "script_fallback", "script-fallback"} {
+		body := "---\nschedule: daily 09:00\n" + k + ": x.sh\n---\np\n"
+		tb, err := ParseTaskBook("/tmp/f2.md", []byte(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tb.FallbackScript != "x.sh" {
+			t.Errorf("别名 %s 未生效: %q", k, tb.FallbackScript)
+		}
+	}
+}

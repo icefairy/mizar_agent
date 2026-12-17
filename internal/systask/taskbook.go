@@ -40,9 +40,18 @@ type TaskBook struct {
 	Script string
 	// Timeout 脚本模式超时（秒）；0=默认 600。
 	Timeout int
-	Prompt  string
-	Path    string
-	Spec    Spec
+	// FallbackScript AI 渠道出问题时的兜底脚本（Agent 模式专用）。
+	//
+	// 为什么要它：任务书分两种——`script:` 完全不依赖 AI（纯脚本，脚本自己输出），
+	// 和「正文交给 Agent」的 AI 模式。AI 模式的活儿在 LLM 挂掉（余额/限流/端点不通）
+	// 时会整轮失败、只剩一条报错。有了 fallback_script，Agent 跑失败时立刻改跑这个
+	// 脚本，把它的 stdout 推出去 —— 定时任务至少还能「报个平安」。
+	//
+	// 语义与 script 一致：退出码 0 且 stdout 非空 → 推送；空 → 静默；非 0 → 推错误。
+	FallbackScript string
+	Prompt         string
+	Path           string
+	Spec           Spec
 }
 
 var nameRe = regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
@@ -81,6 +90,8 @@ func ParseTaskBook(path string, data []byte) (*TaskBook, error) {
 			tb.NotifyConfig = strings.TrimSpace(v)
 		case "script":
 			tb.Script = strings.TrimSpace(v)
+		case "fallback_script", "fallback-script", "script_fallback", "script-fallback":
+			tb.FallbackScript = strings.TrimSpace(v)
 		case "timeout", "script_timeout":
 			if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && n > 0 {
 				tb.Timeout = n
