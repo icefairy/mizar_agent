@@ -87,13 +87,36 @@ mizar -gw-probe    # 三项逐条打勾：凭据/tenant_token、机器人身份�
 
 ## 4. 聊天里的指令
 
+IM 专属指令（有会话语义 / 要绕开排队守卫）：
+
 | 指令 | 作用 |
 |---|---|
 | `/status` | 版本、渠道、模型、本会话是否在跑、并发情况 |
 | `/stop` | 中止本会话正在跑的任务（同时丢弃未消费的纠正） |
 | `/new` | 清空本会话上下文（会话 id 不变，`/id` 打印的还能用） |
+| `/queue <消息>` | 排队：不打断当前任务，本轮跑完再处理 |
+| `/compact` | 手动压缩本会话上下文（可带摘要指引） |
 | `/id` | 会话 id（回 CLI 续接用）、chat id（填 home_channel 用）、你的 user id（填白名单用） |
-| `/help` | 帮助 |
+| `/help` | 帮助（含与 CLI 同名的命令清单） |
+
+**其余与 CLI 同名的命令直接可用**：网关把命令原样转交 `agent.Commands`
+（`template.Commands`）执行，输出回发到聊天。所以 `/model`、`/think`、
+`/permission`、`/skills`、`/tasks`、`/templates`、`/memory`、`/search`、`/learn`、
+`/trust`、`/hooks`、`/plugins`、`/mcp`、`/config`、`/plan`、`/goals`、`/todos`、
+`/subagents`… 以及插件注册的 `command_*`（`/mem`、`/market`、`/anysearch`）
+在飞书里同样能敲。
+
+真正被**拦下**的只有这几条（做了会破坏网关不变量，或纯终端概念），会回一句替代说明：
+
+| 拦截 | 原因 |
+|---|---|
+| `/quit` `/exit` | 网关没有交互会话可退（要停任务用 `/stop`） |
+| `/session` `/sessions` `/fork` | 网关的会话由 chat 决定，聊天里不能切/分叉 |
+| `/handoff` `/export` | 产物落在服务器上，去服务器看 |
+| `/color` `/mouse` `/shell` `/zig` | 终端/本机概念，IM 里无意义 |
+
+未注册的 `/xxx` 仍按普通消息交给 Agent——`/data/codes/xxx 看一下` 这类路径输入
+不会被当成命令吞掉（与 CLI 的 `parseCommandLine` 同一套判定）。
 
 **没有斜杠命令时直接发消息就是干活**。任务正在跑的时候再发一条消息 = **实时纠正**
 （注入正在执行的循环，当前这一步做完就生效）；纠正槽位已被占时才排队，
@@ -101,6 +124,9 @@ mizar -gw-probe    # 三项逐条打勾：凭据/tenant_token、机器人身份�
 
 控制类指令必须绕过排队守卫（这点和 Hermes 的「两道守卫都要放行控制命令」一致）：
 否则任务跑着时 `/stop` 会掉进队列，等这一轮跑完才生效，等于没用。
+
+> 信任边界是 `access.allowed_users`：能发指令的人本就等于能驱动 Agent，
+> 所以对白名单用户开放同一套命令而不另立更严的门槛。
 
 ## 5. 配置 `~/.mizar/gateway.json`
 

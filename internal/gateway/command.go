@@ -29,31 +29,61 @@ type cmdReply struct {
 // runCommand 解析并执行斜杠命令。非命令返回 Handled=false。
 func (g *Gateway) runCommand(s *chatSession, text string) cmdReply {
 	fields := strings.Fields(text)
+	if len(fields) == 0 {
+		return cmdReply{}
+	}
 	name := strings.ToLower(strings.TrimPrefix(fields[0], "/"))
+	args := ""
+	if len(fields) > 1 {
+		args = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(text), fields[0]))
+	}
 	switch name {
 	case "help", "h":
 		return cmdReply{Handled: true, Text: g.helpText()}
 	case "stop", "abort", "中断", "停止":
 		return cmdReply{Handled: true, Abort: true, Text: "已请求停止本会话正在跑的任务。"}
 	case "new", "reset", "新会话", "清空":
+		// /new 与 /reset 在网关里同义：清上下文但保留会话 id（/id 打印的还能用）。
 		return cmdReply{Handled: true, Reset: true, Text: "已清空本会话上下文，下一条消息重新开始。"}
 	case "status", "state":
 		return cmdReply{Handled: true, Text: g.statusText(s)}
 	case "id", "chatid", "群":
 		return cmdReply{Handled: true, Text: g.idText(s)}
-	default:
-		return cmdReply{}
+	case "queue", "排队":
+		return g.cmdQueue(s, args)
+	case "compact", "压缩":
+		return g.cmdCompact(s, args)
 	}
+	// 其余命令转交 CLI 注册表（/model /think /permission /skills /tasks /memory …），
+	// 未注册的返回 Handled=false → 当普通消息交给 Agent（保住 "/data/xxx 看一下"）。
+	return g.runCLICommand(s, name, text)
 }
 
 func (g *Gateway) helpText() string {
-	return "可用指令：\n" +
+	var b strings.Builder
+	b.WriteString("可用指令：\n" +
 		"/status — 看当前状态（平台、模型、是否在跑）\n" +
-		"/stop — 停止正在跑的任务\n" +
+		"/stop — 停止正在跑的任务（丢弃排队）\n" +
 		"/new — 清空本会话上下文，重新开始\n" +
+		"/queue <消息> — 排队，不打断当前任务（直接发消息=实时纠正）\n" +
+		"/compact — 手动压缩上下文（可带摘要指引）\n" +
 		"/id — 看会话 id（回 CLI 用 mizar -session <id> 续接）与 chat id\n" +
-		"/help — 本帮助\n\n" +
-		"任务跑着的时候直接发新消息 = 实时纠正（steer），当前这一步做完就会生效。"
+		"/help — 本帮助")
+	if cmds := g.cliCommandList(); len(cmds) > 0 {
+		b.WriteString("\n\n与 CLI 同名的命令（直接可用）：\n")
+		for _, c := range cmds {
+			desc := c.Description
+			if i := strings.IndexByte(desc, '\n'); i > 0 {
+				desc = desc[:i]
+			}
+			if len([]rune(desc)) > 60 {
+				desc = string([]rune(desc)[:60]) + "…"
+			}
+			fmt.Fprintf(&b, "  /%-12s %s\n", c.Name, desc)
+		}
+	}
+	b.WriteString("\n\n任务跑着的时候直接发新消息 = 实时纠正（steer），当前这一步做完就会生效。")
+	return b.String()
 }
 
 func (g *Gateway) statusText(s *chatSession) string {
