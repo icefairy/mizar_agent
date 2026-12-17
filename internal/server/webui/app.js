@@ -738,10 +738,10 @@
   // scrollTop 也是 0，nearEnd 会误判为「不在底部」而放弃跟随——首屏就此卡在顶部。
   // 所以额外维护一个「用户是否手动上翻过」标记（userScrolledUp），
   // 只有真的手动上翻才停止跟随；程序滚到底部时清掉标记。
-  const stepsScrollState = new WeakMap();   // stepsEl → { userUp: bool }
+  const stepsScrollState = new WeakMap();   // stepsEl → { userUp: bool, lastAutoTop: number }
   function stepsState(sb) {
     let st = stepsScrollState.get(sb);
-    if (!st) { st = { userUp: false }; stepsScrollState.set(sb, st); }
+    if (!st) { st = { userUp: false, lastAutoTop: -1 }; stepsScrollState.set(sb, st); }
     return st;
   }
   function bindStepsScroll(sb) {
@@ -750,15 +750,28 @@
     sb.addEventListener("scroll", () => {
       const st = stepsState(sb);
       const atEnd = (sb.scrollHeight - sb.scrollTop - sb.clientHeight) <= 24;
-      // 程序滚到底会触发 scroll 事件，此时 atEnd=true，自动清掉上翻标记
-      st.userUp = !atEnd;
+      if (atEnd) {
+        // 贴到面板底部：清掉上翻标记，恢复自动跟随
+        st.userUp = false;
+        st.lastAutoTop = sb.scrollTop;
+        return;
+      }
+      // 程序滚动是异步派发 scroll 事件的：设完 scrollTop 后内容又长了一截，
+      // 事件到的时候 scrollTop 还停在「上一次程序设的位置」而 scrollHeight 已变大，
+      // 于是 atEnd 为假、被误判成「用户手动上翻」→ 从此再也不跟随（现象就是
+      // 过程框不再自动滚动、看着像卡住）。所以只有「滚动位置真的被改动了」
+      // （不是我们上次设的那个值）才算用户上翻。
+      if (st.lastAutoTop >= 0 && Math.abs(sb.scrollTop - st.lastAutoTop) <= 2) return;
+      st.userUp = true;
     }, { passive: true });
   }
   function scrollStepsToEnd(sb) {
     if (!sb || !stepsAutoScroll) return;   // 用户关掉自动滚动就完全不动它
     bindStepsScroll(sb);
-    if (stepsState(sb).userUp) return;     // 手动上翻过：尊重用户，不拽走
+    const st = stepsState(sb);
+    if (st.userUp) return;                 // 手动上翻过：尊重用户，不拽走
     sb.scrollTop = sb.scrollHeight;
+    st.lastAutoTop = sb.scrollTop;         // 记下程序设到的位置，供 scroll 事件判别
   }
   // 单行压缩：换行/多空格折叠，超长截断
   function compact(s, n) {
@@ -1666,6 +1679,9 @@
       }
       thinkStepBuf += delta;
       thinkStepEl.textContent = thinkStepBuf;
+      // 思考文本变长会让面板内容变高（面板限高、内部滚动）：每片都要重新跟到底，
+      // 否则只在「创建那一刻」滚过一次，之后面板就停在上一次的位置（看着像卡住）。
+      scrollStepsToEnd(sb);
       scrollLog();
       return;
     }
