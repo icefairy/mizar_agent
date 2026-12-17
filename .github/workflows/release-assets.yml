@@ -52,8 +52,13 @@ jobs:
           scripts/fetch-zig.sh --arch aarch64-linux
           scripts/fetch-zig.sh --arch x86_64-windows
 
+      # 注意：`make release` 只编 linux-amd64 + windows-amd64（Makefile 里那条），
+      # linux/arm64 是独立目标 `release-arm64`，必须显式跑，否则 Release 少一个架构。
       - name: 构建三平台产物
-        run: make release
+        run: |
+          set -euo pipefail
+          make release
+          make release-arm64
 
       # Windows 7 兼容版：用打了 go-win7 补丁的 SDK 编译。
       # SDK 需要现场 make.bash（约 3~5 分钟），放在 $RUNNER_TEMP 下不污染仓库。

@@ -212,12 +212,17 @@ func (c *Config) ImageReadOn() bool {
 	return *c.ImageRead
 }
 
-// ToolInjectIsIndex 是否启用工具索引模式（默认 full）。
+// ToolInjectIsIndex 是否启用工具索引模式（默认 index；显式 full 才全量注入）。
+//
+// 2026-12-17 默认值从 full 改为 index：项目实际挂了 60+ 内置工具 + 21 个 hmem
+// MCP 工具，全量 schema 每轮都发，是仅次于命令输出的第二大 token 浪费源。
+// 与 skill_inject_mode 同口径——只在显式写 "full" 时才全量（零破坏：想回退
+// 旧行为的人写 full 即可）。
 func (c *Config) ToolInjectIsIndex() bool {
 	if c == nil {
-		return false
+		return true
 	}
-	return strings.EqualFold(strings.TrimSpace(c.ToolInjectMode), "index")
+	return !strings.EqualFold(strings.TrimSpace(c.ToolInjectMode), "full")
 }
 
 // MemoryOn 是否自动注入结构化长期记忆（默认开启）。

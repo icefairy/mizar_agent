@@ -1895,13 +1895,17 @@ func main() {
 	for _, t := range builtins.WorktreeTools(wd) {
 		pm.RegisterBuiltin(t)
 	}
-	// 延迟工具加载（C-9，opt-in）：config.json tool_inject_mode=index 时，
-	// 系统提示只列核心工具 + 其余索引，模型用 tool_search 按需加载。
+	// 延迟工具加载（C-9）：默认 index（只列核心工具 + 其余索引，模型用 tool_search
+	// 按需加载）；显式 config.json tool_inject_mode="full" 才全量注入。
+	// 与技能注入同口径：config 读取失败也回退 index（不再回退 full，避免几十个
+	// 工具 schema 每轮全量塞进请求）。
 	// tool_search 自身永远注册（index 模式下它被核心集保留）。
 	pm.RegisterBuiltin(agent.ToolSearchTool(a))
-	if cfgTI, err := config.Load(config.DefaultPath()); err == nil && cfgTI.ToolInjectIsIndex() {
+	if cfgTI, err := config.Load(config.DefaultPath()); err != nil || cfgTI.ToolInjectIsIndex() {
 		a.SetToolInjectMode(agent.ToolInjectIndex)
 		log.Printf("工具注入: index（按需加载，其余走 tool_search）")
+	} else {
+		log.Printf("工具注入: full（全量 schema，tool_inject_mode=full）")
 	}
 
 	// ask_user_question：TUI 模式下由 tui.go 设置回调；非 TUI 保持 nil（降级提示）
