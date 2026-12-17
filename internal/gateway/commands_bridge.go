@@ -80,6 +80,16 @@ func (g *Gateway) runCLICommand(s *chatSession, name, text string) cmdReply {
 		default:
 			s.sendf("%s", out)
 		}
+		// /plan、/grill 这类「进入模式即应开跑」的命令会把开场白放进 kickoff
+		// （CLI/WebUI 用同一机制）。网关这里取出来当下一轮任务，用户不必再补一句
+		// 「开始」——否则切换到计划模式后机器人完全没反应。
+		if kick := strings.TrimSpace(reg.TakeKickoff()); kick != "" {
+			if s.enqueue(kick) {
+				s.sendf("（已排队，这一轮跑完就处理）")
+			} else {
+				s.submit(kick)
+			}
+		}
 	}()
 	// Text 留空 → 调用方不会再发一次（结果由上面的 goroutine 回发）。
 	return cmdReply{Handled: true}

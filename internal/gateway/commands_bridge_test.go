@@ -127,3 +127,27 @@ func TestGatewayHelpListsCLICommands(t *testing.T) {
 		t.Errorf("/help 不该列出被拦下的命令: %q", out)
 	}
 }
+
+// /plan、/grill 这类命令会 RequestKickoff（"进入模式即开跑"）。
+// 网关要把 kickoff 取出来当下一轮任务，否则切完模式机器人没反应。
+func TestGatewayCommandKickoffRuns(t *testing.T) {
+	var reg *agent.CommandRegistry
+	g, ad := newTestGatewayWithRegistry(t, agent.Command{
+		Name:        "plan",
+		Description: "计划模式",
+		Run: func(args string) (string, error) {
+			reg.RequestKickoff("开始规划这个需求")
+			return "✓ 已进入计划模式", nil
+		},
+	})
+	reg = g.template.Commands
+	_ = g.Handle(dm("k1", "ou_1", "/plan 做个功能"))
+	got := ad.waitSends(t, 2, 2*time.Second)
+	joined := strings.Join(got, "\n---\n")
+	if !strings.Contains(joined, "已进入计划模式") {
+		t.Fatalf("命令输出应回发: %q", joined)
+	}
+	if !strings.Contains(joined, "答复:开始规划这个需求") {
+		t.Fatalf("kickoff 应作为下一轮任务自动开跑: %q", joined)
+	}
+}
