@@ -24,11 +24,39 @@ model: deepseek-flash    # 可选，覆盖默认模型
 enabled: true               # 可选，false 时不参与注册
 notify: oc_xxx              # 可选，跑完把结果推到这个飞书会话（见下节）
 notify_config: ~/b/.mizar/gateway.json  # 可选，换另一个机器人的凭据
+script: hardware_check.sh   # 可选，脚本模式（见下节）；写了就不跑 Agent
+timeout: 600                # 可选，脚本模式超时（秒，默认 600）
 ---
 检查昨天的 CI 结果，汇总失败用例，并把报告写到 reports/daily.md。
 ```
 
 固定正文部分是交给 Agent 的完整任务内容（等同于 `-task`）。
+**正文与 `script` 至少要有一个**（脚本模式不需要正文）。
+
+## 脚本模式（`script:`，不跑 Agent）
+
+对齐 Hermes cron 的 `no_agent`：**脚本自己决定输出**，一个 token 都不花。
+
+```markdown
+---
+schedule: 0 9 * * *
+script: hardware_health_fast.sh
+notify: home
+---
+```
+
+| 脚本结果 | 行为 |
+|---|---|
+| 退出码 0 + stdout 非空 | 把 stdout **原样**当消息推出去（不加任何包装） |
+| 退出码 0 + stdout 为空 | **静默**（正常，不推送）——巡检/监控类靠这个语义 |
+| 退出码非 0 | 推错误：`Script exited with code N` + stderr + stdout |
+
+- `script:` 写**裸文件名**时依次找 `<配置根>/scripts/`、任务书所在目录、任务书目录下 `scripts/`；
+  写绝对路径/`~/` 则按原样用。
+- 解释器按后缀定（与 Hermes 同口径，不认 shebang）：`.sh`/`.bash` → bash，
+  `.py` → python3，其它 → 直接执行（可执行位要在）。
+- 工作目录：`workdir` 优先，否则脚本所在目录。
+- 运行记录照常落盘（`taskruns/<name>/*.json`，`reply` 就是那份 stdout）。
 
 ## 跑完推到飞书（notify）
 

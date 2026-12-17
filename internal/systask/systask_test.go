@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"mizar/internal/profile"
 )
 
 func TestParseTaskBook(t *testing.T) {
@@ -208,5 +210,123 @@ func TestParseTaskBookNotifyOptional(t *testing.T) {
 	}
 	if tb.Notify != "" || tb.NotifyConfig != "" {
 		t.Fatalf("不写 notify 时应为空: %+v", tb)
+	}
+}
+
+// 脚本模式：script: 字段解析 + prompt 可省略（对齐 Hermes cron 的 no_agent）。
+func TestParseTaskBookScriptMode(t *testing.T) {
+	body := "---\nschedule: daily 03:00\nscript: hardware_check.sh\ntimeout: 120\nnotify: oc_x\n---\n"
+	tb, err := ParseTaskBook("/tmp/hw.md", []byte(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tb.Script != "hardware_check.sh" {
+		t.Fatalf("script 应解析出来: %q", tb.Script)
+	}
+	if tb.Timeout != 120 {
+		t.Fatalf("timeout 应解析出来: %d", tb.Timeout)
+	}
+	if tb.Prompt != "" {
+		t.Fatalf("脚本模式正文可以为空: %q", tb.Prompt)
+	}
+}
+
+func TestParseTaskBookScriptAndPromptBothAllowed(t *testing.T) {
+	// 同时写 script 与正文：脚本模式优先（有 script 就跑脚本）
+	body := "---\nschedule: daily 03:00\nscript: x.sh\n---\n正文\n"
+	tb, err := ParseTaskBook("/tmp/x.md", []byte(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tb.Script != "x.sh" || tb.Prompt != "正文" {
+		t.Fatalf("两者都应保留: %+v", tb)
+	}
+}
+
+func TestParseTaskBookNeedsPromptOrScript(t *testing.T) {
+	_, err := ParseTaskBook("/tmp/y.md", []byte("---\nschedule: daily 03:00\n---\n"))
+	if err == nil {
+		t.Fatal("既没正文也没 script 应报错")
+	}
+}
+
+// 脚本模式的执行语义：stdout 非空=要推的消息；空 stdout=静默；非 0 退出=报错文案。
+func TestRunScriptOutputSemantics(t *testing.T) {
+	dir := t.TempDir()
+	mk := func(name, body string) string {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	// 1) 成功且有输出
+	okPath := mk("ok.sh", "#!/bin/bash\necho 一切正常\n")
+	tb := &TaskBook{Name: "t1", Script: okPath, Path: filepath.Join(dir, "t1.md")}
+	res := RunScript(tb)
+	if !res.OK() {
+		t.Fatalf("应成功: %+v", res)
+	}
+	if got := res.Output(); got != "一切正常" {
+		t.Fatalf("Output 应为 stdout: %q", got)
+	}
+	// 2) 成功但静默
+	quiet := mk("quiet.sh", "#!/bin/bash\nexit 0\n")
+	tb2 := &TaskBook{Name: "t2", Script: quiet, Path: filepath.Join(dir, "t2.md")}
+	if got := RunScript(tb2).Output(); got != "" {
+		t.Fatalf("空 stdout 应静默: %q", got)
+	}
+	// 3) 失败
+	bad := mk("bad.sh", "#!/bin/bash\necho oops >&2\nexit 3\n")
+	tb3 := &TaskBook{Name: "t3", Script: bad, Path: filepath.Join(dir, "t3.md")}
+	r3 := RunScript(tb3)
+	if r3.OK() {
+		t.Fatal("非 0 退出应判失败")
+	}
+	out := r3.Output()
+	if !strings.Contains(out, "code 3") || !strings.Contains(out, "oops") {
+		t.Fatalf("失败输出应含退出码与 stderr: %q", out)
+	}
+}
+
+// 裸文件名会先在 <配置根>/scripts/ 下找（mizar 侧惯例）。
+func TestResolveScriptPathByBareName(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("MIZAR_PROFILE", "")
+	scriptsDir := filepath.Join(home, ".mizar", "scripts")
+	if err := os.MkdirAll(scriptsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(scriptsDir, "hello.sh"), []byte("#!/bin/bash\necho hi\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	p, err := ResolveScriptPath(&TaskBook{Name: "t", Script: "hello.sh", Path: "/tmp/t.md"})
+	if err != nil {
+		t.Fatalf("应能在 scripts/ 下找到: %v", err)
+	}
+	if filepath.Base(p) != "hello.sh" {
+		t.Fatalf("解析结果不对: %q", p)
+	}
+}
+
+// profile 下注册的任务书：cron 行必须带 MIZAR_PROFILE=<name>，否则 cron 拉起的
+// mizar 会用默认 ~/.mizar 的凭据/模型。
+func TestCommandForCarriesProfile(t *testing.T) {
+	t.Setenv("MIZAR_PROFILE", "")
+	profile.SetName("dev")
+	defer profile.SetName("")
+	tb := &TaskBook{Name: "t", Path: "/tmp/t.md"}
+	cmd := CommandPreview(tb, "/usr/local/bin/mizar")
+	if !strings.Contains(cmd, "MIZAR_PROFILE='dev'") {
+		t.Fatalf("cron 行应带 MIZAR_PROFILE: %s", cmd)
+	}
+	if !strings.Contains(cmd, "-taskbook") {
+		t.Fatalf("cron 行应含 -taskbook: %s", cmd)
+	}
+	// 默认 profile 下不该出现 MIZAR_PROFILE
+	profile.SetName("")
+	if cmd2 := CommandPreview(tb, "/usr/local/bin/mizar"); strings.Contains(cmd2, "MIZAR_PROFILE") {
+		t.Fatalf("默认 profile 不该带 MIZAR_PROFILE: %s", cmd2)
 	}
 }

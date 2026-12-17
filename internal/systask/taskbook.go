@@ -12,10 +12,14 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 
 	"mizar/internal/config"
 )
+
+// configRootDir 当前生效的配置根目录（~/.mizar 或 profile 目录）。
+func configRootDir() string { return config.ConfigDir() }
 
 // TaskBook 一份任务书。
 type TaskBook struct {
@@ -30,9 +34,15 @@ type TaskBook struct {
 	// NotifyConfig 指定用哪份网关配置发（空=默认 ~/.mizar/gateway.json）。
 	// 多实例场景：填另一个 HOME 下的 gateway.json 就能从那个机器人发出去。
 	NotifyConfig string
-	Prompt       string
-	Path         string
-	Spec         Spec
+	// Script 脚本模式（对齐 Hermes cron 的 no_agent）：非空时不跑 Agent，
+	// 直接执行这个脚本，用它的 stdout 当消息推出去（空 stdout = 静默）。
+	// 裸文件名会先在 <配置根>/scripts/ 下找。
+	Script string
+	// Timeout 脚本模式超时（秒）；0=默认 600。
+	Timeout int
+	Prompt  string
+	Path    string
+	Spec    Spec
 }
 
 var nameRe = regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
@@ -69,6 +79,12 @@ func ParseTaskBook(path string, data []byte) (*TaskBook, error) {
 			tb.Notify = strings.TrimSpace(v)
 		case "notify_config", "notify-config":
 			tb.NotifyConfig = strings.TrimSpace(v)
+		case "script":
+			tb.Script = strings.TrimSpace(v)
+		case "timeout", "script_timeout":
+			if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && n > 0 {
+				tb.Timeout = n
+			}
 		case "enabled":
 			switch strings.ToLower(strings.TrimSpace(v)) {
 			case "false", "no", "off", "0":
@@ -83,8 +99,9 @@ func ParseTaskBook(path string, data []byte) (*TaskBook, error) {
 	if !nameRe.MatchString(tb.Name) {
 		return nil, fmt.Errorf("任务书 %s: 名称 %q 非法（只允许字母数字与 . _ -，最长 64）", path, tb.Name)
 	}
-	if tb.Prompt == "" {
-		return nil, fmt.Errorf("任务书 %s: 正文（任务内容）为空", path)
+	// 正文（任务内容）必填——除非是脚本模式（script: 自己有输出，不需要 prompt）。
+	if tb.Prompt == "" && tb.Script == "" {
+		return nil, fmt.Errorf("任务书 %s: 正文（任务内容）为空，且没写 script（脚本模式）", path)
 	}
 	if tb.Schedule == "" {
 		return nil, fmt.Errorf("任务书 %s: frontmatter 缺少 schedule", path)

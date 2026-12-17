@@ -11,6 +11,7 @@ package main
 //   - 推送失败不影响任务本身的退出码：只记日志，任务记录仍在 ~/.mizar/taskruns/。
 
 import (
+	"fmt"
 	"log"
 	"strings"
 
@@ -51,6 +52,45 @@ func notifyTaskbook(tb *systask.TaskBook, reply string, runErr error, gwCfgFlag 
 		text = reply
 	}
 	if err := s.Send(chat, text); err != nil {
+		log.Printf("⚠ 任务 %s 推送失败: %v", tb.Name, err)
+		return
+	}
+	log.Printf("已推送到 %s（任务 %s）", chat, tb.Name)
+}
+
+// notifyTaskbookRaw 推送一段现成文本（脚本模式用）。
+//
+// 与 notifyTaskbook 的区别：空文本=静默（不推送），也不加「已跑完」之类的包装
+// ——脚本的 stdout 就是要发给用户的消息原文。
+func notifyTaskbookRaw(tb *systask.TaskBook, text string, failed bool, gwCfgFlag string) {
+	if tb == nil || strings.TrimSpace(tb.Notify) == "" {
+		return
+	}
+	if strings.TrimSpace(text) == "" && !failed {
+		return // 静默：脚本没话说
+	}
+	cfgPath := strings.TrimSpace(tb.NotifyConfig)
+	if cfgPath == "" {
+		cfgPath = strings.TrimSpace(gwCfgFlag)
+	}
+	s, err := gateway.NewSender(cfgPath)
+	if err != nil {
+		log.Printf("⚠ 任务 %s 推送失败（配置问题）: %v", tb.Name, err)
+		return
+	}
+	chat := strings.TrimSpace(tb.Notify)
+	if isHomeAlias(chat) {
+		chat = s.HomeChannel()
+	}
+	if chat == "" {
+		log.Printf("⚠ 任务 %s 未推送：notify 没说发到哪，且 gateway.json 没配 feishu.home_channel", tb.Name)
+		return
+	}
+	body := strings.TrimSpace(text)
+	if body == "" {
+		body = fmt.Sprintf("⚠️ 任务 **%s** 执行失败（无输出）", tb.Name)
+	}
+	if err := s.Send(chat, body); err != nil {
 		log.Printf("⚠ 任务 %s 推送失败: %v", tb.Name, err)
 		return
 	}

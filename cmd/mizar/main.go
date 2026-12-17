@@ -919,6 +919,11 @@ func main() {
 		if *sessionID == "" {
 			*sessionID = fmt.Sprintf("task-%s-%s", tb.Name, time.Now().Format("20060102-150405"))
 		}
+		// 脚本模式（对齐 Hermes cron 的 no_agent）：不跑 Agent，直接执行脚本，
+		// stdout 非空才推送（空=静默=正常），失败推错误。见 internal/systask/script.go。
+		if strings.TrimSpace(tb.Script) != "" {
+			os.Exit(runScriptTaskbook(tb, *gwConfig))
+		}
 	}
 
 	// -export：把指定会话导出为自包含 HTML（P-6），不启动交互循环。
