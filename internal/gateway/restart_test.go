@@ -154,3 +154,21 @@ func TestCmdRestartHelpListed(t *testing.T) {
 		t.Errorf("/help 应含 /restart: %q", out)
 	}
 }
+
+// TestDetectRestartPlanSupervisorBeatsSystemd 本机真实形态：supervisor 自己由
+// systemd 拉起，环境变量一路继承到子进程 → 同时有 SUPERVISOR_* 和 INVOCATION_ID。
+// 必须判 supervisor（否则会去重启 supervisor.service，连累整台机器所有程序）。
+func TestDetectRestartPlanSupervisorBeatsSystemd(t *testing.T) {
+	plan := detectRestartPlan(envMap(map[string]string{
+		"SUPERVISOR_ENABLED":      "1",
+		"SUPERVISOR_PROCESS_NAME": "mizar-dev-gateway",
+		"INVOCATION_ID":           "2ff292edc66843e788b4912d8bfa0ef9",
+		"JOURNAL_STREAM":          "9:8088",
+	}), "0::/system.slice/supervisor.service\n")
+	if plan.Kind != "supervisor" {
+		t.Fatalf("有 SUPERVISOR_* 时必须判 supervisor（不能被 INVOCATION_ID 抢走）, got %+v", plan)
+	}
+	if plan.Name != "mizar-dev-gateway" {
+		t.Fatalf("Name = %q", plan.Name)
+	}
+}

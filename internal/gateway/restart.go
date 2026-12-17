@@ -34,6 +34,12 @@ type restartPlan struct {
 // detectRestartPlan 探测「当前进程是谁拉起的」。
 //
 // env 与 cgroup 都作为参数传入，便于单测（不依赖真实进程环境）。
+//
+// **顺序很重要：先 supervisor 再 systemd。** 本机实测 dev 网关进程同时有
+// `SUPERVISOR_ENABLED=1` 和 `INVOCATION_ID=...`（supervisor 自己是被 systemd
+// 拉起的，环境变量一路继承下来），先判 systemd 会把它误认成 systemd 服务、
+// 去 `systemctl restart supervisor.service` —— 那就把整台机器的 supervisor
+// 和它下面所有程序一起重启了。
 func detectRestartPlan(env func(string) string, cgroup string) restartPlan {
 	// 1) supervisor：它会给子进程打 SUPERVISOR_* 环境变量
 	if env("SUPERVISOR_ENABLED") == "1" || env("SUPERVISOR_PROCESS_NAME") != "" {
