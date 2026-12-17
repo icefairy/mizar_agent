@@ -127,13 +127,32 @@ Windows 计划任务无法表达任意 cron；`every/daily/weekly/monthly` 与�
 （`*/N * * * *`、`M H * * *`、`M H * * D`、`M H D * *`）会自动映射，
 其他表达式会在注册时报错。
 
+## 启用 / 禁用
+
+任务书 frontmatter 的 `enabled:` 是唯一开关（默认 `true`），**但光改文件不够**：
+已经写进 crontab 的任务不会因为 md 改了 `enabled: false` 就停下。所以用专门的两个开关，
+它们把「改 frontmatter + 同步系统调度器」合成一步：
+
+```bash
+mizar -taskbook-disable daily-report   # enabled: false + 从 crontab 注销
+mizar -taskbook-enable  daily-report   # enabled: true  + 重新注册
+```
+
+会话内同理：`/tasks disable <名>` / `/tasks enable <名>`。
+
+`mizar -tasks` 的每行现在显式标出启用状态与注册状态两列
+（`启用/禁用` + `已注册/未注册`）——以前只写 `(disabled)`，看不出「禁用且没注册」
+和「启用但没注册」的区别，而这两种要做的动作完全不同。
+
 ## 命令
 
 ```bash
-mizar -tasks                          # 任务书 + 注册状态 + 最近运行
+mizar -tasks                          # 任务书 + 启用/注册状态 + 最近运行
 mizar -taskbook-show daily-report     # 某任务的运行记录、输出与工具过程
 mizar -taskbook-add daily-report      # 注册到 crontab / schtasks
 mizar -taskbook-remove daily-report   # 注销（任务书文件保留）
+mizar -taskbook-enable daily-report   # 启用（enabled: true + 注册）
+mizar -taskbook-disable daily-report  # 禁用（enabled: false + 注销）
 mizar -taskbook daily-report          # 立即执行一次（与调度器一致，会写记录）
 mizar -gw-chats                       # 列已知飞书 chat_id（写 notify 用）
 mizar -gw-send "正文" -gw-to oc_xxx   # 发一条飞书消息（试 notify 通不通）
@@ -141,7 +160,7 @@ mizar -gw-send "正文" -gw-to oc_xxx   # 发一条飞书消息（试 notify 通
 
 会话内也可以：
 
-- 斜杠命令 `/tasks` / `/tasks <name>`
+- 斜杠命令 `/tasks` ｜ `/tasks <name>` ｜ `/tasks enable <name>` ｜ `/tasks disable <name>`
 - 内置工具 `task_list`（`{"task":"daily-report"}` 查看单个任务）
 
 ## 平台行为

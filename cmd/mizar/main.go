@@ -749,6 +749,8 @@ func main() {
 		taskbook     = flag.String("taskbook", "", "执行任务书（名称或 .md 路径）")
 		taskbookAdd  = flag.String("taskbook-add", "", "把任务书注册为系统定时任务")
 		taskbookDel  = flag.String("taskbook-remove", "", "注销系统定时任务")
+		tbEnable     = flag.String("taskbook-enable", "", "启用任务书（改 enabled: true 并注册到系统调度器）")
+		tbDisable    = flag.String("taskbook-disable", "", "禁用任务书（改 enabled: false 并注销系统调度器）")
 		taskbookDir  = flag.String("taskbook-dir", "", "任务书目录（默认 ~/.mizar/taskbooks）")
 		listTasks    = flag.Bool("tasks", false, "列出任务书、注册状态与最近运行后退出")
 		taskbookShow = flag.String("taskbook-show", "", "查看指定任务的运行记录后退出")
@@ -859,6 +861,27 @@ func main() {
 	}
 	if *taskbookShow != "" {
 		fmt.Print(systask.LogsText(*taskbookShow, 20))
+		return
+	}
+	if *tbEnable != "" || *tbDisable != "" {
+		name, want := *tbEnable, true
+		if *tbDisable != "" {
+			name, want = *tbDisable, false
+		}
+		tb, err := systask.Resolve(*taskbookDir, name)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "读取任务书失败: %v\n", err)
+			os.Exit(1)
+		}
+		if err := systask.SetEnabled(tb, want, ""); err != nil {
+			fmt.Fprintf(os.Stderr, "切换启用状态失败: %v\n", err)
+			os.Exit(1)
+		}
+		if want {
+			fmt.Printf("✓ 已启用 %s（enabled: true 且已注册到 %s）\n", tb.Name, systask.NewBackend().Name())
+		} else {
+			fmt.Printf("✓ 已禁用 %s（enabled: false 且已从 %s 注销）\n", tb.Name, systask.NewBackend().Name())
+		}
 		return
 	}
 	if *taskbookAdd != "" || *taskbookDel != "" {
@@ -2098,9 +2121,33 @@ func main() {
 	})
 	// 注入 /tasks 命令：任务书 + 系统定时注册状态 + 最近运行
 	a.Commands.Register(agent.Command{
-		Name:        "tasks",
-		Description: "查看任务书、系统定时注册状态与最近运行（/tasks [名称] 查看某任务详情）",
+		Name: "tasks",
+		Description: "查看/管理任务书（/tasks 列出 ｜ /tasks <名> 看运行记录 ｜ " +
+			"/tasks enable <名> 启用并注册 ｜ /tasks disable <名> 禁用并注销）",
 		Run: func(args string) (string, error) {
+			fields := strings.Fields(strings.TrimSpace(args))
+			if len(fields) >= 2 {
+				switch strings.ToLower(fields[0]) {
+				case "enable", "on", "启用":
+					tb, err := systask.Resolve(*taskbookDir, fields[1])
+					if err != nil {
+						return "", err
+					}
+					if err := systask.SetEnabled(tb, true, ""); err != nil {
+						return "", err
+					}
+					return fmt.Sprintf("✓ 已启用 %s（enabled: true，已注册到 %s）", tb.Name, systask.NewBackend().Name()), nil
+				case "disable", "off", "禁用":
+					tb, err := systask.Resolve(*taskbookDir, fields[1])
+					if err != nil {
+						return "", err
+					}
+					if err := systask.SetEnabled(tb, false, ""); err != nil {
+						return "", err
+					}
+					return fmt.Sprintf("✓ 已禁用 %s（enabled: false，已从 %s 注销）", tb.Name, systask.NewBackend().Name()), nil
+				}
+			}
 			if name := strings.TrimSpace(args); name != "" {
 				return systask.LogsText(name, 20), nil
 			}

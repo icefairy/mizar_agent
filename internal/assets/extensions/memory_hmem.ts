@@ -1,3 +1,4 @@
+// @version 1.0.0
 /**
  * Mizar 记忆插件 (mizar-memory) — HMEM 服务端版
  *

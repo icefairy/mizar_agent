@@ -181,11 +181,13 @@ func RenderOverview(books []*TaskBook, registered map[string]bool) string {
 		if registered != nil && registered[b.Name] {
 			state = "已注册"
 		}
-		enabled := ""
+		// 启用/禁用显式标出来：以前只写 "(disabled)"，一眼看不出「已注册但被禁用」
+		// 和「没注册」的区别（这两种的处理动作完全不同）。
+		enabled := "启用"
 		if !b.Enabled {
-			enabled = " (disabled)"
+			enabled = "禁用"
 		}
-		sb.WriteString(fmt.Sprintf("  %-16s %-18s %-8s%s\n", b.Name, b.Spec.String(), state, enabled))
+		sb.WriteString(fmt.Sprintf("  %-16s %-18s %-8s %s\n", b.Name, b.Spec.String(), enabled, state))
 		if r := LatestRun(b.Name); r != nil {
 			sb.WriteString(fmt.Sprintf("      最近: %s %s %s\n",
 				r.StartedAt.Format("2006-01-02 15:04"), statusMark(*r), duration(*r)))

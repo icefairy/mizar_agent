@@ -1,4 +1,5 @@
 // pc_use.ts — Windows 桌面自动化插件（PC use）
+// @version 1.0.0
 // 内置示例：把底层 pc_* host 函数组合成一个高层工具，供 agent 直接调用。
 // 仅 Windows 构建可用；其他平台返回结构化错误。
 

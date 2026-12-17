@@ -1,3 +1,4 @@
+// @version 1.0.0
 /**
  * Mizar 记忆插件 (mizar-memory) — 自托管 SQLite 版
  *

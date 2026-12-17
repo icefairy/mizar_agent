@@ -115,7 +115,11 @@ func listPlugins(pm *plugins.Manager) string {
 		} else if !loaded[f] {
 			status = "⚠️ 未加载（加载失败？）"
 		}
-		fmt.Fprintf(&sb, "  %s %s\n", status, f)
+		ver := pm.PluginVersion(f)
+		if ver == "" {
+			ver = "-"
+		}
+		fmt.Fprintf(&sb, "  %s %-22s v%s\n", status, f, ver)
 	}
 	sb.WriteString("\n子命令: enable <名> · disable <名> · reload · info <名>")
 	return sb.String()
@@ -187,7 +191,11 @@ func pluginInfo(pm *plugins.Manager, arg string) (string, error) {
 	sort.Strings(cmds)
 
 	var sb strings.Builder
-	fmt.Fprintf(&sb, "%s  %s\n", status, name)
+	ver := pm.PluginVersion(name)
+	if ver == "" {
+		ver = "（未标注 @version）"
+	}
+	fmt.Fprintf(&sb, "%s  %s  v%s\n", status, name, ver)
 	if len(tools) > 0 {
 		fmt.Fprintf(&sb, "  工具 %d: %s\n", len(tools), strings.Join(tools, ", "))
 	} else {

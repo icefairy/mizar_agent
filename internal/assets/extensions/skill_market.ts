@@ -1,4 +1,5 @@
 // skill_market.ts — 云技能市场接入（SkillHub，公开免鉴权；搜索 / 详情 / 安装）
+// @version 1.0.0
 //
 // 数据源：https://api.skillhub.cn（公开技能市场，无需登录）
 //   搜索   GET /api/v1/search?q=&limit=

@@ -277,6 +277,16 @@ export function plugin_cleanup(): void {
 - **删除自动卸载**：插件文件消失 → `plugin_cleanup` + 注销全部工具/命令/hook/HTTP server（无幽灵插件）
 - **无钩子兼容**：插件不导出这两个函数完全不受影响（Has 探测跳过）
 
+### 3.8.1 插件版本号（`@version`）
+
+插件源码前 40 行里写一行 `// @version x.y.z`，`/plugins` 与 `/plugins info <名>`
+就会显示它（没写显示 `-`，不编造）。解析在 `internal/plugins/version.go`
+（`ParsePluginVersion` / `Manager.PluginVersion`），扫描窗口限定文件头部，
+免得把代码字符串里的 `@version` 误当元数据。
+
+为什么要：插件热重载很频繁，用户最常问「我改的那版生效了吗」「这台机器上装的是哪个版本」
+——没有版本号只能靠 diff 猜。内置插件（`internal/assets/extensions/*.ts`）都带了 `@version 1.0.0`。
+
 ### 3.9 网络能力（v1.3+）
 
 插件可直接开网络服务/连外部服务，做分布式互联：

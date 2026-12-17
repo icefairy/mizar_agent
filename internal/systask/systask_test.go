@@ -330,3 +330,54 @@ func TestCommandForCarriesProfile(t *testing.T) {
 		t.Fatalf("默认 profile 不该带 MIZAR_PROFILE: %s", cmd2)
 	}
 }
+
+// 启用/禁用：改 frontmatter 的 enabled 行（已有则替换、没有则插入），且不破坏正文。
+func TestSetEnabledWritesFrontmatter(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "t1.md")
+	body := "---\nname: t1\nschedule: daily 09:00\n---\n正文内容\n"
+	if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	tb, err := LoadTaskBook(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !tb.Enabled {
+		t.Fatal("默认应启用")
+	}
+	// 禁用：应插入 enabled: false，且正文不变
+	if err := SetEnabled(tb, false, ""); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := os.ReadFile(p)
+	if !strings.Contains(string(raw), "enabled: false") || !strings.Contains(string(raw), "正文内容") {
+		t.Fatalf("禁用后文件不对: %s", raw)
+	}
+	if tb.Enabled {
+		t.Fatal("内存态应同步为禁用")
+	}
+	// 再启用：应替换那一行而不是再插一行
+	if err := SetEnabled(tb, true, ""); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ = os.ReadFile(p)
+	if strings.Count(string(raw), "enabled:") != 1 {
+		t.Fatalf("enabled 行应只有一条: %s", raw)
+	}
+	if !strings.Contains(string(raw), "enabled: true") {
+		t.Fatalf("应写成 enabled: true: %s", raw)
+	}
+}
+
+// 没有 frontmatter 的任务书不能被「设 enabled」静默改坏。
+func TestSetEnabledNeedsFrontmatter(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "bad.md")
+	if err := os.WriteFile(p, []byte("没有 frontmatter\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeEnabled(p, false); err == nil {
+		t.Fatal("没有 frontmatter 应报错")
+	}
+}

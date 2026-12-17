@@ -1,4 +1,5 @@
 // db.ts — 数据库操作插件（内置通用版）
+// @version 1.0.0
 /**
  * 支持 PostgreSQL / MySQL / SQLite 的常用增删改查。
  * 连接信息由用户或其他技能提供（保存在 ~/.mizar/db_connections.json，或按需直接传 dsn）。
