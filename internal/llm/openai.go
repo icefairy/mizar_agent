@@ -1138,6 +1138,9 @@ func (o *OpenAI) streamCoreCtx(ctx context.Context, req *chatReq, wrapReply bool
 	toolCalls := map[int]*toolCall{} // index → 累积中的工具调用
 	var toolOrder []int
 	var lastFinishReason string
+	// respond 工具调用的参数正文也要流式透传（否则 UI/IM 收不到增量，
+	// 只能在整轮结束时一次性弹出）。见 respond_stream.go。
+	respondStreams := map[int]*respondStream{}
 
 	br := bufio.NewReader(resp.Body)
 	var chunks int
@@ -1211,6 +1214,25 @@ func (o *OpenAI) streamCoreCtx(ctx context.Context, req *chatReq, wrapReply bool
 				merged.Function.Name = tc.Function.Name
 			}
 			merged.Function.Arguments += tc.Function.Arguments
+			// respond 工具的文字就是最终答复：参数正文照常流式透传，
+			// 否则 UI/IM 在本步收不到任何增量（整段回答结束时才弹出）。
+			if merged.Function.Name == "respond" {
+				rs := respondStreams[tc.Index]
+				if rs == nil {
+					rs = &respondStream{}
+					respondStreams[tc.Index] = rs
+				}
+				if inc := rs.feed(merged.Function.Arguments); inc != "" && onToken != nil {
+					onToken(agent.StreamDelta{Content: inc})
+				}
+			}
+		}
+	}
+
+	// respond 的透传收尾：闭合协议 JSON，下游提取器才能拿到最后一段文本。
+	for _, rs := range respondStreams {
+		if tail := rs.finish(); tail != "" && onToken != nil {
+			onToken(agent.StreamDelta{Content: tail})
 		}
 	}
 

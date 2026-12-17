@@ -428,6 +428,8 @@ func (o *OpenAI) streamResponsesCtx(ctx context.Context, req *chatReq, wrapReply
 	var toolOrder []string
 	var finalTools []toolCall
 	var lastFinish string
+	// respond 工具调用的参数正文也要流式透传（同 openai.go 的 chat 路径）。
+	respondStreams := map[string]*respondStream{}
 	var lastUsage *agent.Usage
 
 	br := bufio.NewReader(resp.Body)
@@ -497,10 +499,30 @@ func (o *OpenAI) streamResponsesCtx(ctx context.Context, req *chatReq, wrapReply
 		case "response.function_call_arguments.delta":
 			if tc, ok := toolByItem[ev.ItemID]; ok && ev.Delta != "" {
 				tc.Function.Arguments += ev.Delta
+				if tc.Function.Name == "respond" {
+					rs := respondStreams[ev.ItemID]
+					if rs == nil {
+						rs = &respondStream{}
+						respondStreams[ev.ItemID] = rs
+					}
+					if inc := rs.feed(tc.Function.Arguments); inc != "" && onToken != nil {
+						onToken(agent.StreamDelta{Content: inc})
+					}
+				}
 			}
 		case "response.function_call_arguments.done":
 			if tc, ok := toolByItem[ev.ItemID]; ok && ev.Arguments != "" {
 				tc.Function.Arguments = ev.Arguments
+				if tc.Function.Name == "respond" {
+					rs := respondStreams[ev.ItemID]
+					if rs == nil {
+						rs = &respondStream{}
+						respondStreams[ev.ItemID] = rs
+					}
+					if inc := rs.feed(tc.Function.Arguments); inc != "" && onToken != nil {
+						onToken(agent.StreamDelta{Content: inc})
+					}
+				}
 			}
 		case "response.output_item.done":
 			if ev.Item != nil {
@@ -566,6 +588,12 @@ func (o *OpenAI) streamResponsesCtx(ctx context.Context, req *chatReq, wrapReply
 			if tc := toolByItem[id]; tc != nil {
 				tcs = append(tcs, *tc)
 			}
+		}
+	}
+	// respond 透传收尾：闭合协议 JSON，下游提取器才能拿到最后一段文本。
+	for _, rs := range respondStreams {
+		if tail := rs.finish(); tail != "" && onToken != nil {
+			onToken(agent.StreamDelta{Content: tail})
 		}
 	}
 	if lastUsage != nil {
