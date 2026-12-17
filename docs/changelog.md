@@ -307,6 +307,38 @@ Agent 自己压缩/裁剪 → 但**裁剪成果只活在本次 Run 的局部 msg
 `TestSystemPromptAdmissionFrozenPrefix` 等；`TestAgentPromptContainsBothModes` 改为断言
 模式段在 volatile、不在 system。
 
+## [未发布] — 2026-12-17 后台复盘：项目技能名规范化（补 project- 前缀 / 补 frontmatter / 对话推断项目）
+
+**问题**（网关从家目录启动时）：webui 里提示「已沉淀 技能 pinyincraft」——没有 `project-`
+前缀，正文也没有 frontmatter。
+
+- **根因**：网关从 `/root` 启动且 `gateway.json` 没配 `workdir`，`WorkDir` 就是家目录，
+  `projectSkillName()` 因 `isHomeLikeDir()` 返回空串 → 复盘提示词里**没有**「本项目技能名」，
+  模型自己起名 `pinyincraft`；写盘时也不校验名字、不补 frontmatter。
+- **后果**：① 不是项目技能 → 不参与 `CurrentProject` 隔离，任何会话都可能被召回；
+  ② 缺 frontmatter → `parseSkill` 退化用首个 `#` 标题当名字（`/skills` 里显示
+  "PinyinCraft project notes"）、triggers 丢失，项目名召回失效。
+
+**修复**（`internal/agent/background_review.go`）：
+
+- `reviewProject()`：`WorkDir` 可用就用它；是家目录/为空时，**从本轮对话文本推断**项目——
+  扫绝对路径、逐级向上找最近的「项目根」（`.git` / `go.mod` / `package.json` / `pyproject.toml` /
+  `Cargo.toml` / `pom.xml`），按出现次数取最多的那个（`projectFromConversation`）。
+- `normalizeSkillName()`：技能名一律 slug 化（顺带堵住 `../evil` 路径穿越）；本轮归属某项目
+  且模型给的名字正是项目 slug（或以其打头，如 "PinyinCraft project notes"）→ 自动补
+  `project-` 前缀。非 ASCII 名 slug 成 `unnamed` 的拒写。
+- `ensureSkillFrontmatter()`：缺 frontmatter 时自动补 `name` / `description` / `triggers`；
+  已有 frontmatter 但缺 `name` 时补一行，其余原样不动。
+- `writeSkill()` 返回**实际落盘名**，UI 提示据此显示（不再复述模型嘴上说的名字）。
+- 复盘 system prompt 补两条硬规则：项目技能名照抄（不许省前缀）、正文必须带 frontmatter。
+- 触发词的父目录名加过滤：纯数字（`t.TempDir()` 的 `/001`）或短于 3 字符的不当触发词。
+
+顺带把 dev profile 里已写歪的那条 `pinyincraft` 改名成 `project-pinyincraft` 并补上
+frontmatter（`name`/`description`/`triggers: [pinyincraft, 拼音, …]`）。
+
+测试：`internal/agent/background_review_skillname_test.go`（名字归一化、frontmatter 补齐、
+路径穿越、从对话推断项目、全链路落盘名与提示一致）。
+
 ## [未发布] — 2026-12-17 网关 `/restart`：远程重启让原地更新的二进制生效（探测 supervisor/systemd/裸进程）
 
 常驻网关换二进制后不重启还是旧代码；以前只能 SSH 上去敲 `supervisorctl`。现在 IM 里一条

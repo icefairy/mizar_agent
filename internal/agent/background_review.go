@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -209,8 +210,15 @@ func (br *BackgroundReview) triggerReview(convID, lastResponse string, msgs []Me
 	}
 	// 时间闸已上移到 tryStartReview 统一判定（轮次/技能/显式 Force 共用同一闸）。
 
+	// 本轮归属的项目：优先 cfg.WorkDir，其次从对话里推断实际在操作的仓库。
+	// 网关常从 /root 启动（WorkDir 是家目录），此前 projectSkillName() 返回空 →
+	// 提示词里没有项目技能名，模型自己起个 "pinyincraft"，写出来的技能既没有
+	// project- 前缀（不受项目隔离、跨项目乱召回）、正文也缺 frontmatter。
+	convText := conversationText(lastResponse, msgs)
+	projDir, projSkill := br.reviewProject(convText)
+
 	// 构建 review prompt
-	reviewPrompt := br.buildReviewPrompt(lastResponse, msgs)
+	reviewPrompt := br.buildReviewPromptFor(projDir, projSkill, lastResponse, msgs)
 	reply, err := br.cfg.AuxLLM.Chat([]Message{
 		{Role: RoleSystem, Content: buildReviewSystemPrompt()},
 		{Role: RoleUser, Content: reviewPrompt},
@@ -230,8 +238,13 @@ func (br *BackgroundReview) triggerReview(convID, lastResponse string, msgs []Me
 	// new_skill：只在不存在时创建，避免把别人（或自己上次）写的内容冲掉。
 	var wrote []string
 	if result.NewSkill != "" {
-		br.writeSkill(result.NewSkillName, result.NewSkill, result.Action == "update_skill")
-		wrote = append(wrote, "技能 "+result.NewSkillName)
+		name := normalizeSkillName(result.NewSkillName, projSkill)
+		if name != "" {
+			body := ensureSkillFrontmatter(name, projDir, br.triggersFor(projDir), result.NewSkill)
+			if written := br.writeSkill(name, body, result.Action == "update_skill"); written != "" {
+				wrote = append(wrote, "技能 "+written) // 报实际落盘名，而不是模型嘴上说的
+			}
+		}
 	}
 	if result.MemoryEntry != "" {
 		br.writeMemory(result.MemoryEntry)
@@ -247,20 +260,27 @@ func (br *BackgroundReview) triggerReview(convID, lastResponse string, msgs []Me
 }
 
 func (br *BackgroundReview) buildReviewPrompt(lastResponse string, msgs []Message) string {
+	dir, skill := br.reviewProject(conversationText(lastResponse, msgs))
+	return br.buildReviewPromptFor(dir, skill, lastResponse, msgs)
+}
+
+// buildReviewPromptFor 拼复盘提示词。dir/skill 是本轮归属的项目目录与项目技能名
+// （空表示「不在任何项目里」，此时只允许沉淀通用技能）。
+func (br *BackgroundReview) buildReviewPromptFor(projDir, projSkill, lastResponse string, msgs []Message) string {
 	var sb strings.Builder
 
 	// 项目上下文：告诉模型「你在哪个项目里干活」以及该项目的技能叫什么。
 	// 这是「聊过一个项目 → 沉淀成技能 → 下次加载即恢复记忆」的关键。
-	if name := br.projectSkillName(); name != "" {
-		sb.WriteString("当前工作目录（项目）：" + br.cfg.WorkDir + "\n")
-		sb.WriteString("本项目对应的技能名：**" + name + "**\n\n")
-		if body := br.readProjectSkill(name); body != "" {
+	if projSkill != "" {
+		sb.WriteString("当前工作目录（项目）：" + projDir + "\n")
+		sb.WriteString("本项目对应的技能名：**" + projSkill + "**\n\n")
+		if body := br.readProjectSkill(projSkill); body != "" {
 			sb.WriteString("该技能当前内容（请在其基础上**增量更新**，不要丢掉已有内容）：\n```markdown\n")
 			sb.WriteString(truncate(body, 2000))
 			sb.WriteString("\n```\n\n")
 		} else {
 			sb.WriteString("（该技能尚不存在——如果这轮确实产生了项目相关的可复用知识，就创建它）\n")
-			if trs := br.projectSkillTriggers(); len(trs) > 0 {
+			if trs := br.triggersFor(projDir); len(trs) > 0 {
 				sb.WriteString("创建时 frontmatter 请写 `triggers: [" + strings.Join(trs, ", ") + "]`，")
 				sb.WriteString("这样用户以后提到项目名时这条技能能被检索召回。\n")
 			}
@@ -284,6 +304,195 @@ func (br *BackgroundReview) buildReviewPrompt(lastResponse string, msgs []Messag
 	return sb.String()
 }
 
+// conversationText 把本轮回复 + 对话上下文拼成一段文本，供「从对话里推断项目」用。
+func conversationText(lastResponse string, msgs []Message) string {
+	var sb strings.Builder
+	sb.WriteString(lastResponse)
+	sb.WriteString("\n")
+	start := len(msgs) - 8
+	if start < 0 {
+		start = 0
+	}
+	for _, m := range msgs[start:] {
+		sb.WriteString(m.Content)
+		sb.WriteString("\n")
+	}
+	return sb.String()
+}
+
+// normalizeSkillName 把模型给的技能名归一化：
+//   - slug 化（小写、非字母数字转 '-'）——顺带堵住 "../evil" 这类路径穿越
+//   - 若本轮归属某个项目、且模型给的名字正是该项目的 slug（少了 project- 前缀），
+//     自动补前缀：模型被要求用 project-xxx，但偶尔会自作主张只写 xxx，这样产出的
+//     技能不会被当成项目技能（不受 CurrentProject 隔离，还会跨项目误召回）。
+//
+// projSkill 为空（不在项目里）时只做 slug 化。
+func normalizeSkillName(name, projSkill string) string {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return ""
+	}
+	slug := sanitizeSkillSlug(name)
+	if slug == "" || slug == "unnamed" {
+		// 纯非 ASCII 名字（如「拼音项目」）：slug 退化成 unnamed，别拿它当目录名
+		return ""
+	}
+	if projSkill != "" && slug != projSkill {
+		// 模型有时写成项目名本身（pinyincraft）或项目名开头的长长名字
+		// （"PinyinCraft project notes"）——都归到该项目的项目技能下。
+		if kw := strings.TrimPrefix(projSkill, projectPrefixOf(projSkill)); kw != "" &&
+			(slug == kw || strings.HasPrefix(slug, kw+"-")) {
+			return projSkill
+		}
+	}
+	return slug
+}
+
+func projectPrefixOf(projSkill string) string {
+	if strings.HasPrefix(projSkill, "project-") {
+		return "project-"
+	}
+	if i := strings.Index(projSkill, "-"); i > 0 {
+		return projSkill[:i+1]
+	}
+	return ""
+}
+
+// ensureSkillFrontmatter 确保写盘内容带 frontmatter（name/description/triggers）。
+//
+// 为什么不靠模型自觉：缺 frontmatter 时 skills.parseSkill 会退化成「用第一个 #
+// 标题当技能名」，于是 /skills 里显示成 "PinyinCraft project notes" 而不是
+// 目录名，triggers 也丢了（项目技能无法按项目名召回）。
+func ensureSkillFrontmatter(name, projDir string, triggers []string, body string) string {
+	body = strings.TrimSpace(body)
+	if body == "" {
+		return ""
+	}
+	lines := strings.Split(body, "\n")
+	if len(lines) > 0 && strings.TrimSpace(lines[0]) == "---" {
+		// 已有 frontmatter：补齐缺失的 name（避免 body 里 name 写成标题）
+		for i := 1; i < len(lines); i++ {
+			if strings.TrimSpace(lines[i]) == "---" {
+				inner := strings.Join(lines[1:i], "\n")
+				if strings.Contains(inner, "name:") {
+					return body
+				}
+				return strings.Join(append([]string{lines[0], "name: " + name}, lines[1:]...), "\n")
+			}
+		}
+		// 未闭合的 frontmatter：原样返回（交给 parseSkill 报错，不擅自改写模型内容）
+		return body
+	}
+	desc := name
+	for _, l := range lines {
+		if t := strings.TrimSpace(strings.TrimLeft(l, "#")); strings.HasPrefix(strings.TrimSpace(l), "#") && t != "" {
+			desc = truncate(t, 120)
+			break
+		}
+	}
+	var sb strings.Builder
+	sb.WriteString("---\nname: " + name + "\ndescription: " + desc + "\n")
+	if len(triggers) > 0 {
+		sb.WriteString("triggers: [" + strings.Join(triggers, ", ") + "]\n")
+	}
+	if projDir != "" {
+		sb.WriteString("created_by: agent\n")
+	}
+	sb.WriteString("---\n")
+	sb.WriteString(body)
+	return sb.String()
+}
+
+// reviewProject 返回本轮复盘应归属的项目：目录 + 对应的项目技能名。
+//
+// 优先用 cfg.WorkDir（网关/CLI 的工作目录）；WorkDir 为空或就是家目录时
+// （网关常从 /root 启动，见 isHomeLikeDir），退一步从**本轮对话文本**里推断
+// 实际在操作的仓库路径——否则「/root 里聊 pinyincraft」会被当成「没有项目」，
+// 沉淀出的技能既没 project- 前缀、也不受项目隔离。
+func (br *BackgroundReview) reviewProject(convText string) (dir, skill string) {
+	if d := strings.TrimSpace(br.cfg.WorkDir); d != "" {
+		if skill := br.projectSkillNameFor(d); skill != "" {
+			return filepath.Clean(d), skill
+		}
+	}
+	if d := projectFromConversation(convText); d != "" {
+		return d, br.projectSkillNameFor(d)
+	}
+	return "", ""
+}
+
+// absPathRe 粗匹配绝对路径（/data/codes/pinyincraft/web/app.js）。
+var absPathRe = regexp.MustCompile(`/(?:[A-Za-z0-9_.\-]+/)*[A-Za-z0-9_.\-]+`)
+
+// projectRootMarkers 判定「这个目录是个项目根」的标记文件/目录。
+var projectRootMarkers = []string{".git", "go.mod", "package.json", "pyproject.toml", "Cargo.toml", "pom.xml"}
+
+// isProjectRoot 报告 dir 是否像一个项目根目录。
+func isProjectRoot(dir string) bool {
+	if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
+		return false
+	}
+	for _, m := range projectRootMarkers {
+		if _, err := os.Stat(filepath.Join(dir, m)); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
+// projectFromConversation 从对话文本里推断本轮实际在操作的项目目录。
+//
+// 做法：扫出文本里的绝对路径，逐级往上找最近的「项目根」（.git/go.mod/…），
+// 按出现次数取最多的那个（并列取先出现的）。只读文件系统元数据，不解析内容。
+func projectFromConversation(text string) string {
+	if strings.TrimSpace(text) == "" {
+		return ""
+	}
+	seen := map[string]bool{}
+	counts := map[string]int{}
+	var order []string
+	for _, m := range absPathRe.FindAllString(text, -1) {
+		root := nearestProjectRoot(filepath.Clean(m), seen)
+		if root == "" {
+			continue
+		}
+		if counts[root] == 0 {
+			order = append(order, root)
+		}
+		counts[root]++
+	}
+	best, bestN := "", 0
+	for _, r := range order {
+		if counts[r] > bestN {
+			best, bestN = r, counts[r]
+		}
+	}
+	return best
+}
+
+// nearestProjectRoot 从 p 开始逐级向上找项目根。cache 为本次调用内的判定缓存
+// （值 true=是项目根，false=不是），避免同一目录被反复 stat。
+func nearestProjectRoot(p string, cache map[string]bool) string {
+	for cur := p; cur != "" && cur != "."; cur = filepath.Dir(cur) {
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return "" // 到盘根了
+		}
+		if isRoot, ok := cache[cur]; ok {
+			if isRoot {
+				return cur
+			}
+			continue
+		}
+		isRoot := isProjectRoot(cur)
+		cache[cur] = isRoot
+		if isRoot {
+			return cur
+		}
+	}
+	return ""
+}
+
 // projectSkillTriggers 由 WorkDir 推导项目技能的触发词（项目名 + 路径片段）。
 //
 // 为什么必须自动带：项目技能靠「任务里提到项目名」召回。如果只写 description
@@ -293,7 +502,23 @@ func (br *BackgroundReview) projectSkillTriggers() []string {
 	if br == nil || strings.TrimSpace(br.cfg.WorkDir) == "" {
 		return nil
 	}
-	clean := filepath.Clean(br.cfg.WorkDir)
+	return triggersForDir(br.cfg.WorkDir)
+}
+
+// triggersFor 返回某项目目录的触发词；没有项目则返回 nil。
+func (br *BackgroundReview) triggersFor(dir string) []string {
+	if strings.TrimSpace(dir) == "" {
+		return nil
+	}
+	return triggersForDir(dir)
+}
+
+// triggersForDir 由项目目录推导触发词（目录名 + 非通用的父目录名）。
+func triggersForDir(dir string) []string {
+	if strings.TrimSpace(dir) == "" {
+		return nil
+	}
+	clean := filepath.Clean(dir)
 	seen := map[string]bool{}
 	var out []string
 	add := func(s string) {
@@ -313,6 +538,10 @@ func (br *BackgroundReview) projectSkillTriggers() []string {
 			parent = ""
 			break
 		}
+	}
+	// 纯数字（如 t.TempDir() 的 /tmp/TestX/001）或单字符父目录没有信息量，不当触发词。
+	if parent != "" && (len([]rune(parent)) < 3 || strings.Trim(parent, "0123456789") == "") {
+		parent = ""
 	}
 	add(parent)
 	return out
@@ -341,11 +570,23 @@ func (br *BackgroundReview) projectSkillName() string {
 	if br == nil || strings.TrimSpace(br.cfg.WorkDir) == "" || isHomeLikeDir(br.cfg.WorkDir) {
 		return ""
 	}
-	base := filepath.Base(filepath.Clean(br.cfg.WorkDir))
+	return br.projectSkillNameFor(br.cfg.WorkDir)
+}
+
+// projectSkillNameFor 由任意目录推导项目技能名（不要求它是 cfg.WorkDir）。
+// 家目录/空/盘根返回空串。
+func (br *BackgroundReview) projectSkillNameFor(dir string) string {
+	if strings.TrimSpace(dir) == "" || isHomeLikeDir(dir) {
+		return ""
+	}
+	base := filepath.Base(filepath.Clean(dir))
 	if base == "." || base == string(filepath.Separator) || base == "" {
 		return ""
 	}
-	prefix := br.cfg.ProjectSkillPrefix
+	prefix := ""
+	if br != nil {
+		prefix = br.cfg.ProjectSkillPrefix
+	}
 	if prefix == "" {
 		prefix = "project-"
 	}
@@ -415,6 +656,10 @@ PROJECT SKILLS (highest priority when a project is in play):
 
 Rules:
 - "new_skill" must be a general procedure, not a one-time task result.
+- When the prompt names a project skill, ALWAYS use exactly that name (keep its "project-" prefix) —
+  never shorten it to the bare project name.
+- Every skill body must start with a YAML frontmatter block: a --- line, then name: <skill name>,
+  description: <one line>, triggers: [..], then a closing --- line.
 - "memory" must be a factual statement, not a plan or goal; one fact per entry.
 - Never fabricate skills or memories that weren't clearly demonstrated in the conversation.
 - If the session produced nothing durable, reply "nothing" — a wrong note misleads every future session.`
@@ -456,28 +701,33 @@ func parseReviewResult(text string) (struct {
 	}, nil
 }
 
-// writeSkill 写技能文件。
+// writeSkill 写技能文件，返回实际落盘的技能名（空=没写）。
+//
+// 名称在写盘前经过 normalizeSkillName（slug 化 + 项目前缀兜底），因此即使模型
+// 给了 "../evil" 或少了 project- 前缀的名字，也不会写飞或写出「假通用技能」。
 //
 // overwrite=false（new_skill）：目标已存在则**跳过**——后台复盘不该覆盖已有内容
 // （可能是用户手写的、或上一轮更完整的版本）。
 // overwrite=true（update_skill）：模型已按要求做过合并，整份写回。
-func (br *BackgroundReview) writeSkill(name, body string, overwrite bool) {
+func (br *BackgroundReview) writeSkill(name, body string, overwrite bool) string {
+	name = normalizeSkillName(name, "")
 	if name == "" || body == "" || br.cfg.SkillsDir == "" {
-		return
+		return ""
 	}
 	dir := filepath.Join(br.cfg.SkillsDir, name)
 	path := filepath.Join(dir, "SKILL.md")
 	if !overwrite {
 		if _, err := os.Stat(path); err == nil {
-			return // 已存在，保留原样
+			return "" // 已存在，保留原样
 		}
 	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return
+		return ""
 	}
 	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
-		return
+		return ""
 	}
+	return name
 }
 
 // writeNewSkill 兼容旧调用点（等价于 writeSkill(..., false)）。
