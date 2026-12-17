@@ -758,6 +758,9 @@ func main() {
 		gwScan     = flag.Bool("gw-scan", false, "扫码创建飞书自建应用并把凭据写进网关配置，然后退出")
 		gwScanName = flag.String("gw-scan-name", "Mizar", "扫码建应用时预填的应用名")
 		gwProbe    = flag.Bool("gw-probe", false, "只做一次凭据/连通性自检后退出（配合 -gateway 排障）")
+		gwSend     = flag.String("gw-send", "", "发一条消息到 IM 后退出（文本或 -；配合 -gw-to 指定会话）")
+		gwTo       = flag.String("gw-to", "", "投递目标 chat_id（-gw-send 用；空=gateway.json 的 feishu.home_channel）")
+		gwChats    = flag.Bool("gw-chats", false, "列出已知的飞书 chat_id（写任务书 notify 时用）后退出")
 	)
 	// 兼容别名：-server → -serve（Go flag 无别名机制，解析前替换）
 	// 避免用户拼写 -server 时直接 flag 报错
@@ -781,6 +784,57 @@ func main() {
 			os.Exit(1)
 		}
 		fmt.Println(out)
+		return
+	}
+
+	if *gwSend != "" || *gwChats {
+		gwcPath := *gwConfig
+		if gwcPath == "" {
+			gwcPath = gateway.Path()
+		}
+		if *gwChats {
+			home, chats, err := gateway.KnownChats(gwcPath)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "\n❌ 读取网关配置失败: %v\n", err)
+				os.Exit(1)
+			}
+			fmt.Printf("配置: %s\n", gwcPath)
+			if home != "" {
+				fmt.Printf("  默认投递（feishu.home_channel）: %s\n", home)
+			} else {
+				fmt.Println("  （未配置 feishu.home_channel）")
+			}
+			if len(chats) == 0 {
+				fmt.Println("  （还没有会话记录：在飞书里给机器人发一句话、或发 /id 就能拿到 chat_id）")
+			}
+			for _, c := range chats {
+				fmt.Printf("  %-50s %s\n", c.ChatID, c.ChatType)
+			}
+			return
+		}
+		text := *gwSend
+		if text == "-" {
+			b, err := io.ReadAll(os.Stdin)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "\n❌ 读 stdin 失败: %v\n", err)
+				os.Exit(1)
+			}
+			text = string(b)
+		}
+		s, err := gateway.NewSender(gwcPath)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "\n❌ %v\n", err)
+			os.Exit(1)
+		}
+		chat := *gwTo
+		if chat == "" {
+			chat = s.HomeChannel()
+		}
+		if err := s.Send(chat, text); err != nil {
+			fmt.Fprintf(os.Stderr, "\n❌ 发送失败: %v\n", err)
+			os.Exit(1)
+		}
+		fmt.Printf("✓ 已发送（%d 字）\n", len([]rune(text)))
 		return
 	}
 
@@ -1971,6 +2025,8 @@ func main() {
 	for _, t := range builtins.TaskbookTools(*taskbookDir) {
 		pm.RegisterBuiltin(t)
 	}
+	// IM 主动发送：用 gateway.json 的飞书凭据直接发消息（不依赖常驻网关进程）
+	pm.RegisterBuiltin(builtins.IMSendTool(""))
 	// 会话标题缓存
 	// 必须传展开后的 sessAbs：*sessDir 的 flag 默认值是字面量 "~/.mizar/sessions"，
 	// 直接用会把它当相对路径，titles.json 被写进 <工作目录>/~/.mizar/sessions/。
@@ -3738,6 +3794,7 @@ exit 2 = 拒绝（stderr 作为原因）；其它非零/超时 = 记日志放行
 			if runRec != nil {
 				_ = systask.FinishRun(runRec, reply, runTrace, err)
 			}
+			notifyTaskbook(taskBook, "", err, *gwConfig)
 			log.Fatalf("执行失败: %v", err)
 		}
 		if runRec != nil {
@@ -3747,6 +3804,7 @@ exit 2 = 拒绝（stderr 作为原因）；其它非零/超时 = 记日志放行
 				log.Printf("任务记录已保存: %s", filepath.Join(systask.RunsDir(), taskBook.Name, runRec.ID+".json"))
 			}
 		}
+		notifyTaskbook(taskBook, reply, nil, *gwConfig)
 		fmt.Println("\n=== 最终回答 ===")
 		fmt.Println(reply)
 		if *sessionID != "" {

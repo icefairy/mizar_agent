@@ -185,3 +185,28 @@ func TestRenderOverview(t *testing.T) {
 		t.Fatalf("overview: %s", out)
 	}
 }
+
+// notify / notify_config 是任务书「跑完推飞书」的两个字段。
+func TestParseTaskBookNotify(t *testing.T) {
+	body := "---\nschedule: daily 09:00\nnotify: oc_abc123\nnotify_config: ~/other/.mizar/gateway.json\n---\n做点事\n"
+	tb, err := ParseTaskBook("/tmp/n.md", []byte(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tb.Notify != "oc_abc123" {
+		t.Fatalf("notify 应解析出来: %q", tb.Notify)
+	}
+	if tb.NotifyConfig == "" || strings.HasPrefix(tb.NotifyConfig, "~") {
+		t.Fatalf("notify_config 应展开 ~: %q", tb.NotifyConfig)
+	}
+}
+
+func TestParseTaskBookNotifyOptional(t *testing.T) {
+	tb, err := ParseTaskBook("/tmp/n.md", []byte("---\nschedule: daily 09:00\n---\nx\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tb.Notify != "" || tb.NotifyConfig != "" {
+		t.Fatalf("不写 notify 时应为空: %+v", tb)
+	}
+}

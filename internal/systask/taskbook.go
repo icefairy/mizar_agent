@@ -24,9 +24,15 @@ type TaskBook struct {
 	Workdir  string
 	Model    string
 	Enabled  bool
-	Prompt   string
-	Path     string
-	Spec     Spec
+	// Notify 跑完后把结果推到哪个 IM 会话（飞书 chat_id，oc_ 开头）。
+	// 空=不推送。凭据取自本进程的 gateway.json（见 NotifyConfig）。
+	Notify string
+	// NotifyConfig 指定用哪份网关配置发（空=默认 ~/.mizar/gateway.json）。
+	// 多实例场景：填另一个 HOME 下的 gateway.json 就能从那个机器人发出去。
+	NotifyConfig string
+	Prompt       string
+	Path         string
+	Spec         Spec
 }
 
 var nameRe = regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
@@ -59,6 +65,10 @@ func ParseTaskBook(path string, data []byte) (*TaskBook, error) {
 			tb.Workdir = strings.TrimSpace(v)
 		case "model":
 			tb.Model = strings.TrimSpace(v)
+		case "notify":
+			tb.Notify = strings.TrimSpace(v)
+		case "notify_config", "notify-config":
+			tb.NotifyConfig = strings.TrimSpace(v)
 		case "enabled":
 			switch strings.ToLower(strings.TrimSpace(v)) {
 			case "false", "no", "off", "0":
@@ -86,6 +96,9 @@ func ParseTaskBook(path string, data []byte) (*TaskBook, error) {
 	tb.Spec = spec
 	if tb.Workdir != "" {
 		tb.Workdir = expandHome(tb.Workdir)
+	}
+	if tb.NotifyConfig != "" {
+		tb.NotifyConfig = expandHome(tb.NotifyConfig)
 	}
 	return tb, nil
 }

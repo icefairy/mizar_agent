@@ -22,11 +22,67 @@ schedule: daily 09:00       # 必填，见下方写法
 workdir: ~/work/repo        # 可选，执行前切换目录
 model: deepseek-flash    # 可选，覆盖默认模型
 enabled: true               # 可选，false 时不参与注册
+notify: oc_xxx              # 可选，跑完把结果推到这个飞书会话（见下节）
+notify_config: ~/b/.mizar/gateway.json  # 可选，换另一个机器人的凭据
 ---
 检查昨天的 CI 结果，汇总失败用例，并把报告写到 reports/daily.md。
 ```
 
 固定正文部分是交给 Agent 的完整任务内容（等同于 `-task`）。
+
+## 跑完推到飞书（notify）
+
+无人值守的任务书跑完只能看 `taskruns/` 里的记录，所以支持把结果推到 IM：
+
+```markdown
+---
+schedule: daily 09:00
+notify: oc_231dcd30f4caad2137198aab2e46ca7c
+---
+汇总昨天的 CI 结果。
+```
+
+- `notify` 填**飞书 chat_id**（`oc_` 开头）。也可以写 `home` / `default`，
+  表示用 `gateway.json` 的 `feishu.home_channel`。
+- **不需要常驻的 `mizar -gateway` 在线**：任务书是 cron 拉起的短命进程，
+  发消息只需要 `app_id/app_secret`，直接调飞书开放平台（`gateway.Sender`）。
+- 推的内容：成功 = 最终回答全文（markdown 会渲染，超长自动 `(i/n)` 分块）；
+  失败 = `⚠️ 任务 <name> 执行失败` + 错误信息；回答为空 = `✅ 已跑完（无输出）`。
+- 推送失败只记日志，不影响任务本身（记录仍在 `~/.mizar/taskruns/`）。
+
+### 多机器人 / 多实例怎么定位
+
+「发给哪个机器人」和「发到哪个会话」是两件事，各由一个东西决定：
+
+| 维度 | 由什么决定 |
+|---|---|
+| 哪个机器人（哪份**凭据**） | 读哪份 `gateway.json`：默认 `~/.mizar/gateway.json`，可用 `notify_config` 指到别处（如另一个 HOME 下的 `~/b/.mizar/gateway.json`） |
+| 哪个会话 | `notify` 里的 `chat_id`（同一个机器人可以在很多会话里） |
+
+多实例（每个实例一个 `HOME`）时，把任务书放进**那个 HOME** 的
+`~/.mizar/taskbooks/` 即可，cron 拉起时自然读那个 HOME 的凭据；
+若两个实例共用一个 HOME、只想换机器人发，就用 `notify_config`。
+
+**怎么查 chat_id**：
+
+```bash
+mizar -gw-chats                       # 列 gateway.json 的 home_channel + 会话索引里的 chat_id
+mizar -gw-send "测试" -gw-to oc_xxx   # 试发一条（-gw-to 省略=发 home_channel）
+mizar -gw-send - -gw-to oc_xxx < a.md # 从 stdin 读正文
+```
+
+也可以在飞书里给机器人发 `/id`，它会回「会话 id + chat id + 你的 user id」。
+
+### 任务中途主动发消息
+
+任务本身想在中途就发点什么（进度、告警），用内置工具 `im_send`：
+
+```
+im_send {"text": "...", "chat_id": "oc_xxx", "config": "~/b/.mizar/gateway.json"}
+```
+
+`chat_id` 省略 → `feishu.home_channel`；`config` 省略 → `$MIZAR_GW_CONFIG`
+→ `~/.mizar/gateway.json`。
 
 ## schedule 写法
 
@@ -51,6 +107,8 @@ mizar -taskbook-show daily-report     # 某任务的运行记录、输出与工�
 mizar -taskbook-add daily-report      # 注册到 crontab / schtasks
 mizar -taskbook-remove daily-report   # 注销（任务书文件保留）
 mizar -taskbook daily-report          # 立即执行一次（与调度器一致，会写记录）
+mizar -gw-chats                       # 列已知飞书 chat_id（写 notify 用）
+mizar -gw-send "正文" -gw-to oc_xxx   # 发一条飞书消息（试 notify 通不通）
 ```
 
 会话内也可以：
