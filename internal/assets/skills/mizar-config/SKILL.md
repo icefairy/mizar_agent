@@ -88,7 +88,7 @@ JSON 结构（`Config`），**只有这些键名有效**：
 | 字段 | 类型 | 说明 |
 |---|---|---|
 | `skill_inject_mode` | string | `index`（默认，只列相关技能 + `skill_search`）｜`full`（全量正文） |
-| `tool_inject_mode` | string | `full`（默认，全量 schema）｜`index`（核心工具 + `tool_search` 按需） |
+| `tool_inject_mode` | string | `index`（默认，核心工具 + `tool_search` 按需）｜`full`（全量 schema） |
 | `memory_enabled` | bool | 自动注入 MEMORY.md（默认 true） |
 | `skill_evolution` | bool | 技能自动沉淀（默认 true） |
 | `skill_stats_enabled` | bool | 技能使用统计+周报（默认 true） |

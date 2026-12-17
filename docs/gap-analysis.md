@@ -191,7 +191,7 @@ model: 主模型    # 可省略，继承父级
 
 照抄技能渐进披露（SkillInjectMode: index）思路，`internal/agent/tool_index.go`（2026-11-15）：
 
-- **开关**：`config.json tool_inject_mode`（默认 full = 现行为零破坏；index = 按需加载）。
+- **开关**：`config.json tool_inject_mode`（默认 index；显式 `full` 才全量注入）。
 - **index 模式**：`ActiveTools()` 发给 LLM 的 tools 清单只含**核心工具**（bash/read/write/edit/grep/find/ls/respond/todo/ask_user_question/skill/委派系列/tool_search）+ **本会话已通过 tool_search 加载的工具**；被推迟的工具在系统提示里只列名称+一句话描述（静态索引，缓存友好）。
 - **tool_search 工具**：按 `names`（精确）或 `query`（关键词模糊，名称命中权重更高）加载；加载后本会话保持可用，下一轮即可调用。
 - **per-session 已加载集合**：`toolIndex` 随 Agent 实例隔离（Clone 继承注入模式但不继承加载集合），Web 多会话互不串台。

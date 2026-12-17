@@ -952,7 +952,7 @@ worktree_leave  {"path":"exp-refactor","force":true}
 ### 18. 延迟工具加载（C-9）
 照抄技能渐进披露思路，工具定义也能「按需加载」，几十个工具不再每次请求都全量注入 schema。
 
-- **开关**：`config.json` 的 `tool_inject_mode`（`full` 默认 = 现行为零破坏；`index` = 按需）。
+- **开关**：`config.json` 的 `tool_inject_mode`（`index` 默认；显式 `full` 才全量注入）。
 - **index 模式**：系统提示与发给 LLM 的 tools 清单只含**核心工具**（bash/read/write/edit/grep/find/ls/respond/todo/ask_user_question/skill/skill_search/委派系列/tool_search），其余工具只列「名称 + 一句话描述」的静态索引（缓存友好）。
 - **tool_search**：模型需要时先调 `tool_search {"names":["db_query"]}` 或 `{"query":"数据库"}`, 加载后本会话保持可用，下一轮即可正常调用。
 - **隔离**：已加载集合随 Agent 实例（会话）隔离，Web 多会话互不串台。
