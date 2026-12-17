@@ -23,8 +23,83 @@ import (
 
 var argsRe = regexp.MustCompile(`(?s)(?:Args|参数)\s*[:：]\s*\{([^}]*)\}`)
 
-// typeHintRe 匹配字段注释，如 "timeout?: number(seconds)" → name=timeout, type=number, note=seconds
+// typeHintRe 匹配「名字: 类型(注释)」这种标准写法（保留给其它调用方/文档用）。
 var typeHintRe = regexp.MustCompile(`^\s*(\w+)\??\s*:\s*(\w+)(?:\(([^)]*)\))?\s*$`)
+
+// fieldNameRe 字段名必须是标识符（`name?|driver?+dsn?` 这类说明文字不算字段）。
+var fieldNameRe = regexp.MustCompile(`^\w+$`)
+
+// parseField 解析 Args 模式里的单个字段，兼容内置工具里混用的几种写法：
+//
+//	timeout?: number(seconds)      带类型 + 括号注释
+//	query: string 关键词            带类型 + 行尾说明
+//	names?: [string] 精确工具名     方括号数组类型
+//	kind: 'after'|'at'|'every'      引号联合类型 → string
+//	id / text / command            省略类型（只有字段名）
+//	where: {...}                   花括号 → object
+//
+// 解析不出字段名时 ok=false（调用方跳过该段）。
+//
+// 为什么不能只靠 typeHintRe：很多内置工具的描述写成 `Args: {id}`、
+// `参数: {names?: [string] 精确工具名, ...}`，正则匹配不上 → props 为空 →
+// 整个工具退化成 `{args: string}` 兜底 schema。模型照着自己包一层
+// `{"args":"{...}"}` 传进来，而工具实现是按扁平字段 Unmarshal 的 ——
+// tool_search 因此整轮报「需要 names 或 query」，index 模式的唯一门闩失效。
+func parseField(part string) (name, typ, note string, optional, ok bool) {
+	s := strings.TrimSpace(part)
+	if s == "" {
+		return
+	}
+	head, rest := s, ""
+	if i := strings.IndexAny(s, ":："); i >= 0 {
+		sep := 1
+		if strings.HasPrefix(s[i:], "：") {
+			sep = len("：")
+		}
+		head, rest = s[:i], strings.TrimSpace(s[i+sep:])
+	}
+	head = strings.TrimSpace(head)
+	if strings.HasSuffix(head, "?") {
+		optional = true
+		head = strings.TrimSpace(strings.TrimSuffix(head, "?"))
+	}
+	if !fieldNameRe.MatchString(head) {
+		return
+	}
+	name, ok = head, true
+	switch {
+	case rest == "":
+		typ = "string"
+	case strings.HasPrefix(rest, "{"):
+		typ = "object"
+	case strings.HasPrefix(rest, "["):
+		typ = "array" // [string] 精确工具名
+	default:
+		tok := rest
+		if i := strings.IndexAny(rest, " \t\n("); i >= 0 {
+			tok = rest[:i]
+		}
+		typ = normType(tok)
+		note = strings.TrimSpace(rest[len(tok):])
+		note = strings.TrimSpace(strings.Trim(note, "()"))
+	}
+	return
+}
+
+// normType 归一化类型写法：string[] / [string] → array，引号联合 → string。
+func normType(tok string) string {
+	t := strings.TrimSpace(tok)
+	if t == "" {
+		return "string"
+	}
+	if strings.HasSuffix(t, "[]") || (strings.HasPrefix(t, "[") && strings.HasSuffix(t, "]")) {
+		return "array"
+	}
+	if strings.ContainsAny(t, `"'|`) {
+		return "string"
+	}
+	return jsonType(t)
+}
 
 // ArgsSchema 从 Description 提取 Args JSON Schema；解析失败返回 nil。
 func (t Tool) ArgsSchema() map[string]any {
@@ -41,38 +116,24 @@ func (t Tool) ArgsSchema() map[string]any {
 	props := map[string]any{}
 	var required []string
 	for _, part := range splitTopLevel(inner) {
-		sm := typeHintRe.FindStringSubmatch(part)
-		if len(sm) < 3 {
+		name, typ, note, optional, ok := parseField(part)
+		if !ok {
 			continue
 		}
-		name, typ, note := sm[1], sm[2], ""
-		if len(sm) > 3 {
-			note = sm[3]
-		}
-		p := map[string]any{
-			"type":        jsonType(typ),
+		props[name] = map[string]any{
+			"type":        typ,
 			"description": fieldDesc(name, note),
 		}
-		props[name] = p
-		if !strings.HasSuffix(strings.TrimSpace(part), "?,") &&
-			!strings.Contains(strings.TrimSpace(part), "?,") &&
-			!strings.HasSuffix(strings.TrimSpace(part), "?") &&
-			!strings.Contains(strings.TrimSpace(part), "?") {
-			// 可选字段是 name? 或 name?:
-			if !strings.Contains(strings.TrimSpace(part), "?") {
-				required = append(required, name)
-			}
+		if !optional {
+			required = append(required, name)
 		}
 	}
 	if len(props) == 0 {
-		// 无显式字段，兜底 {args: string}
-		return map[string]any{
-			"type": "object",
-			"properties": map[string]any{
-				"args": map[string]any{"type": "string", "description": "Arguments JSON string"},
-			},
-			"required": []string{"args"},
-		}
+		// Args 段匹配到了但一个字段都解析不出（如 `参数: {name?|driver?+dsn?}`
+		// 这种说明性写法）：返回 nil，让调用方用 additionalProperties: true。
+		// **不要**退回 {args: string} 壳——那会诱导模型把参数包一层 args，
+		// 而工具实现是按扁平字段 Unmarshal 的，必然整轮报错。
+		return nil
 	}
 	out := map[string]any{
 		"type":       "object",
