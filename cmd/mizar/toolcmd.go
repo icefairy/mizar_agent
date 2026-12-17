@@ -18,7 +18,6 @@ package main
 
 import (
 	"encoding/json"
-	"flag"
 	"fmt"
 	"io"
 	"os"
@@ -123,6 +122,3 @@ func runToolCLI(f toolCLIFlags) {
 func toolCLIFlagsFrom(name, args, cwd string, list bool) toolCLIFlags {
 	return toolCLIFlags{Name: name, Args: args, Cwd: cwd, List: list}
 }
-
-// 编译期断言：flag 包在本文件被用到（避免以后删字段后 import 变 unused）。
-var _ = flag.String

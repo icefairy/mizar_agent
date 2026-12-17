@@ -193,8 +193,10 @@ model: 主模型    # 可省略，继承父级
 
 - **开关**：`config.json tool_inject_mode`（默认 index；显式 `full` 才全量注入）。
 - **index 模式**：`ActiveTools()` 发给 LLM 的 tools 清单只含**核心工具**（bash/read/write/edit/grep/find/ls/respond/todo/ask_user_question/skill/委派系列/tool_search）+ **本会话已通过 tool_search 加载的工具**；被推迟的工具在系统提示里只列名称+一句话描述（静态索引，缓存友好）。
-- **tool_search 工具**：按 `names`（精确）或 `query`（关键词模糊，名称命中权重更高）加载；加载后本会话保持可用，下一轮即可调用。
+- **tool_search 工具**：按 `names`（精确）或 `query` 加载；query 走 **BM25**（`tool_bm25.go`：tf 饱和 + 长度归一化 + IDF，CJK unigram+bigram / ASCII 整词，名称 token 3 倍 tf），一个都没命中才回退旧的子串打分。加载后本会话保持可用，下一轮即可调用。
+- **索引段隐藏 0 次使用的工具**（2026-12-17）：`a.ToolUses`（main.go 接 `stats.UsesSnapshot`，即 skill_stats.json 的累计次数）里从没被调过的长尾工具不进索引段，只留一行「另有 N 个未列出，用 tool_search 一样能搜到」。实测 51/86 个延迟工具属此列 → 索引段 11512 → 9061 字节（省 73%）。隐藏集合**首次渲染时冻结**（字节稳定，不逐轮抖），统计表为空时不隐藏。
 - **per-session 已加载集合**：`toolIndex` 随 Agent 实例隔离（Clone 继承注入模式但不继承加载集合），Web 多会话互不串台。
+- **关联能力：`mizar -tool <name>`**（`cmd/mizar/toolcmd.go`，PTC 轻量形态）：内置工具可脱离 LLM 单独执行，模型能写 bash 循环一次跑几十次同类工具调用，把 N 轮工具往返折叠成一轮。轻量初始化（不加载插件/MCP/技能）单次约 60ms。
 
 #### C-5 权限分级（离线部署场景同样需要）
 
