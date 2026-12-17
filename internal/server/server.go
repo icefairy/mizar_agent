@@ -352,6 +352,15 @@ func (s *Server) routes() {
 	s.webRoutes()
 }
 
+// NewLoginTicket 生成一次性免登 ticket（供启动后自动打开浏览器用）。
+// 30 秒有效、用后即焚；配合 /web/login-ticket 完成免密登录。
+func (s *Server) NewLoginTicket() string {
+	if s.web == nil {
+		return ""
+	}
+	return s.web.newOneTimeToken()
+}
+
 // auth 认证中间件：Token 非空时校验 Bearer。
 func (s *Server) auth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {

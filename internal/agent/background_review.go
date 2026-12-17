@@ -178,6 +178,17 @@ func (br *BackgroundReview) Enabled() bool {
 	return true
 }
 
+// SetWorkDir 更新复盘用的工作目录（gateway 模式启动时配置 workdir 后同步）。
+// 须在 agent 开始接收会话前调用；内部加锁与 SetEnabled 保持一致。
+func (br *BackgroundReview) SetWorkDir(wd string) {
+	if br == nil {
+		return
+	}
+	br.mu.Lock()
+	br.cfg.WorkDir = wd
+	br.mu.Unlock()
+}
+
 // SetEnabled 运行期开关后台自学习（供 /config skill_evolution 即时生效）。
 func (br *BackgroundReview) SetEnabled(on bool) {
 	if br == nil {
@@ -307,10 +318,27 @@ func (br *BackgroundReview) projectSkillTriggers() []string {
 	return out
 }
 
+// isHomeLikeDir 判断 dir 是否为用户家目录——这类目录不是「项目」，
+// 不该据此产出 project-* 技能。
+//
+// 背景：gateway 模式常从家目录启动（Windows 双击 exe 时 cwd 就是用户目录），
+// 此时 WorkDir=家目录，此前会把所有沉淀都命名成 project-<家目录名>
+// （如 project-root / project-Users），把本该通用的技能错误地归到「家目录项目」下。
+func isHomeLikeDir(dir string) bool {
+	clean := filepath.Clean(strings.TrimSpace(dir))
+	if clean == "" {
+		return false
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" && clean == filepath.Clean(home) {
+		return true
+	}
+	return false
+}
+
 // projectSkillName 由 WorkDir 推导项目技能名（如 /data/codes/mizar → project-mizar）。
-// 目录名为空/不可用时返回空串（此时不做项目技能沉淀）。
+// 目录名为空/不可用/是家目录时返回空串（此时不做项目技能沉淀，只沉淀通用技能）。
 func (br *BackgroundReview) projectSkillName() string {
-	if br == nil || strings.TrimSpace(br.cfg.WorkDir) == "" {
+	if br == nil || strings.TrimSpace(br.cfg.WorkDir) == "" || isHomeLikeDir(br.cfg.WorkDir) {
 		return ""
 	}
 	base := filepath.Base(filepath.Clean(br.cfg.WorkDir))

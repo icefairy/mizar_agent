@@ -40,6 +40,7 @@ type webSession struct {
 type webUI struct {
 	mu       sync.Mutex
 	sessions map[string]webSession // token -> session
+	oneTime  map[string]time.Time  // 一次性免登 token -> 过期时间（用后即焚）
 	sessTTL  time.Duration
 	store    *webStore
 }
@@ -136,6 +137,7 @@ func ReleaseFrontend(dir string) (int, error) {
 func newWebUI(storePath string) *webUI {
 	return &webUI{
 		sessions: map[string]webSession{},
+		oneTime:  map[string]time.Time{},
 		sessTTL:  24 * time.Hour,
 		store:    newWebStore(storePath),
 	}
@@ -190,6 +192,32 @@ func (u *webUI) dropSession(tok string) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	delete(u.sessions, tok)
+}
+
+// newOneTimeToken 生成一次性免登 token（URL 直达用）：30 秒有效、用后即焚。
+// 只放在启动 URL 里，不写日志、不进配置文件——避免密码泄露到浏览器历史/访问日志。
+func (u *webUI) newOneTimeToken() string {
+	tok := newToken()
+	u.mu.Lock()
+	u.oneTime[tok] = time.Now().Add(30 * time.Second)
+	u.mu.Unlock()
+	return tok
+}
+
+// consumeOneTimeToken 校验并消费一次性 token：存在且未过期则删除并返回 true。
+// 无论成功失败都删除（防重放）；过期项顺带清理。
+func (u *webUI) consumeOneTimeToken(tok string) bool {
+	if tok == "" {
+		return false
+	}
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	exp, ok := u.oneTime[tok]
+	if !ok {
+		return false
+	}
+	delete(u.oneTime, tok)
+	return time.Now().Before(exp)
 }
 
 // webStorePath Web UI 数据文件路径（<配置根>/webui.json）。
@@ -266,6 +294,8 @@ func (s *Server) webRoutes() {
 		}
 		http.NotFound(w, r)
 	})
+	// 一次性免登：启动 URL 带 ticket，校验后写 cookie 并 302 到干净地址。
+	s.mux.HandleFunc("/web/login-ticket", s.handleWebLoginTicket)
 	// 登录 / 登出 / 当前身份
 	s.mux.HandleFunc("/web/api/login", s.handleWebLogin)
 	s.mux.HandleFunc("/web/api/logout", s.handleWebLogout)
@@ -326,6 +356,36 @@ func (s *Server) webAuth(next http.HandlerFunc) http.HandlerFunc {
 		}
 		next(w, r)
 	}
+}
+
+// handleWebLoginTicket GET /web/login-ticket?ticket=<one-time>
+// 自动打开浏览器时用的免登入口：一次性 token 校验通过即建会话、写 cookie、
+// 302 到 /web/（干净地址，URL 里不留任何凭据）。token 用后即焚，无法重放。
+func (s *Server) handleWebLoginTicket(w http.ResponseWriter, r *http.Request) {
+	if s.web == nil {
+		errJSON(w, http.StatusServiceUnavailable, "web ui disabled")
+		return
+	}
+	if !s.web.consumeOneTimeToken(r.URL.Query().Get("ticket")) {
+		// 无效/过期/已用：不泄露原因，直接打回登录页。
+		http.Redirect(w, r, "/web/", http.StatusFound)
+		return
+	}
+	user := s.cfg.Web.Username
+	if user == "" {
+		user = "admin"
+	}
+	tok := s.web.createSession(user)
+	http.SetCookie(w, &http.Cookie{
+		Name:     webCookieName,
+		Value:    tok,
+		Path:     "/",
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+		MaxAge:   int(s.web.sessTTL / time.Second),
+	})
+	s.logf("web login via one-time ticket: user=%q from %s", user, r.RemoteAddr)
+	http.Redirect(w, r, "/web/", http.StatusFound)
 }
 
 // handleWebLogin POST /web/api/login {username,password}

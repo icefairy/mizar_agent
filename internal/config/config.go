@@ -39,7 +39,7 @@ type Config struct {
 	//   "responses" — OpenAI Responses API（POST /responses）
 	// 也可用 -api-mode 参数或 `/config api_mode responses` 设置。
 	APIMode       string `json:"api_mode,omitempty"`
-	ContextWindow int    `json:"context_window"`       // 上下文窗口（token，全局兜底值）
+	ContextWindow int    `json:"context_window"` // 上下文窗口（token，全局兜底值）
 	// ModelContextWindows 按模型的上下文窗口覆盖表（model → token）。
 	// 未列出的模型回退 ContextWindow，再回退 DefaultContextWindow。
 	// 为什么需要：不同模型上限差异极大（32K / 128K / 1M），全局只配一个值
@@ -79,6 +79,10 @@ type Config struct {
 	MCPServers []engine.MCPServerConf `json:"mcp_servers,omitempty"`
 	// Web Web UI 配置（-serve 模式下提供网页界面 + 登录鉴权）。
 	Web *WebConfig `json:"web,omitempty"`
+	// RunMode 启动运行模式：serve（Web UI）| gateway（IM 网关）| interactive（终端交互）。
+	// 未设置时：Windows 默认 serve（双击即用、降低门槛），其它平台默认 interactive（保留终端习惯）。
+	// 命令行 -serve/-gateway/-mode 优先。见 cmd/mizar/main.go 的 effectiveRunMode。
+	RunMode string `json:"run_mode,omitempty"`
 	// Providers 记住过的 LLM 供应商（可多条：家里直连 / 外部隧道代理 / 其它上游）。
 	// BaseURL/APIKey/Model 始终是「当前生效」的值，本列表只是收藏夹 + 便捷切换。
 	Providers []Provider `json:"providers,omitempty"`

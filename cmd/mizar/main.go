@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -733,7 +734,8 @@ func main() {
 		tui        = flag.Bool("tui", true, "使用 Bubble Tea TUI 界面（默认开启，--no-tui 用经典 readline）")
 
 		// Server 模式（持久运行 daemon）
-		serve  = flag.Bool("serve", false, "启动 Server 模式（持久运行）")
+		serve  = flag.Bool("serve", false, "启动 Server 模式（Web UI，持久运行）")
+		mode   = flag.String("mode", "", "运行模式: serve(webui) | gateway(IM 网关) | interactive(终端交互)；未设置时读 config.run_mode，仍空则 Windows 默认 serve")
 		addr   = flag.String("addr", ":3003", "Server 监听地址")
 		token  = flag.String("token", "", "Server Bearer token (空=不认证)")
 		httpOn = flag.Bool("http", true, "Server: 启用 OpenAI 兼容 HTTP")
@@ -1081,6 +1083,26 @@ func main() {
 		}
 		log.Printf("已加载配置 %s: model=%s thinking=%s window=%d api_mode=%s", config.DefaultPath(), *model, cfg.ThinkingStr(), *ctxWindow, loadedMode)
 	}
+
+	// —— 运行模式分发：显式 -serve/-gateway > -mode > config.run_mode > 平台默认 ——
+	// Windows 未配置时默认 serve（双击 exe 直接开 Web UI，降低门槛），
+	// 其它平台默认 interactive（保留终端调试习惯）。一次性命令（版本/MCP/工具/任务书等）都在上文已 return，不受影响。
+	cfgRunMode := ""
+	if cfgErr == nil && cfg != nil {
+		cfgRunMode = cfg.RunMode
+	}
+	runMode := effectiveRunMode(*mode, cfgRunMode, runtime.GOOS, *serve, *gwOn)
+	// gw-scan/gw-probe 是网关专属的一次性排障命令，沿用原流程，不被默认 serve 干扰。
+	if !*gwScan && !*gwProbe {
+		switch runMode {
+		case "serve":
+			*serve = true
+			*gwOn = false // 显式 -serve 与 -gateway 冲突时，serve 优先
+		case "gateway":
+			*gwOn = true // -mode gateway / config.run_mode=gateway 进入网关分支
+		}
+	}
+	log.Printf("运行模式: %s（flag=%q config=%q platform=%s）", runMode, *mode, cfgRunMode, runtime.GOOS)
 
 	// 命令执行器（bash 工具 / ! 命令 / 插件 shell_exec 用哪个 shell）：
 	// 优先恢复 /shell 持久化到 config 的选择，否则按平台自动探测
@@ -4108,6 +4130,9 @@ exit 2 = 拒绝（stderr 作为原因）；其它非零/超时 = 记日志放行
 			}
 			a.WorkDir = gwWd
 			wd = gwWd
+			// BgReview 在前面（约 1850 行）就按启动目录创建了，这里同步到网关 workdir，
+			// 否则复盘仍按家目录产出 project-<家目录名> 技能。SetWorkDir 自带 nil 保护。
+			a.BgReview.SetWorkDir(gwWd)
 		}
 		gwStore := session.New(sessAbs)
 		if key := session.EncodePathKey(wd); key != "" {
@@ -4271,6 +4296,20 @@ exit 2 = 拒绝（stderr 作为原因）；其它非零/超时 = 记日志放行
 			fmt.Printf("   登录密码:    %s  （来自 %s 的 web.password）\n", webCfg.Password, config.DefaultPath())
 		}
 		fmt.Printf("   Ctrl+C 停止服务\n\n")
+		// 自动打开浏览器直达 Web UI（降低门槛：双击 exe 即用，无需手输账号密码）。
+		// 用一次性 ticket 免登：URL 里不含明文密码，ticket 30 秒有效且用后即焚。
+		// 延迟 400ms 等 srv.Start() 真正开始监听，避免浏览器抢跑连不上。
+		if ticket := srv.NewLoginTicket(); ticket != "" {
+			openURL := "http://" + hostPort(*addr) + "/web/login-ticket?ticket=" + ticket
+			fmt.Printf("   正在打开浏览器: %s\n\n", openURL)
+			go func() {
+				time.Sleep(400 * time.Millisecond)
+				if err := builtins.OpenInBrowser(openURL); err != nil {
+					// 打不开不算失败：地址已打印，用户可手动复制；ticket 过期会自动回登录页。
+					log.Printf("自动打开浏览器失败（请手动访问上面地址）: %v", err)
+				}
+			}()
+		}
 		// 优雅退出（2026-11-15 审计修复）：Server.Shutdown 此前全仓零调用，
 		// 也没有任何信号处理 → Ctrl+C 直接杀进程，会话/DB/插件服务器来不及收尾。
 		go func() {
