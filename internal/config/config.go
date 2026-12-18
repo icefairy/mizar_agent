@@ -47,6 +47,10 @@ type Config struct {
 	ModelContextWindows map[string]int `json:"model_context_windows,omitempty"`
 	MaxOutput           int            `json:"max_output,omitempty"` // 模型单次输出上限（token，0=未知，用于摘要预算等）
 	MaxSteps            int            `json:"max_steps,omitempty"`  // 最大循环步数（0=默认 60）
+	// MaxConcurrentRuns Web/Server 跨会话并发上限（0 或负数 = 不限）。
+	// 超过上限的新会话请求返回 409，前端转排队；防止一次开几十个会话把上游 LLM 打爆。
+	// 对齐 Hermes gateway 的 max_concurrent_sessions，想限流设成 2~4。
+	MaxConcurrentRuns int `json:"max_concurrent_runs,omitempty"`
 	// Retry 重试策略（nil = 使用默认值：maxRetries=2, baseDelayMs=1000）
 	RetryMaxRetries   int    `json:"retry_max_retries,omitempty"`   // LLM 失败最大重试次数（0=不重试）
 	RetryBaseDelayMs  int    `json:"retry_base_delay_ms,omitempty"` // LLM 重试初始退避毫秒（默认 1000）

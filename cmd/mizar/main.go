@@ -4233,6 +4233,11 @@ exit 2 = 拒绝（stderr 作为原因）；其它非零/超时 = 记日志放行
 			}
 		}
 		cfg.Web = server.WebAuth{Enabled: true, Username: webCfg.Username, Password: webCfg.Password, FrontendDir: webCfg.FrontendDir}
+		// 跨会话并发上限：config.json 的 max_concurrent_runs（0=不限）。
+		// 之前 server.Config 有这个字段却从没赋值，限流形同虚设。
+		if diskCfg != nil {
+			cfg.MaxConcurrentRuns = diskCfg.MaxConcurrentRuns
+		}
 		srv := server.New(cfg, a, st)
 		// Web 问答通道：把 ask_user_question / exit_plan_mode 的阻塞回调
 		// 接到 WebUI 弹窗（之前 Server 模式这两个工具只能降级为「请自行决策」）。

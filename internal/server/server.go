@@ -254,7 +254,7 @@ func (s *Server) releaseRunFor(convID string) {
 	}
 	delete(s.heldRuns, convID)
 	lk := s.runLocks[convID]
-	stillBusy := len(s.heldRuns) > 0   // 还有别的会话持锁 → 全局仍有运行在跑
+	stillBusy := len(s.heldRuns) > 0 // 还有别的会话持锁 → 全局仍有运行在跑
 	s.runLocksMu.Unlock()
 	if s.maxConcurrentRuns > 0 {
 		s.runCountMu.Lock()

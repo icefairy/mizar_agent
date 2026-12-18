@@ -9,8 +9,69 @@ package server
 // 修法：runLive()/anyRunLive() 把按会话的窗口期集合（busyConvs）计入。
 
 import (
+	"encoding/json"
+	"strings"
 	"testing"
+
+	"mizar/internal/agent"
+	"mizar/internal/config"
+	"mizar/internal/session"
 )
+
+// TestChatOnceHistoryUsesConversationInitial 钉住根因 2：
+// chatOnce 组装历史必须走 conversationInitial（正文 + 工具交换成对消息），
+// 否则从 Agent 模式切回 chat 模式时，Kind=tool 消息只剩一行展示摘要，
+// 工具输出体积丢失，与状态栏估算口径对不上（e5b29d1 只修了状态栏，没修实际发送）。
+func TestChatOnceHistoryUsesConversationInitial(t *testing.T) {
+	llm := &mockLLM{Fn: func(msgs []agent.Message) (string, error) {
+		// 断言：工具交换已还原成 assistant(tool_call) + user(tool_result) 成对消息，
+		// 且 tool_result 含真实工具输出而非一行摘要。
+		var toolCall, toolResult bool
+		var hasRealOutput bool
+		for _, m := range msgs {
+			if m.Kind == agent.KindToolCall {
+				toolCall = true
+			}
+			if m.Kind == agent.KindToolResult {
+				toolResult = true
+				if strings.Contains(m.Content, "真实工具输出内容") {
+					hasRealOutput = true
+				}
+			}
+		}
+		if !toolCall || !toolResult || !hasRealOutput {
+			t.Errorf("chatOnce 历史未还原工具交换: toolCall=%v toolResult=%v realOutput=%v; msgs=%+v",
+				toolCall, toolResult, hasRealOutput, msgs)
+		}
+		return "ok", nil
+	}}
+	pm := testPluginManager(t)
+	a := agent.New(llm, pm)
+	cfg := NewConfig("127.0.0.1:0", "t")
+	cfg.SetAll(true, true, true)
+	srv := New(cfg, a, session.New(t.TempDir()))
+	c := srv.web.store.create("agent")
+	srv.web.store.appendMsg(c.ID, convMessage{Role: "user", Content: "读取日志"})
+	srv.web.store.appendToolMsg(c.ID, "bash", `{"cmd":"cat log"}`, "call_9",
+		`{"action":"tool","tool":"bash"}`, "看看日志", "真实工具输出内容", nil)
+
+	if _, err := srv.chatOnce(c.ID, "接下来分析", nil); err != nil {
+		t.Fatalf("chatOnce: %v", err)
+	}
+}
+
+// TestMaxConcurrentRunsFieldRoundTrip 钉住根因 1：
+// max_concurrent_runs 必须能从 config.json 反序列化，供 main.go 注入 server.Config。
+func TestMaxConcurrentRunsFieldRoundTrip(t *testing.T) {
+	var c config.Config
+	const raw = `{"max_concurrent_runs": 3}`
+	if err := json.Unmarshal([]byte(raw), &c); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if c.MaxConcurrentRuns != 3 {
+		t.Fatalf("MaxConcurrentRuns=%d want 3", c.MaxConcurrentRuns)
+	}
+}
 
 // TestRunLiveNotClearedByOtherConvRelease A 会话 release 后，
 // 仍在跑（窗口期）的 B 会话必须让 runLive()/anyRunLive() 判「在跑」。

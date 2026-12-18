@@ -952,25 +952,33 @@ func (s *Server) chatOnce(convID, msg string, atts []messageAttachment) (string,
 	if strings.TrimSpace(sys) == "" {
 		sys = "你是开阳（Mizar）的对话助手。直接、简洁地回答用户问题，用中文。"
 	}
-	// 组装历史
-	msgs := []agent.Message{{Role: agent.RoleSystem, Content: sys}}
-	if convID != "" {
-		if c := s.web.store.get(convID); c != nil {
-			for _, m := range c.Messages {
-				msgs = append(msgs, agent.Message{Role: m.Role, Content: m.Content})
-			}
-		}
-	}
-	msgs = append(msgs, agent.Message{Role: agent.RoleUser, Content: msg})
-	// 历史截断：仅保留 system + 最近 N 条（N = 设置 max_history，默认 50）。
-	// 仅普通对话模式生效；Agent 模式走完整循环，不受此限制。
+	// 组装历史：口径必须与 Agent 模式、状态栏估算一致（conversationInitial：
+	// 正文 + 工具交换成对消息）。此前用老写法只取 m.Content——Kind=tool 的
+	// 工具消息 Content 只是一行展示摘要（"✓ bash — …"），真实体积在
+	// Args/Result/Reply 里，一旦会话从 Agent 模式切回 chat 模式，历史里
+	// 的工具过程要么被当普通消息、要么体积严重缩水（与状态栏估算对不上）。
+	// conversationInitial 会把工具交换还原成 assistant tool_call + user
+	// tool_result 成对消息，与运行时真正发给 LLM 的字节同构。
+	//
+	// 截断放在 convMessage 层面（在展开之前）：一条工具消息此时还是单条，
+	// 按 maxHist 取最近 N 条不会切断 tool_call/tool_result 配对；若等展开成
+	// 成对 agent.Message 后再按条数截，可能留下孤立的 tool_call/result，
+	// 走 client.Chat 路径时上游 OpenAI 协议会因配对断裂返回 400。
 	maxHist := set.MaxHistory
 	if maxHist <= 0 {
 		maxHist = 50
 	}
-	if len(msgs) > maxHist+1 {
-		msgs = append(msgs[:1], msgs[len(msgs)-maxHist:]...)
+	msgs := []agent.Message{{Role: agent.RoleSystem, Content: sys}}
+	if convID != "" {
+		if c := s.web.store.get(convID); c != nil {
+			hist := c.Messages
+			if len(hist) > maxHist {
+				hist = hist[len(hist)-maxHist:]
+			}
+			msgs = append(msgs, conversationInitial(&conversation{Messages: hist})...)
+		}
 	}
+	msgs = append(msgs, agent.Message{Role: agent.RoleUser, Content: msg})
 
 	var reply string
 	var err error
