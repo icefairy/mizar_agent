@@ -42,6 +42,13 @@ type Server struct {
 	maxConcurrentRuns int
 	runCountMu        sync.Mutex
 	runCount          int
+	// heldRuns 记录「当前真正持锁的会话」（含空串 id）。用途有二：
+	//  1. 并发名额按会话记账：runCount 只在真正持锁者 acquire 时 +1、
+	//     释放时 -1。若 releaseRunFor 无条件递减，陌生/重复 release 会
+	//     把计数扣穿（还有会话在跑，计数却提前归零 → 并发上限形同虚设）。
+	//  2. 让 releaseRunFor 幂等：没持锁记录的 release 直接忽略，避免对
+	//     未加锁的 mutex 重复 Unlock（会 panic）。
+	heldRuns map[string]bool
 
 	// busyRun 标记「已抢到 runMu、但 Run() 可能还没置 runActive」的窗口期。
 	// runActive 只覆盖 Run() 体内，acquireRun 成功到 Run 真正开始之间有一小段，
@@ -197,6 +204,13 @@ func (s *Server) acquireRunFor(convID string) bool {
 		s.runCount++
 		s.runCountMu.Unlock()
 	}
+	// 记下「本会话确实持锁」；releaseRunFor 据此保证幂等且不误扣名额。
+	s.runLocksMu.Lock()
+	if s.heldRuns == nil {
+		s.heldRuns = map[string]bool{}
+	}
+	s.heldRuns[convID] = true
+	s.runLocksMu.Unlock()
 	// 抢到锁即视为一轮已开始（Run 可能还没跑到置 runActive 的地方）
 	s.busyRun.Store(true)
 	s.setBusyConv(convID, true)
@@ -231,8 +245,16 @@ func (s *Server) isBusyConv(convID string) bool {
 func (s *Server) releaseRun() { s.releaseRunFor(s.RunConv()) }
 
 func (s *Server) releaseRunFor(convID string) {
+	// 只有真正持锁的会话才 Release：杜绝重复 release 对同一 mutex 二次
+	// Unlock（panic），也杜绝没 acquire 过的会话误扣并发名额。
 	s.runLocksMu.Lock()
+	if !s.heldRuns[convID] {
+		s.runLocksMu.Unlock()
+		return
+	}
+	delete(s.heldRuns, convID)
 	lk := s.runLocks[convID]
+	stillBusy := len(s.heldRuns) > 0   // 还有别的会话持锁 → 全局仍有运行在跑
 	s.runLocksMu.Unlock()
 	if s.maxConcurrentRuns > 0 {
 		s.runCountMu.Lock()
@@ -241,7 +263,9 @@ func (s *Server) releaseRunFor(convID string) {
 		}
 		s.runCountMu.Unlock()
 	}
-	s.busyRun.Store(false)
+	// busyRun 也按实际持锁集合收敛，不再无条件清 false。
+	// （runLive/anyRunLive 另有 busyConvs 兜底，这里让全局单值本身也准确。）
+	s.busyRun.Store(stillBusy)
 	s.setBusyConv(convID, false)
 	if lk != nil {
 		lk.Unlock()

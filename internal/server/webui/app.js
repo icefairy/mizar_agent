@@ -1159,6 +1159,7 @@
       sidebar.classList.remove("collapsed");
     }
     wasMobile = nowMobile;
+    autoGrow();   // 窄/宽屏的 min/max 高度不同，重算输入框高度
   });
   // 侧栏开关：主动打开后，点主区空白处自动收起（含桌面端）
   let sidebarToggled = false;
@@ -2208,6 +2209,8 @@
     if (!composerEl) return;
     composerEl.classList.toggle("compact", compact);
     if (composerToggleLabel) composerToggleLabel.textContent = compact ? "展开参数" : "收起参数";
+    // 展开后按当前输入内容重算高度；收起态由 CSS 固定为一行。
+    autoGrow();
     try { localStorage.setItem(COMPACT_KEY, compact ? "1" : "0"); } catch (e) {}
   }
   function isComposerCompact() {
@@ -2516,6 +2519,7 @@
   function draftKey(conv) { return "mizar-draft-" + (conv || ""); }
   let draftSaveTimer = null;
   input.addEventListener("input", () => {
+    autoGrow();   // 同步跟随内容高度（draft 落盘可延迟，高度不能等）
     if (draftSaveTimer) clearTimeout(draftSaveTimer);
     draftSaveTimer = setTimeout(() => {
       try {
@@ -2533,9 +2537,22 @@
   function clearInputDraft() {
     try { localStorage.removeItem(draftKey(curConv)); } catch (e) {}
   }
+  // 输入框自适应高度：随内容长高（到 max 后内部滚动），清空/发送后回落。
+  // 以前这里是空实现（固定 5 行），写长消息时只能在一个小框里滚动，看不见全貌。
+  // 收起态（compact）有意只留一行、内部滚动，交回 CSS 处理，这里不动。
   function autoGrow() {
-    // 固定 5 行高度（由 CSS min-height 控制），超过则纵向滚动
-    input.style.height = "";
+    if (!input) return;
+    if (composerEl && composerEl.classList.contains("compact")) {
+      input.style.height = "";   // 收起态：CSS 固定 40px，长文本内部滚动
+      return;
+    }
+    const cs = getComputedStyle(input);
+    const minH = parseFloat(cs.minHeight) || 0;
+    const maxH = parseFloat(cs.maxHeight) || 320;
+    input.style.height = "auto";
+    const h = Math.min(maxH, Math.max(minH, input.scrollHeight + 2));
+    input.style.height = h + "px";
+    input.style.overflowY = input.scrollHeight > maxH ? "auto" : "hidden";
   }
 
   // ---------- 设置面板 ----------

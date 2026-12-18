@@ -64,3 +64,36 @@ func TestAcquireRunForIndependentConvs(t *testing.T) {
 	s.releaseRunFor("A")
 	s.releaseRunFor("B")
 }
+
+// TestRunCountNotOverdrawnByForeignRelease 钉住根因 3：
+// runCount 必须与实际持锁会话对齐。没占过名额的会话 release、
+// 或同一会话重复 release，都不能把计数扣穿——否则并发上限形同虚设
+// （还有两个会话在跑，计数却被误 release 成 0，第三个会话违规进入）。
+func TestRunCountNotOverdrawnByForeignRelease(t *testing.T) {
+	s := &Server{maxConcurrentRuns: 2}
+	if !s.acquireRunFor("A") || !s.acquireRunFor("B") {
+		t.Fatal("A、B 应能各占一个名额")
+	}
+	// 陌生会话误 release：不能腾出名额
+	s.releaseRunFor("C")
+	if s.acquireRunFor("D") {
+		t.Fatal("C 从未 acquire，误 release 后不应腾出名额给 D")
+	}
+	// 同一会话重复 release：不能二次扣减
+	s.releaseRunFor("A")
+	s.releaseRunFor("A")
+	if !s.acquireRunFor("E") {
+		t.Fatal("A 释放后应恰好腾出一个名额给 E")
+	}
+	if s.acquireRunFor("F") {
+		t.Fatal("重复 release(A) 若扣穿计数，F 会违规进入；现在 B、E 占满应拒绝 F")
+	}
+	s.releaseRunFor("B")
+	s.releaseRunFor("E")
+	// 全部释放后计数归零，能重新占满两个
+	if !s.acquireRunFor("G") || !s.acquireRunFor("H") {
+		t.Fatal("全部释放后 G、H 应能各占一个名额")
+	}
+	s.releaseRunFor("G")
+	s.releaseRunFor("H")
+}
