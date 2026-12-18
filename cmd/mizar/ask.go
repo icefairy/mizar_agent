@@ -76,8 +76,9 @@ func answerFor(q builtins.Question, line string) builtins.Answer {
 	return ans
 }
 
-// splitIndices 把 "1,3" / "1 3" / "(2)" / "2)" 解析为 0-based 选项下标。
-// 任一段不是合法数字时返回 nil（视为自由输入，不猜）。
+// splitIndices 把选项引用解析为 0-based 下标。
+// 新格式用字母（"B" / "B,A" / "b a"），旧格式数字（"2" / "1,3" / "(2)"）继续兼容。
+// 任一段既不是字母也不是合法数字时返回 nil（视为自由输入，不猜）。
 func splitIndices(line string) []int {
 	fields := strings.FieldsFunc(line, func(r rune) bool {
 		return r == ',' || r == '，' || r == ' ' || r == '\t' || r == ';' || r == '；'
@@ -88,6 +89,10 @@ func splitIndices(line string) []int {
 	out := make([]int, 0, len(fields))
 	for _, f := range fields {
 		f = strings.Trim(f, "()（）[]【】.")
+		if n := letterIndex(f); n >= 0 {
+			out = append(out, n)
+			continue
+		}
 		n, err := strconv.Atoi(f)
 		if err != nil || n < 1 {
 			return nil
@@ -95,6 +100,21 @@ func splitIndices(line string) []int {
 		out = append(out, n-1)
 	}
 	return out
+}
+
+// letterIndex 把单个字母 A-Z（大小写不敏感）转成 0-based 下标；非单字母返回 -1。
+func letterIndex(s string) int {
+	if len(s) != 1 {
+		return -1
+	}
+	c := s[0]
+	if c >= 'a' && c <= 'z' {
+		c -= 'a' - 'A'
+	}
+	if c < 'A' || c > 'Z' {
+		return -1
+	}
+	return int(c - 'A')
 }
 
 // pickOptions 把 0-based 下标映射为 label；越界返回 false。

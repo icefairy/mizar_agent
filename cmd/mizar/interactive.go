@@ -65,7 +65,7 @@ func interactive(a *agent.Agent, st *session.Store, sessionID *string) {
 	defer rl.Close()
 	rl.SetCtrlCAborts(true)
 
-	// ask_user_question / 计划审批：模型提问时渲染文本选项，用户直接回编号（无需 TUI）
+	// ask_user_question / 计划审批：模型提问时渲染文本选项，用户直接回选项字母（无需 TUI）
 	askUser := func(questionsJSON string) (string, error) {
 		return askUserText(questionsJSON, os.Stdout, func(prompt string) (string, error) {
 			return rl.Prompt(prompt)

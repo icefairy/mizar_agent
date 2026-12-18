@@ -15,11 +15,21 @@ const twoOptions = `[{"id":"keep_data","question":"除了删除可执行文件�
 "options":[{"label":"保留数据目录","description":"只删二进制，数据不动"},
 {"label":"一并删除数据目录","description":"彻底清理"}]}]`
 
-func TestRenderQuestionsShowsNumberedOptions(t *testing.T) {
+func TestRenderQuestionsShowsLetterOptions(t *testing.T) {
 	out := renderQuestions(twoOptions)
-	for _, want := range []string{"保留数据目录", "一并删除数据目录", "1)", "2)", "直接回车"} {
+	for _, want := range []string{"保留数据目录", "一并删除数据目录", "A)", "B)", "直接回车"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("渲染结果缺少 %q:\n%s", want, out)
+		}
+	}
+}
+
+// 题号数字、选项字母：绝不能出现数字选项号 1)/2)。
+func TestRenderQuestionsNeverNumberOptions(t *testing.T) {
+	out := renderQuestions(twoOptions)
+	for _, bad := range []string{"1)", "2)"} {
+		if strings.Contains(out, bad) {
+			t.Fatalf("选项不该用数字标记 %q:\n%s", bad, out)
 		}
 	}
 }
@@ -38,6 +48,20 @@ func TestAnswerForPickByNumber(t *testing.T) {
 	// 括号/右括号形式也应识别
 	if got := answerFor(qs[0], "(1)").Value; got != "保留数据目录" {
 		t.Fatalf("选 (1) 应得第一项 label，得到 %q", got)
+	}
+}
+
+// 新方案：选项用字母，字母/大小写作答都要认。
+func TestAnswerForPickByLetter(t *testing.T) {
+	qs := parseQs(t, twoOptions)
+	for _, in := range []string{"B", "b", "(a)", "B)"} {
+		want := "保留数据目录"
+		if strings.ToUpper(strings.Trim(in, "()） ")) == "B" {
+			want = "一并删除数据目录"
+		}
+		if got := answerFor(qs[0], in).Value; got != want {
+			t.Fatalf("作答 %q 应得 %q，得到 %q", in, want, got)
+		}
 	}
 }
 

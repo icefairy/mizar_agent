@@ -30,11 +30,16 @@ func TestRenderAskPromptShowsQuestionAndOptions(t *testing.T) {
 		"erupt 升级目标选哪个？",
 		"最新 2.4.0",
 		"维持 1.12.x",
-		"1)",
-		"2)",
+		"A)",
+		"B)",
 	} {
 		if !strings.Contains(visible, want) {
 			t.Fatalf("渲染缺失 %q:\n%s", want, visible)
+		}
+	}
+	for _, bad := range []string{"1)", "2)"} {
+		if strings.Contains(visible, bad) {
+			t.Fatalf("选项不该再用数字标记 %q:\n%s", bad, visible)
 		}
 	}
 }

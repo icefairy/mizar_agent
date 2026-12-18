@@ -804,13 +804,13 @@ func (s *chatSession) ackSlow() func() {
 //
 // 为什么需要「猜会话」：那条通路是包级全局回调，签名里没有会话信息
 // （Web 侧的 Server.AskUser 也是同样处境，用「恰好一个会话在跑」判定）。
-// 判不出来时不猜——退回降级文案，让模型把选项写进正文，用户回编号即成新任务，
+// 判不出来时不猜——退回降级文案，让模型把选项写进正文，用户回选项字母即成新任务，
 // 这样在多个会话并发时也不会把 A 的问题弹到 B 的群里。
 func (g *Gateway) AskUser(questionsJSON string) (string, error) {
 	s := g.busySessionForAsk()
 	if s == nil {
 		return degradeAnswers(questionsJSON, "无法确定该向谁提问（同时有多个会话在跑，或缺少会话信息）。"+
-			"请把这些选项作为普通文本写进你的回复正文，请用户在下一条消息里回复编号；不要重试本工具。"), nil
+			"请把这些选项作为普通文本写进你的回复正文，请用户在下一条消息里回复选项字母；不要重试本工具。"), nil
 	}
 	return s.askUser(questionsJSON)
 }

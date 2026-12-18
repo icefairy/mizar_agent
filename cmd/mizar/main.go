@@ -2510,7 +2510,7 @@ func main() {
 				if !a.GrillMode.IsActive() {
 					return "当前未处于拷问模式。输入 /grill 进入。", nil
 				}
-				return "当前处于拷问模式：模型会先用 ask_user_question 追问需求（每轮最多 3 问，每题带编号选项），\n需求收敛后输出「确认清单 + 风险与默认假设」并停下等指令。\n  · 退出：/grill off（或 /grill exit）\n  · 想直接看方案：先 /grill off 再 /plan", nil
+				return "当前处于拷问模式：模型会先用 ask_user_question 追问需求（每轮最多 3 问，每题带字母选项），\n需求收敛后输出「确认清单 + 风险与默认假设」并停下等指令。\n  · 退出：/grill off（或 /grill exit）\n  · 想直接看方案：先 /grill off 再 /plan", nil
 			}
 			guidance := ""
 			if !agent.IsModeEnterArg(arg) {
@@ -2519,7 +2519,7 @@ func main() {
 			a.GrillMode.Enter(guidance)
 			// 进入即开跑：否则用户还得再打一句「开始」模型才开始追问（见 RequestKickoff）。
 			a.Commands.RequestKickoff(agent.GrillKickoff)
-			msg := "✓ 已进入拷问模式（已自动开跑，无需再发「开始」）。模型会先复述理解，再用 ask_user_question 逐层追问（每轮最多 3 问，每题给编号选项，直接回数字即可）。"
+			msg := "✓ 已进入拷问模式（已自动开跑，无需再发「开始」）。模型会先复述理解，再用 ask_user_question 逐层追问（每轮最多 3 问，每题给字母选项，直接回选项字母即可）。"
 			if guidance != "" {
 				msg += fmt.Sprintf("\n拷问重点：%s", guidance)
 			}

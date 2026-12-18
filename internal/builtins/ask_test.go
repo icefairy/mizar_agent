@@ -14,8 +14,8 @@ func TestAskUserQuestionNoInteractiveFallsBackToText(t *testing.T) {
 	if err != nil {
 		t.Fatalf("降级路径不应报错: %v", err)
 	}
-	// 关键：不能只说「请自行决策」，必须把选项给出来让用户下一条回复编号
-	for _, want := range []string{"保留", "一并删除", "1)", "2)", "回复编号"} {
+	// 关键：不能只说「请自行决策」，必须把选项给出来让用户下一条回复选项字母
+	for _, want := range []string{"保留", "一并删除", "A)", "B)", "回复选项字母"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("降级提示缺少 %q:\n%s", want, out)
 		}
@@ -80,11 +80,11 @@ func TestAskUserQuestionRejectsBadArgs(t *testing.T) {
 func TestParseQuestionsAcceptsWrappedShapes(t *testing.T) {
 	q := `[{"id":"pick","question":"选哪个？","options":[{"label":"A"}]}]`
 	cases := map[string]string{
-		"裸数组":        q,
+		"裸数组":         q,
 		"questions 键": `{"questions":` + q + `}`,
 		"args 键":      `{"args":` + q + `}`,
-		"字符串化数组":    `"` + strings.ReplaceAll(strings.ReplaceAll(q, `\`, `\\`), `"`, `\"`) + `"`,
-		"双层包装":      `{"args":{"questions":` + q + `}}`,
+		"字符串化数组":      `"` + strings.ReplaceAll(strings.ReplaceAll(q, `\`, `\\`), `"`, `\"`) + `"`,
+		"双层包装":        `{"args":{"questions":` + q + `}}`,
 	}
 	for name, in := range cases {
 		qs, err := parseQuestions(in)
@@ -124,9 +124,49 @@ func TestRenderPlainQuestionsMulti(t *testing.T) {
 		{ID: "b", Question: "B?"},
 	})
 	if !strings.Contains(out, "问题 1/2") || !strings.Contains(out, "问题 2/2") {
-		t.Fatalf("多问题应带序号:\n%s", out)
+		t.Fatalf("多问题应带数字题号:\n%s", out)
 	}
 	if !strings.Contains(out, "直接回复文字") {
 		t.Fatalf("无选项问题应有提示:\n%s", out)
+	}
+}
+
+// 题号用数字、选项用字母：选项标记必须是 A)/B)，绝不能是 1)/2)。
+func TestRenderPlainQuestionsUsesLetterOptions(t *testing.T) {
+	out := RenderPlainQuestions([]Question{{
+		ID: "pick", Question: "选哪个？",
+		Options: []Option{{Label: "甲"}, {Label: "乙"}, {Label: "丙"}},
+	}})
+	for _, want := range []string{"A) 甲", "B) 乙", "C) 丙"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("选项应使用字母标记，缺少 %q:\n%s", want, out)
+		}
+	}
+	for _, bad := range []string{"1)", "2)", "3)"} {
+		if strings.Contains(out, bad) {
+			t.Fatalf("选项不该再用数字标记 %q:\n%s", bad, out)
+		}
+	}
+}
+
+// 多选提示也要用字母（A,C），但旧数字输入仍由各通路兼容层处理。
+func TestRenderPlainQuestionsMultiSelectHintUsesLetters(t *testing.T) {
+	out := RenderPlainQuestions([]Question{{
+		ID: "m", Question: "选哪些？", MultiSelect: true,
+		Options: []Option{{Label: "甲"}, {Label: "乙"}, {Label: "丙"}},
+	}})
+	if !strings.Contains(out, "A,C") {
+		t.Fatalf("多选提示应使用字母 A,C:\n%s", out)
+	}
+}
+
+// 工具描述喂给模型，必须与渲染一致：说字母选项，不再说 number。
+func TestAskUserDescriptionMentionsLetterOptions(t *testing.T) {
+	desc := toolAskUser().Description
+	if !strings.Contains(desc, "letter") {
+		t.Fatalf("Description 应说明用字母选项，实际: %s", desc)
+	}
+	if strings.Contains(desc, "picking a number") || strings.Contains(desc, "replying with the number") {
+		t.Fatalf("Description 不该再说 number 选项: %s", desc)
 	}
 }

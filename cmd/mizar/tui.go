@@ -504,7 +504,7 @@ func (m *tuiModel) renderAllDirect() {
 		sb.WriteString("\n")
 	}
 
-	// 待回答的提问：把问题与编号选项渲染进聊天区（用户直接在输入框回编号）。
+	// 待回答的提问：把问题与字母选项渲染进聊天区（用户直接在输入框回选项字母）。
 	// ⚠ 必须在 SetText 之前拼进 sb：早先实现放在 SetText 之后追加，
 	// 导致提示永远不显示——用户看不到题目/选项，只能干等到 5 分钟超时。
 	m.askMu.Lock()
@@ -525,14 +525,14 @@ func (m *tuiModel) renderAllDirect() {
 	m.statusBarDirect()
 }
 
-// renderAskPrompt 把待回答的提问渲染成聊天区文本块（黄色提示 + 题目 + 编号选项）。
+// renderAskPrompt 把待回答的提问渲染成聊天区文本块（黄色提示 + 题目 + 字母选项）。
 // 多问题时只渲染当前这一问（已答过的不再重复列出）。
 //
 // 抽成纯函数便于单测：“提问必须出现在渲染正文里”这个不变式曾被破坏
 // （旧实现把这段拼在 SetText 之后，用户永远看不到题目）。
 func renderAskPrompt(p *askPending) string {
 	var sb strings.Builder
-	sb.WriteString(sgrColor("yellow", "❓ 需要你的选择（回复编号，如 1；多选 1,3；直接回车 = 第 1 项）\n"))
+	sb.WriteString(sgrColor("yellow", "❓ 需要你的选择（回复选项字母，如 A；多选 A,C；直接回车 = A 项）\n"))
 	if len(p.qs) > 1 && p.idx < len(p.qs) {
 		sb.WriteString(sgrColor("yellow", fmt.Sprintf("（第 %d/%d 问）\n", p.idx+1, len(p.qs))))
 		sb.WriteString(sgrColor("yellow", strings.TrimRight(builtins.RenderPlainQuestions([]builtins.Question{p.qs[p.idx]}), "\n")+"\n"))
@@ -2431,8 +2431,8 @@ func (m *tuiModel) addQuitHint() {
 	m.addChatLine(chatLine{role: "system", content: hint, ts: time.Now()})
 }
 
-// askViaChat 是 TUI 侧的问答实现：把问题（带编号选项）渲染进聊天区，
-// 阻塞等待用户在输入框回复编号/文字。供 ask_user_question 与计划审批共用。
+// askViaChat 是 TUI 侧的问答实现：把问题（带字母选项）渲染进聊天区，
+// 阻塞等待用户在输入框回复选项字母/文字。供 ask_user_question 与计划审批共用。
 // 从 agent goroutine 调用；答案由 submitInput 在事件循环中填入 channel。
 func (m *tuiModel) askViaChat(questionsJSON string) (string, error) {
 	var qs []builtins.Question

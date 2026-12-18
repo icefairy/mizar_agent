@@ -39,14 +39,14 @@ func toolAskUser() plugins.Tool {
 	return plugins.Tool{
 		Name:        "ask_user_question",
 		NoTimeout:   true,
-		Description: "Ask the user a concise question when you need confirmation, a choice, or missing information before proceeding. Send one or more questions with stable ids. When options are provided the user answers by picking a number (interactive terminals) or by replying with the number in a follow-up message (non-interactive environments). Args: {questions: array(of question objects: id string, question string, header? string, options? array of label/description, multi_select? bool)}",
+		Description: "Ask the user a concise question when you need confirmation, a choice, or missing information before proceeding. Send one or more questions with stable ids. When options are provided the user answers by picking a letter (A, B, C...) in interactive terminals or by replying with the option letter in a follow-up message (non-interactive environments). Digits are also accepted for backward compatibility. Args: {questions: array(of question objects: id string, question string, header? string, options? array of label/description, multi_select? bool)}",
 		Run: func(args string) (string, error) {
 			if agentAskUser == nil {
 				// 无交互界面（Server/管道/CI）：不能阻塞等待，但可变相达成——
-				// 让模型把选项写进正文，用户下一条消息回编号。
+				// 让模型把选项写进正文，用户下一条消息回选项字母。
 				if qs, err := parseQuestions(args); err == nil && len(qs) > 0 {
 					return "⚠️ 当前环境无交互界面，无法阻塞等待回答。请立刻把下面的选项作为普通文本写进你的回复正文，" +
-						"请用户在下一条消息中回复编号（不要重试本工具）：\n\n" + RenderPlainQuestions(qs), nil
+						"请用户在下一条消息中回复选项字母（不要重试本工具）：\n\n" + RenderPlainQuestions(qs), nil
 				}
 				return "⚠️ 当前环境无交互界面（非 TUI 模式），无法向用户提问。请基于已有信息自主决策，或切换到交互式模式重试。", nil
 			}
@@ -169,7 +169,7 @@ func parseQuestions(args string) ([]Question, error) {
 }
 
 // RenderPlainQuestions 把问题渲染成纯文本选项清单（无交互环境的降级回退：
-// 让模型把选项写进正文，用户下一条消息回复编号）。
+// 让模型把选项写进正文，用户下一条消息回复选项字母）。
 func RenderPlainQuestions(qs []Question) string {
 	var sb strings.Builder
 	for i, q := range qs {
@@ -179,7 +179,7 @@ func RenderPlainQuestions(qs []Question) string {
 			fmt.Fprintf(&sb, "【提问】%s\n", q.Question)
 		}
 		for j, o := range q.Options {
-			fmt.Fprintf(&sb, "  %d) %s", j+1, o.Label)
+			fmt.Fprintf(&sb, "  %s) %s", optionMark(j), o.Label)
 			if o.Description != "" {
 				fmt.Fprintf(&sb, " — %s", o.Description)
 			}
@@ -191,11 +191,26 @@ func RenderPlainQuestions(qs []Question) string {
 		}
 		hint := "直接回车"
 		if q.MultiSelect {
-			hint = "多选：回复 1,3 或 1 3；直接回车"
+			hint = "多选：回复 A,C 或 A C；直接回车"
 		}
-		fmt.Fprintf(&sb, "  %s = 1) %s\n", hint, q.Options[0].Label)
+		fmt.Fprintf(&sb, "  %s = %s) %s\n", hint, optionMark(0), q.Options[0].Label)
 	}
 	return sb.String()
+}
+
+// optionMark 把 0-based 选项序号转成字母标记：0→A, 1→B, … 25→Z, 26→AA。
+// 题号在渲染里用数字（【问题N】/【问题 N/M】），选项用字母，两套体系互不混淆。
+func optionMark(j int) string {
+	n := j
+	s := ""
+	for {
+		s = string(rune('A'+n%26)) + s
+		n = n/26 - 1
+		if n < 0 {
+			break
+		}
+	}
+	return s
 }
 
 func findQ(qs []Question, id string) *Question {
