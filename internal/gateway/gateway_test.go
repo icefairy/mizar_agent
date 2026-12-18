@@ -572,7 +572,7 @@ func TestAskUserRoutedToNextMessage(t *testing.T) {
 	}()
 	// 问题应该发到聊天里，且带编号选项
 	got := ad.waitSends(t, 1, time.Second)
-	if !strings.Contains(got[0], "用哪个分支") || !strings.Contains(got[0], "1. main") {
+	if !strings.Contains(got[0], "用哪个分支") || !strings.Contains(got[0], "A. main") {
 		t.Fatalf("提问渲染不对: %q", got[0])
 	}
 	// 下一条消息被当作答案（而不是新任务）
@@ -837,7 +837,7 @@ func TestDegradeAnswersIsValidJSON(t *testing.T) {
 // 若按 {"questions":[...]} 解析就会渲染不出问题，这条测试锁住真实形状。
 func TestFormatAskJSONHandlesTopLevelArray(t *testing.T) {
 	out := formatAskJSON(`[{"id":"q1","question":"选哪个？","options":[{"label":"方案A","description":"快"},{"label":"方案B"}]}]`)
-	if !strings.Contains(out, "选哪个？") || !strings.Contains(out, "1. 方案A — 快") || !strings.Contains(out, "2. 方案B") {
+	if !strings.Contains(out, "选哪个？") || !strings.Contains(out, "A. 方案A — 快") || !strings.Contains(out, "B. 方案B") {
 		t.Fatalf("渲染不对: %q", out)
 	}
 	// 兼容包装形状
@@ -850,31 +850,89 @@ func TestFormatAskJSONHandlesTopLevelArray(t *testing.T) {
 	}
 }
 
-// 回归：题号与选项号不能用同一种「N.」标记，否则用户分不清「1)」是题目还是选项。
-// 题号用【问题N】，选项号保留「N.」，两套体系清晰可分。
+// 回归：题号用数字、选项用字母——两套体系天然不同，用户一眼分得清。
+// 题号【问题1】，选项 A./B.，绝不能出现数字选项号「1.」。
 func TestFormatAskJSONDistinguishesQuestionAndOptionNumbers(t *testing.T) {
-	raw := `[{"id":"q1","question":"选A还是B？","options":[{"label":"A"},{"label":"B"}]},` +
-		`{"id":"q2","question":"选C还是D？","options":[{"label":"C"},{"label":"D"}]}]`
+	raw := `[{"id":"q1","question":"选A还是B？","options":[{"label":"甲"},{"label":"乙"}]},` +
+		`{"id":"q2","question":"选C还是D？","options":[{"label":"丙"},{"label":"丁"}]}]`
 	out := formatAskJSON(raw)
-	// 题号用【问题N】标记
+	// 题号用数字【问题N】标记
 	if !strings.Contains(out, "【问题1】选A还是B？") || !strings.Contains(out, "【问题2】选C还是D？") {
 		t.Fatalf("题号应使用【问题N】标记，实际: %q", out)
 	}
-	// 旧的裸「N)」题号不能出现（会和选项的「N.」混淆）
-	if strings.Contains(out, "1) 选A") || strings.Contains(out, "\n2) 选C") {
-		t.Fatalf("题号不该再用裸 N) 形式: %q", out)
+	// 选项号必须是字母 A./B.
+	if !strings.Contains(out, "A. 甲") || !strings.Contains(out, "B. 乙") ||
+		!strings.Contains(out, "A. 丙") || !strings.Contains(out, "B. 丁") {
+		t.Fatalf("选项号应使用字母 A./B.: %q", out)
 	}
-	// 选项号仍是「N.」
-	if !strings.Contains(out, "1. A") || !strings.Contains(out, "2. D") {
-		t.Fatalf("选项号应保留 N. 形式: %q", out)
+	// 数字选项号「1.」「2.」不能出现（题号是【问题N】，不再是数字选项号）
+	if strings.Contains(out, "\n  1. ") || strings.Contains(out, "\n  2. ") {
+		t.Fatalf("选项号不该再用数字 N. 形式: %q", out)
 	}
 }
 
-// 回归：用户看到【问题1】后可能照抄成「问题1=2」这样的答复，解析器要能认出来。
+// 回归：用户照着新格式回「问题1=B」要能解析；旧的数字「问题1=2」也必须兼容。
 func TestParseAnswerAcceptsQuestionLabelPrefix(t *testing.T) {
-	raw := `[{"id":"q1","question":"选A还是B？","options":[{"label":"A"},{"label":"B"}]},` +
-		`{"id":"q2","question":"选C还是D？","options":[{"label":"C"},{"label":"D"}]}]`
-	got := parseAnswer(raw, "问题1=2, 问题2=1")
+	raw := `[{"id":"q1","question":"选A还是B？","options":[{"label":"甲"},{"label":"乙"}]},` +
+		`{"id":"q2","question":"选C还是D？","options":[{"label":"丙"},{"label":"丁"}]}]`
+	for _, tc := range []struct {
+		answer string
+		want   []string
+	}{
+		{"问题1=B, 问题2=A", []string{"乙", "丙"}}, // 新格式：字母选项号
+		{"问题1=2, 问题2=1", []string{"乙", "丙"}}, // 旧格式：数字选项号，仍兼容
+		{"问题1：b, 问题2：a", []string{"乙", "丙"}}, // 全角冒号 + 小写
+	} {
+		got := parseAnswer(raw, tc.answer)
+		var answers []struct {
+			ID    string `json:"id"`
+			Value string `json:"value"`
+		}
+		if err := json.Unmarshal([]byte(got), &answers); err != nil {
+			t.Fatalf("解析结果不是合法 JSON: %s", got)
+		}
+		if len(answers) != 2 || answers[0].Value != tc.want[0] || answers[1].Value != tc.want[1] {
+			t.Fatalf("答复 %q 解析错，期望 %v，实际: %s", tc.answer, tc.want, got)
+		}
+	}
+}
+
+// 回归：选项字母答复——单题回 B、多题按位置回「B,A」，都要解析；纯数字旧输入仍可用。
+// 权限确认的「允许/拒绝」文本不能被误判成序号，须落到自由文本分支。
+func TestParseAnswerAcceptsLetterOptions(t *testing.T) {
+	raw := `[{"id":"q1","question":"选哪个？","options":[{"label":"main"},{"label":"dev"}]},` +
+		`{"id":"q2","question":"再来？","options":[{"label":"是"},{"label":"否"}]}]`
+	for _, tc := range []struct {
+		answer string
+		want   []string
+	}{
+		{"B", []string{"dev"}},         // 单题纯字母（只答第一题场景）
+		{"B,A", []string{"dev", "是"}},  // 多题按位置
+		{"2", []string{"dev"}},         // 旧纯数字仍兼容
+		{"1,2", []string{"main", "否"}}, // 旧多题数字仍兼容
+	} {
+		got := parseAnswer(raw, tc.answer)
+		var answers []struct {
+			Value string `json:"value"`
+		}
+		if err := json.Unmarshal([]byte(got), &answers); err != nil {
+			t.Fatalf("解析结果不是合法 JSON: %s", got)
+		}
+		if len(answers) < len(tc.want) {
+			t.Fatalf("答复 %q 解析出 %d 项，期望至少 %d 项: %s", tc.answer, len(answers), len(tc.want), got)
+		}
+		for i, w := range tc.want {
+			if answers[i].Value != w {
+				t.Fatalf("答复 %q 第 %d 项期望 %q，实际: %s", tc.answer, i+1, w, got)
+			}
+		}
+	}
+}
+
+// 权限门禁这类非结构化答复必须原样落到每题 value，不能被当序号吞掉。
+func TestParseAnswerFreeTextFallback(t *testing.T) {
+	raw := `[{"id":"q1","question":"允许吗？","options":[{"label":"允许"},{"label":"拒绝"}]}]`
+	got := parseAnswer(raw, "允许，但要说明原因")
 	var answers []struct {
 		ID    string `json:"id"`
 		Value string `json:"value"`
@@ -882,7 +940,7 @@ func TestParseAnswerAcceptsQuestionLabelPrefix(t *testing.T) {
 	if err := json.Unmarshal([]byte(got), &answers); err != nil {
 		t.Fatalf("解析结果不是合法 JSON: %s", got)
 	}
-	if len(answers) != 2 || answers[0].Value != "B" || answers[1].Value != "C" {
-		t.Fatalf("问题号前缀答复解析错: %s", got)
+	if len(answers) != 1 || answers[0].Value != "允许，但要说明原因" {
+		t.Fatalf("自由文本应原样落到 value: %s", got)
 	}
 }

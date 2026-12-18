@@ -126,7 +126,7 @@ func (g *Gateway) idText(s *chatSession) string {
 // ask_user_question 的 IM 通路
 // ============================================================================
 
-// formatAskJSON 把 ask_user_question 的 questions JSON 渲染成可读文本 + 编号选项。
+// formatAskJSON 把 ask_user_question 的 questions JSON 渲染成可读文本：题号数字、选项字母。
 // 解析失败时原样返回，至少不丢信息。
 func formatAskJSON(raw string) string {
 	qs, err := parseQuestionsForIM(raw)
@@ -136,18 +136,19 @@ func formatAskJSON(raw string) string {
 	var b strings.Builder
 	b.WriteString("Agent 需要你补充信息：\n")
 	for i, q := range qs {
-		// 题号用【问题N】、选项号用「N.」——两套标记必须不同，否则用户分不清
-		// 「1)」指的是题目还是选项。单题时题头仍可用【问题1】明确指代。
+		// 题号用数字【问题N】，选项用字母 A./B.——两套体系天然不同，
+		// 用户一眼就能分清「问题2」是第二题、「B」是某题的第二个选项。
 		fmt.Fprintf(&b, "\n【问题%d】%s\n", i+1, q.Question)
 		for j, o := range q.Options {
+			mark := optionMark(j)
 			if o.Description != "" {
-				fmt.Fprintf(&b, "  %d. %s — %s\n", j+1, o.Label, o.Description)
+				fmt.Fprintf(&b, "  %s. %s — %s\n", mark, o.Label, o.Description)
 			} else {
-				fmt.Fprintf(&b, "  %d. %s\n", j+1, o.Label)
+				fmt.Fprintf(&b, "  %s. %s\n", mark, o.Label)
 			}
 		}
 	}
-	b.WriteString("\n回复「问题号=选项号」即可（如 问题1=2, 问题2=1；单题可直接回选项号 1；也可直接输入文字答复）。")
+	b.WriteString("\n回复「问题号=选项字母」即可（如 问题1=B, 问题2=A；单题可直接回选项字母 B；也可直接输入文字答复）。")
 	return b.String()
 }
 
@@ -186,7 +187,7 @@ func parseQuestionsForIM(raw string) ([]askQuestion, error) {
 // 形状必须是 builtins.Answer（{"id","value"}）——ask_user_question 与权限门禁
 // 的确认解析器都按 value 取值，写成别的字段名会被当成「没答」而 fail-safe 拒绝。
 //
-// 兼容四种输入：显式「问题号=选项号」、「1,3」按题序、单题纯选项号、自由文本。
+// 兼容四种输入：显式「问题号=选项字母或数字」、位置选项号（字母/数字）、单题纯选项号、自由文本。
 // 解析不出序号时按自由文本答复——工具本身能处理非结构化答案。
 func parseAnswer(questionsJSON, answer string) string {
 	answer = strings.TrimSpace(answer)
@@ -197,20 +198,20 @@ func parseAnswer(questionsJSON, answer string) string {
 	if err != nil || len(qs) == 0 {
 		return answer
 	}
-	// 显式题号答复："问题1=2, 问题2=1" —— 题号与选项号一一对应，不受输入顺序影响。
-	// 渲染里题号是【问题N】、选项号是「N.」，用户照着写就落到这里。
+	// 显式题号答复："问题1=B, 问题2=2" —— 题号与选项一一对应，不受输入顺序影响。
+	// 渲染里题号是【问题N】、选项是 A./B.，用户照着写就落到这里；旧数字选项也认。
 	if pairs := reQuestionOption.FindAllStringSubmatch(answer, -1); len(pairs) > 0 {
 		out := make([]map[string]any, 0, len(pairs))
 		for _, p := range pairs {
 			qi, e1 := strconv.Atoi(p[1])
-			oi, e2 := strconv.Atoi(p[2])
-			if e1 != nil || e2 != nil || qi < 1 || qi > len(qs) {
+			oi, ok := parseOptionIndex(p[2])
+			if e1 != nil || !ok || qi < 1 || qi > len(qs) {
 				continue
 			}
 			q := qs[qi-1]
 			label := ""
-			if oi >= 1 && oi <= len(q.Options) {
-				label = q.Options[oi-1].Label
+			if oi >= 0 && oi < len(q.Options) {
+				label = q.Options[oi].Label
 			}
 			out = append(out, map[string]any{"id": q.ID, "value": label})
 		}
@@ -220,17 +221,17 @@ func parseAnswer(questionsJSON, answer string) string {
 			}
 		}
 	}
-	// 数字答复：按题序取选项 label（单题直接回选项号，或 "1,2" 按位置对应）
-	if nums, err := splitNums(answer); err == nil && len(nums) > 0 {
-		out := make([]map[string]any, 0, len(nums))
-		for i, n := range nums {
+	// 按位置答复：字母或数字选项号（"B,A" / "1,2" / 单题 "B"）按题序对应
+	if refs, err := splitOptionRefs(answer); err == nil && len(refs) > 0 {
+		out := make([]map[string]any, 0, len(refs))
+		for i, idx := range refs {
 			if i >= len(qs) {
 				break
 			}
 			q := qs[i]
 			label := ""
-			if n >= 1 && n <= len(q.Options) {
-				label = q.Options[n-1].Label
+			if idx >= 0 && idx < len(q.Options) {
+				label = q.Options[idx].Label
 			}
 			out = append(out, map[string]any{"id": q.ID, "value": label})
 		}
@@ -275,25 +276,58 @@ func degradeAnswers(questionsJSON, note string) string {
 	return string(b)
 }
 
-// reQuestionOption 匹配「问题1=2」「问题2：1」这类显式题号=选项号答复。
-// 渲染里题号用【问题N】、选项号用「N.」，用户照着写就是这种形式。
-var reQuestionOption = regexp.MustCompile(`问题\s*(\d+)\s*[=＝:：]\s*(\d+)`)
+// reQuestionOption 匹配「问题1=B」「问题2：1」这类显式题号=选项答复。
+// 题号是数字，选项既可是字母（新格式）也可是数字（旧格式兼容）。
+var reQuestionOption = regexp.MustCompile(`问题\s*(\d+)\s*[=＝:：]\s*([A-Za-z]|\d+)`)
 
-// splitNums 尝试把 "1,2" / "1 2" 解析成题号序列；含非数字则返回 error。
-func splitNums(s string) ([]int, error) {
+// optionMark 把 0-based 选项序号转成字母标记：0→A, 1→B, … 25→Z, 26→AA。
+func optionMark(j int) string {
+	n := j
+	s := ""
+	for {
+		s = string(rune('A'+n%26)) + s
+		n = n/26 - 1
+		if n < 0 {
+			break
+		}
+	}
+	return s
+}
+
+// parseOptionIndex 把选项标记解析成 0-based 序号。
+// 字母大小写不敏感（A/a→0），数字按 1-based（1→0）以兼容旧格式。
+func parseOptionIndex(s string) (int, bool) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return 0, false
+	}
+	r := []rune(strings.ToUpper(s))
+	if len(r) == 1 && r[0] >= 'A' && r[0] <= 'Z' {
+		return int(r[0] - 'A'), true
+	}
+	n, err := strconv.Atoi(s)
+	if err != nil || n < 1 {
+		return 0, false
+	}
+	return n - 1, true
+}
+
+// splitOptionRefs 把 "B,A" / "1,2" / "B 2" 解析成 0-based 选项序号序列；
+// 任一项认不出就返回 error，调用方据此落到自由文本分支。
+func splitOptionRefs(s string) ([]int, error) {
 	parts := strings.FieldsFunc(s, func(r rune) bool {
-		return r == ',' || r == '，' || r == ' ' || r == '、' || r == '/'
+		return r == ',' || r == '，' || r == ' ' || r == '、' || r == '/' || r == ';' || r == '；'
 	})
 	if len(parts) == 0 {
 		return nil, fmt.Errorf("empty")
 	}
 	out := make([]int, 0, len(parts))
 	for _, p := range parts {
-		n, err := strconv.Atoi(p)
-		if err != nil {
-			return nil, err
+		idx, ok := parseOptionIndex(p)
+		if !ok {
+			return nil, fmt.Errorf("invalid option ref: %q", p)
 		}
-		out = append(out, n)
+		out = append(out, idx)
 	}
 	return out, nil
 }
