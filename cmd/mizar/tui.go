@@ -587,10 +587,6 @@ func (m *tuiModel) statusBarText() string {
 	s := &m.stats
 	var sb strings.Builder
 
-	// 等待进度指示：spinner 动画 + 轮换宣传语 + 已等待秒数
-	// （固定在状态栏，不影响聊天区；流式回复真正输出文本后由「▲ 回复中」接管，spinner 才消失。
-	//  注意：不能在 streamActive 置真时就隐藏——首个流式 delta 与首个可见文本之间可能有数秒间隔
-	//  （如思考阶段），此时若立即隐藏动画会出现「动画没了但内容迟迟不来」的空白期。）
 	m.streamMu.Lock()
 	streaming := m.streamActive
 	streamText := m.extr.Text()
@@ -602,13 +598,6 @@ func (m *tuiModel) statusBarText() string {
 	}
 	streamPromptEst := m.streamPromptEst
 	m.streamMu.Unlock()
-	if m.loading && (!streaming || streamText == "") {
-		frame := spinnerFrames[int(m.spinnerIdx.Load())%len(spinnerFrames)]
-		line := spinnerLines[int(m.spinnerLine.Load())%len(spinnerLines)]
-		secs := int((time.Now().UnixNano() - m.spinnerSet.Load()) / int64(time.Second))
-		sb.WriteString(sgrColor("yellow", fmt.Sprintf("%s %s 已等待 %d 秒 ", frame, line, secs)))
-		sb.WriteString(sgrColor("fuchsia", "| "))
-	}
 
 	sb.WriteString(sgrColor("fuchsia", "tokens: "))
 	sb.WriteString(formatTokens(s.CumulativeTotalTokens))
@@ -714,6 +703,20 @@ func (m *tuiModel) statusBarText() string {
 	if noteAlive {
 		sb.WriteString(sgrColor("fuchsia", " | "))
 		sb.WriteString(sgrColor("yellow", note))
+	}
+
+	// 等待进度指示：spinner 动画 + 轮换宣传语 + 已等待秒数
+	// （固定在状态栏行尾，不影响聊天区；流式回复真正输出文本后由「▲ 回复中」接管，spinner 才消失。
+	//  注意：不能在 streamActive 置真时就隐藏——首个流式 delta 与首个可见文本之间可能有数秒间隔
+	//  （如思考阶段），此时若立即隐藏动画会出现「动画没了但内容迟迟不来」的空白期。）
+	if m.loading && (!streaming || streamText == "") {
+		frame := spinnerFrames[int(m.spinnerIdx.Load())%len(spinnerFrames)]
+		line := spinnerLines[int(m.spinnerLine.Load())%len(spinnerLines)]
+		secs := int((time.Now().UnixNano() - m.spinnerSet.Load()) / int64(time.Second))
+		if sb.Len() > 0 {
+			sb.WriteString(sgrColor("fuchsia", " | "))
+		}
+		sb.WriteString(sgrColor("yellow", fmt.Sprintf("%s %s 已等待 %d 秒", frame, line, secs)))
 	}
 
 	return sb.String()
