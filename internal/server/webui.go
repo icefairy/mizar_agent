@@ -884,11 +884,10 @@ func (s *Server) compactWebConversation(convID, customPrompt string) string {
 	if len(c.Messages) <= 1 {
 		return "✗ 消息不足，无需压缩"
 	}
-	// convMessage → agent.Message
-	msgs := make([]agent.Message, 0, len(c.Messages))
-	for _, m := range c.Messages {
-		msgs = append(msgs, agent.Message{Role: m.Role, Content: m.Content})
-	}
+	// convMessage → agent.Message：与 agent 运行时同口径（conversationInitial，
+	// 正文 + 工具交换成对消息）。只取 Content 会漏掉工具输出、估算严重偏低，
+	// 会出现「状态栏早已超限、/compact 却说无需压缩」的矛盾。
+	msgs := conversationInitial(c)
 	est := agent.EstimateMessages(msgs)
 
 	// 自定义摘要指引：临时包裹 Summarize

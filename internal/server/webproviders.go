@@ -195,6 +195,9 @@ func (s *Server) handleWebStatus(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 上下文占用：估算当前会话消息 tokens / (窗口 - 预留)
+	// 口径必须与 agent 运行时一致（conversationInitial：正文 + 工具交换成对
+	// 消息）。只算 convMessage.Content 会漏掉工具调用的 Args/Result/Reply
+	// ——工具消息的 Content 只是一行展示摘要，会话工具一多就严重低估。
 	ctxPct := 0.0
 	ctxEst := 0
 	ctxLimit := 0
@@ -203,11 +206,7 @@ func (s *Server) handleWebStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	if id := r.URL.Query().Get("id"); id != "" && ctxLimit > 0 {
 		if c := s.web.store.get(id); c != nil {
-			msgs := make([]agent.Message, 0, len(c.Messages))
-			for _, m := range c.Messages {
-				msgs = append(msgs, agent.Message{Role: m.Role, Content: m.Content})
-			}
-			ctxEst = agent.EstimateMessages(msgs)
+			ctxEst = agent.EstimateMessages(conversationInitial(c))
 			ctxPct = float64(ctxEst) / float64(ctxLimit) * 100
 		}
 	}
