@@ -1141,7 +1141,15 @@ func (s *Server) handleWebRun(w http.ResponseWriter, r *http.Request) {
 	if body.ConversationID != "" && ag.HistoryTrimmed() {
 		s.persistTrimmedHistory(body.ConversationID, ag.Initial)
 	}
-	// 本轮结束：草稿已并入正式答复（落盘历史），清掉临时文件
+	// 本轮结束：草稿已并入正式答复（落盘历史），清掉临时文件。
+	// ⚠ 成功路径的 assistant 消息必须**先落盘再广播 run_done**：
+	// 前端收到 run_done 会立刻补发排队消息并刷新历史，若答复还没写进
+	// webstore，用户会看到「上一条的最终答复迟迟不出/刷新后消失，
+	// 下一条排队消息先跑了出去」。
+	if err == nil && body.ConversationID != "" {
+		s.web.store.appendMsg(body.ConversationID, convMessage{Role: "assistant", Content: reply})
+		s.maybeAutoTitle(body.ConversationID)
+	}
 	if body.ConversationID != "" {
 		s.draft.finish(body.ConversationID)
 		// 广播「本轮结束」：页面在后台被系统杀掉/刷新时，发起请求的那个标签页
@@ -1160,10 +1168,6 @@ func (s *Server) handleWebRun(w http.ResponseWriter, r *http.Request) {
 		}
 		errJSON(w, http.StatusInternalServerError, err.Error())
 		return
-	}
-	if body.ConversationID != "" {
-		s.web.store.appendMsg(body.ConversationID, convMessage{Role: "assistant", Content: reply})
-		s.maybeAutoTitle(body.ConversationID)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"reply": reply})
 }

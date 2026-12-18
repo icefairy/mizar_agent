@@ -906,6 +906,11 @@
       const j = await api("/web/api/conversations");
       convs = j.conversations || [];
     } catch (e) { convs = []; }
+    // 会话列表就绪后清一遍过期排队项（超过 24h / 会话已删除的）。
+    // 必须在 loadQueue 之后执行才有完整的 convs 可对照——refresh 时
+    // enterApp 先 loadQueue、后 loadConversations(true)，顺序正好。
+    pruneStaleQueue();
+    renderQueueBar();
     renderConvList();
     if (autoSelect) {
       // 恢复上次打开的会话（刷新/页面被系统杀掉后重开，应回到原来那个会话，
@@ -1293,7 +1298,11 @@
       try { m = JSON.parse(ev.data); } catch (e) { return; }
       if (m.type === "pong") { hbLastPong = Date.now(); return; }
       if (m.type === "hello") {
-        // 服务端主动告知当前运行归属；若正在跑当前会话而后台期间漏了事件，立即补齐
+        // 服务端主动告知当前运行归属。hello 只在单值字段里报（老协议），
+        // 多会话并发时它可能指向别的会话——不能据此判断「本会话是否在跑」。
+        // 一律走 reconcileBusy 的权威路径：按 running_convs 集合校正本地
+        // busy/running 状态，再决定补不补齐事件、要不要 drain 排队消息。
+        reconcileBusy();
         if (m.running && m.running_conv === curConv) backfillEvents(curConv, true);
         return;
       }
@@ -1435,7 +1444,10 @@
   // onRunDoneRemote 收到服务端的「本轮结束」事件时的收尾。
   // 本页正持有该轮的 pending 请求时不用管（runTurn 的 finally 会处理）。
   function onRunDoneRemote(convId) {
-    if (busyConv === convId) return;   // 本页发的，走 runTurn 正常路径
+    // 本会话在跑（可能是别的标签页发起的）：不能只清状态——最终答复此刻
+    // 由服务端落盘，本页 DOM 里没有它。必须刷新历史把答复拉下来，
+    // 否则用户停在旧画面，切走再切回才发现「刚才那轮的答复没显示」。
+    if (busyConv === convId) { loadConvQuietly(convId); return; }
     if (convId && convId !== curConv) return;
     runningConv = null;
     abortBtn.classList.add("hidden");
@@ -1863,22 +1875,47 @@
       else localStorage.removeItem("mizar-queue");
     } catch (e) {}
   }
+  // 排队消息保鲜期：超过 24h 的旧排队项在加载时清除。
+  // 场景：消息排着队、页面放了一天再刷新——上一轮早已结束、早已不是
+  // 用户此刻想说的话，自动重发一遍只会造成困惑（用户 2026-12-19 反馈）。
+  // 会话已不存在的排队项同样清掉（切回那个会话永远不会发生）。
+  // 注意 loadConversations 只在进入页面/重连时调用，prune 也在那里触发。
+  const QUEUE_TTL_MS = 24 * 3600 * 1000;
+  let pruned = false;
+  function pruneStaleQueue() {
+    const now = Date.now();
+    const convIds = new Set(convs.map((c) => c.id));
+    const kept = pendingQueue.filter((it) => {
+      if (now - (it.ts || now) > QUEUE_TTL_MS) return false;
+      // 只有会话列表已经加载过一次，才按「会话不存在」清理——
+      // 否则会误杀「进页面时列表还没返回」的排队项。
+      if (it.conv && pruned && !convIds.has(it.conv)) return false;
+      return true;
+    });
+    pruned = true;
+    if (kept.length !== pendingQueue.length) {
+      pendingQueue = kept;
+      saveQueue();
+    }
+  }
   function loadQueue() {
     try {
       const raw = localStorage.getItem("mizar-queue");
       if (!raw) return;
       const arr = JSON.parse(raw);
       if (Array.isArray(arr)) {
+        const now = Date.now();
         arr.forEach((it) => {
-          if (it && it.text) pendingQueue.push({ id: ++queueSeq, text: it.text, conv: it.conv, kind: it.kind === "steer-pending" ? "queue" : (it.kind || "queue") });
+          if (it && it.text) pendingQueue.push({ id: ++queueSeq, text: it.text, conv: it.conv, ts: it.ts || now, kind: it.kind === "steer-pending" ? "queue" : (it.kind || "queue") });
         });
       }
     } catch (e) {}
+    // 会话列表还没加载完，过期判断放到 loadConversations 完成后（pruneOnConvs）
     renderQueueBar();
   }
   function pushQueue(text, conv, kind) {
     const id = ++queueSeq;
-    pendingQueue.push({ id: id, text: text, conv: conv, kind: kind || "queue" });
+    pendingQueue.push({ id: id, text: text, conv: conv, ts: Date.now(), kind: kind || "queue" });
     saveQueue();
     renderQueueBar();
     return id;
@@ -1916,9 +1953,15 @@
     mine.forEach((it) => {
       const kindCls = it.kind === "steer" ? "steer" : (it.kind === "steer-pending" ? "pending" : "");
       const label = it.kind === "steer" ? "已注入" : (it.kind === "steer-pending" ? "注入中" : "排队");
+      // 排队超过 5 分钟：提示这条已经放了很久，避免用户在排队条里
+      // 看到一条旧消息「自动重发」而摸不着头脑（过期项由 pruneStaleQueue 清除）。
+      const age = it.ts ? (Date.now() - it.ts) : 0;
+      const stale = (it.kind === "queue" && age > 5 * 60 * 1000)
+        ? '<span class="qage">（' + (age > 3600e3 ? Math.round(age / 3600e3) + " 小时前" : Math.round(age / 60e3) + " 分钟前") + '发送）</span>'
+        : "";
       html += '<div class="qitem" data-qid="' + it.id + '">' +
         '<span class="qbadge ' + kindCls + '">' + label + '</span>' +
-        '<span class="qtext" title="' + esc(it.text) + '">' + esc(it.text) + '</span>' +
+        '<span class="qtext" title="' + esc(it.text) + '">' + esc(it.text) + '</span>' + stale +
         '<button class="qdel" type="button" title="取消这条">✕</button>' +
         '</div>';
     });
@@ -2075,15 +2118,21 @@
       if (e && e.status === 409) {
         // 409 现在只可能两种原因：本会话已有一轮在跑，或服务端跨会话并发已满。
         // 都当排队处理，稍后自动补发；不当错误展示。
+        // 回滚 UI：这一轮没有真正开始，刚画的用户气泡与空 turn 卡片必须撤掉
+        // （排队条里已有同文条目，刷新/补发时还会再画一遍）。
         if (turnEl) { try { turnEl.remove(); } catch (e2) {} }
+        resetTurn();
         pushQueue(text, myConv, "queue");
         flashQuick("服务端正忙，已排队，稍后自动发送");
       } else if (curConv === myConv) {
         cancelStreamRender();
+        // 失败时保留已有流式内容再报错，否则用户已看到的半截回复会被错误气泡顶掉。
         const body = ensureReply();
-        const wrap = body.parentElement.parentElement;
-        wrap.className = "msg error";
-        wrap.__raw = "⚠ " + e.message;
+        if (!streamBuf) {
+          const wrap = body.parentElement.parentElement;
+          wrap.className = "msg error";
+          wrap.__raw = "⚠ " + e.message;
+        }
         body.innerHTML = md("⚠ " + e.message);
       }
     } finally { finish(myConv); }

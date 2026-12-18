@@ -109,6 +109,16 @@ func (s *Server) runLive() bool {
 	if s.busyRun.Load() {
 		return true
 	}
+	// busyRun 是全局单值：多会话并发时 A 结束（releaseRunFor）会把它清掉，
+	// B 可能还在跑——单看它会把「B 在跑」误判成空闲（steer 被降级成排队、
+	// 排队消息刷新页面后又被重发一遍，2026-12-19 用户实测问题的源头之一）。
+	// 按会话的窗口期集合非空即视为在跑。
+	s.busyMu.Lock()
+	n := len(s.busyConvs)
+	s.busyMu.Unlock()
+	if n > 0 {
+		return true
+	}
 	if a := s.agentFor(s.RunConv()); a != nil {
 		return a.Running()
 	}
@@ -298,6 +308,14 @@ func (s *Server) isConvRunning(convID string) bool {
 // busyRunActive 当前是否有任意会话在跑（用于 /status 的全局 running）。
 func (s *Server) anyRunLive() bool {
 	if s.busyRun.Load() {
+		return true
+	}
+	// 按会话的窗口期集合也要算：busyRun 是全局单值，多会话并发时
+	// 一个会话 release 就会把它拉回 false，另一会话可能还在跑。
+	s.busyMu.Lock()
+	n := len(s.busyConvs)
+	s.busyMu.Unlock()
+	if n > 0 {
 		return true
 	}
 	if s.pool != nil {

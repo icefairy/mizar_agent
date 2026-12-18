@@ -427,6 +427,8 @@ body.lb-open { overflow: hidden; }
   border-radius: 4px; background: transparent; color: var(--text-dim); cursor: pointer;
 }
 .queue-bar .qdel:hover { color: var(--danger); border-color: var(--danger); }
+/* 排队很久的消息旁边的小字提示（几小时前的旧排队项） */
+.queue-bar .qage { flex: none; font-size: 10px; color: var(--text-dim); opacity: .8; white-space: nowrap; }
 
 /* ---------- 输入区 ---------- */
 .composer { border-top: 1px solid var(--border); background: var(--bg-panel); padding: 8px 16px 12px; }
