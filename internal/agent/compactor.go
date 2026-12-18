@@ -447,6 +447,13 @@ func (c *Compactor) Compact(msgs []Message) ([]Message, error) {
 	// 典型场景：KeepRecentTokens 过小 → 保留的消息本身就接近原大小，
 	// 再叠加摘要开销反而更大。这种情况宁可放弃，也不写一条「越压越大」的记录。
 	if before, after := EstimateMessages(msgs), EstimateMessages(out); after >= before {
+		// 细分「为什么没变小」：最常见且最浪费的原因是摘要模型把输入
+		// 「原样复述」（某些代理/小模型/低温度下，摘要≈序列化输入本身），
+		// 此时守卫每步必触发、每步白烧一次摘要 LLM 调用。给出可诊断的文案，
+		// 并附摘要与输入的重合度，便于用户排查上游模型配置。
+		if ratio := summaryEchoRatio(summary, toSummarize); ratio >= 0.8 {
+			return msgs, fmt.Errorf("压缩后未变小（%d → %d tokens）：摘要疑似复述原文（重合度 %.0f%%），放弃本次压缩——请检查摘要模型/代理是否把摘要请求原样转写", before, after, ratio*100)
+		}
 		return msgs, fmt.Errorf("压缩后未变小（%d → %d tokens），放弃本次压缩", before, after)
 	}
 	return out, nil
@@ -517,6 +524,13 @@ func (c *Compactor) CompactSegment(msgs []Message, from, to int) (SegmentResult,
 	out = append(out, msgs[to:]...)
 
 	if before, after := EstimateMessages(msgs), EstimateMessages(out); after >= before {
+		// 细分「为什么没变小」：最常见且最浪费的原因是摘要模型把输入
+		// 「原样复述」（某些代理/小模型/低温度下，摘要≈序列化输入本身），
+		// 此时守卫每步必触发、每步白烧一次摘要 LLM 调用。给出可诊断的文案，
+		// 并附摘要与输入的重合度，便于用户排查上游模型配置。
+		if ratio := summaryEchoRatio(summary, toSummarize); ratio >= 0.8 {
+			return res, fmt.Errorf("压缩后未变小（%d → %d tokens）：摘要疑似复述原文（重合度 %.0f%%），放弃本次压缩——请检查摘要模型/代理是否把摘要请求原样转写", before, after, ratio*100)
+		}
 		return res, fmt.Errorf("压缩后未变小（%d → %d tokens），放弃本次压缩", before, after)
 	}
 
@@ -532,6 +546,44 @@ func (c *Compactor) CompactSegment(msgs []Message, from, to int) (SegmentResult,
 		Dropped:   dropped,
 		Compacted: true,
 	}, nil
+}
+
+// summaryEchoRatio 估算「摘要复述原文」的程度：摘要里有多少比例的
+// 24 字符片段能在被摘要消息的正文里找到。正常摘要（模型归纳重写）
+// 重合度很低；摘要模型把输入原样转写/复述时接近 1。
+// 用于把「压缩后未变小」的笼统报错细分成可诊断的原因。
+func summaryEchoRatio(summary string, toSummarize []Message) float64 {
+	if len(summary) < 64 {
+		return 0 // 短摘要谈不上复述
+	}
+	const gram = 24
+	var sb strings.Builder
+	for _, m := range toSummarize {
+		sb.WriteString(m.Content)
+		sb.WriteByte('\n')
+	}
+	src := sb.String()
+	if len(src) < gram {
+		return 0
+	}
+	seen := make(map[string]bool)
+	total := 0
+	hit := 0
+	for i := 0; i+gram <= len(summary); i += gram {
+		g := summary[i : i+gram]
+		if seen[g] {
+			continue // 重复片段只算一次，防摘要自我重复刷重合度
+		}
+		seen[g] = true
+		total++
+		if strings.Contains(src, g) {
+			hit++
+		}
+	}
+	if total == 0 {
+		return 0
+	}
+	return float64(hit) / float64(total)
 }
 
 // isSplitUserSpan 判断切点是否落在某个 user span 的内部。

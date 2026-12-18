@@ -792,6 +792,12 @@ func (a *Agent) Run(task string) (reply string, err error) {
 
 	step := 0
 	stepWarned := false // 步数预算预警只提醒一次
+	// 压缩失败退避：同一轮 Run 内 CompactSegment 连续失败达到阈值后暂停
+	// 循环内自动压缩（每步白烧一次摘要 LLM 调用且 est 不降，纯浪费；
+	// 真正的兜底交给上游 400 触发的溢出路径 trimHistoryOnOverflow/emergencyTrim）。
+	// 上下文发生实质变化（历史被改写/溢出裁剪）时清零重新计数。
+	compactFailStreak := 0
+	const compactFailBackoff = 3
 	var qc lifecycle.QueryContext
 	for unlimited || step < a.MaxSteps {
 		q.BeginStep()
@@ -834,7 +840,12 @@ func (a *Agent) Run(task string) (reply string, err error) {
 		// 压缩检查
 		if a.Compactor != nil {
 			est := EstimateMessages(msgs)
-			if a.Compactor.ShouldCompact(est) {
+			if compactFailStreak >= compactFailBackoff {
+				// 退避中：连续失败已达阈值，跳过循环内自动压缩，
+				// 真超限由上游 400 的溢出路径（trimHistoryOnOverflow 等）兜底。
+				a.log("%s", q.FormatLog("compact_backoff", "est=", fmt.Sprintf("%d", est),
+					" fails=", fmt.Sprintf("%d", compactFailStreak), " step=", fmt.Sprintf("%d", qc.Step)))
+			} else if a.Compactor.ShouldCompact(est) {
 				a.log("%s", q.FormatLog("compact", "est=", fmt.Sprintf("%d", est), " step=", fmt.Sprintf("%d", qc.Step)))
 				a.Hooks.fireCompactionBefore(&HookContext{RunID: string(qc.QueryID), SessionID: a.ConvID, Step: qc.Step, Task: task, EstTokens: est, Messages: msgs}, a.logf)
 				compacted := false
@@ -842,8 +853,10 @@ func (a *Agent) Run(task string) (reply string, err error) {
 				// ① 先压「本轮之前的会话历史」——这是唯一能安全回写 Initial 的范围。
 				res, err := a.Compactor.CompactSegment(msgs, histStart, histEnd)
 				if err != nil {
-					a.log("%s", q.FormatLog("compact_fail", "err=", err.Error()))
+					compactFailStreak++
+					a.log("%s", q.FormatLog("compact_fail", "err=", err.Error(), " streak=", fmt.Sprintf("%d", compactFailStreak)))
 				} else if res.Compacted {
+					compactFailStreak = 0
 					msgs = res.Messages
 					histEnd = res.NewTo
 					compacted = true
@@ -863,7 +876,8 @@ func (a *Agent) Run(task string) (reply string, err error) {
 					full := a.Compactor.FindCutPoint(msgs)
 					if full > 0 {
 						if out, cerr := a.Compactor.Compact(msgs); cerr != nil {
-							a.log("%s", q.FormatLog("compact_fail", "err=", cerr.Error()))
+							compactFailStreak++
+							a.log("%s", q.FormatLog("compact_fail", "err=", cerr.Error(), " streak=", fmt.Sprintf("%d", compactFailStreak)))
 						} else {
 							msgs = out
 							// 整段压缩后 [system, 摘要, 保留段] 已无法区分「历史」与「本轮」，
@@ -991,6 +1005,9 @@ func (a *Agent) Run(task string) (reply string, err error) {
 					a.log("%s", q.FormatLog("overflow_history_trim",
 						"msgs=", fmt.Sprintf("%d", len(msgs)),
 						"est=", fmt.Sprintf("%d", EstimateMessages(msgs))))
+					// 溢出路径改写了历史：清零循环内压缩的失败计数，
+					// 之后 ShouldCompact 若仍越线可再尝试（新历史可能压得动）。
+					compactFailStreak = 0
 					a.notifyEmergency(0, len(msgs))
 					continue
 				}
