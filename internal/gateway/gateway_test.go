@@ -849,3 +849,40 @@ func TestFormatAskJSONHandlesTopLevelArray(t *testing.T) {
 		t.Fatal("解析失败要保留原文")
 	}
 }
+
+// 回归：题号与选项号不能用同一种「N.」标记，否则用户分不清「1)」是题目还是选项。
+// 题号用【问题N】，选项号保留「N.」，两套体系清晰可分。
+func TestFormatAskJSONDistinguishesQuestionAndOptionNumbers(t *testing.T) {
+	raw := `[{"id":"q1","question":"选A还是B？","options":[{"label":"A"},{"label":"B"}]},` +
+		`{"id":"q2","question":"选C还是D？","options":[{"label":"C"},{"label":"D"}]}]`
+	out := formatAskJSON(raw)
+	// 题号用【问题N】标记
+	if !strings.Contains(out, "【问题1】选A还是B？") || !strings.Contains(out, "【问题2】选C还是D？") {
+		t.Fatalf("题号应使用【问题N】标记，实际: %q", out)
+	}
+	// 旧的裸「N)」题号不能出现（会和选项的「N.」混淆）
+	if strings.Contains(out, "1) 选A") || strings.Contains(out, "\n2) 选C") {
+		t.Fatalf("题号不该再用裸 N) 形式: %q", out)
+	}
+	// 选项号仍是「N.」
+	if !strings.Contains(out, "1. A") || !strings.Contains(out, "2. D") {
+		t.Fatalf("选项号应保留 N. 形式: %q", out)
+	}
+}
+
+// 回归：用户看到【问题1】后可能照抄成「问题1=2」这样的答复，解析器要能认出来。
+func TestParseAnswerAcceptsQuestionLabelPrefix(t *testing.T) {
+	raw := `[{"id":"q1","question":"选A还是B？","options":[{"label":"A"},{"label":"B"}]},` +
+		`{"id":"q2","question":"选C还是D？","options":[{"label":"C"},{"label":"D"}]}]`
+	got := parseAnswer(raw, "问题1=2, 问题2=1")
+	var answers []struct {
+		ID    string `json:"id"`
+		Value string `json:"value"`
+	}
+	if err := json.Unmarshal([]byte(got), &answers); err != nil {
+		t.Fatalf("解析结果不是合法 JSON: %s", got)
+	}
+	if len(answers) != 2 || answers[0].Value != "B" || answers[1].Value != "C" {
+		t.Fatalf("问题号前缀答复解析错: %s", got)
+	}
+}
