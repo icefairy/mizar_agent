@@ -1,5 +1,6 @@
 {
   "disabled": [
-    "memory_hmem.ts"
+    "memory_hmem.ts",
+    "time_context.ts"
   ]
 }

@@ -49,6 +49,8 @@ const (
 	pluginCleanupFn = "plugin_cleanup"
 )
 
+
+
 // Manager 管理插件加载、热重载与工具注册。
 type Manager struct {
 	mu         sync.RWMutex
@@ -58,11 +60,20 @@ type Manager struct {
 	tools      map[string]Tool
 	commands   map[string]Command   // 斜杠命令（command_* 导出）
 	rpcMethods map[string]RPCMethod // 自定义 JSON-RPC 方法（rpc_* 导出）
+	prompts    map[string]Prompt    // 动态上下文片段（prompt_* 导出）
 	modTime    map[string]time.Time
 	maxExec    time.Duration     // 单次插件执行超时
 	onTool     func(name string) // 工具调用回调（技能统计用）
 	disabled   map[string]bool   // 禁用的工具（不注册、不可调用，不影响提示词）
 	disabledPl map[string]bool   // 禁用的插件文件（不加载；热重载时跳过）
+	// enabledPl 用户显式启用的插件文件（覆盖 defaultDisabledPlugins 的默认禁用）。
+	//
+	// 为什么需要它：部分内置插件按作者意图「默认禁用」（memory_hmem.ts 需自建服务、
+	// time_context.ts 会增加 volatile 变化），但老用户机上的 .disabled.json 常被
+	// 自己改过（/plugins enable|disable 会落盘），资产同步为保护用户改动会跳过覆盖
+	// —— 光靠 .disabled.json 兜不住「默认禁用」。所以默认禁用名单在 Go 侧也记一份
+	// （defaultDisabledPlugins），用户显式启用后进 enabledPl 覆盖它，重启仍生效。
+	enabledPl map[string]bool
 
 	// LSP 提供者注册跟踪（按文件名，热重载时清理用）
 	lspDiagNames map[string][]string // filename → registered diagnostic provider names
@@ -89,9 +100,11 @@ func NewManager(dir string, host *engine.HostFuncs) *Manager {
 		tools:         make(map[string]Tool),
 		commands:      make(map[string]Command),
 		rpcMethods:    make(map[string]RPCMethod),
+		prompts:       make(map[string]Prompt),
 		modTime:       make(map[string]time.Time),
 		disabled:      make(map[string]bool),
 		disabledPl:    make(map[string]bool),
+		enabledPl:     make(map[string]bool),
 		maxExec:       30 * time.Second,
 		lspDiagNames:  make(map[string][]string),
 		lspCompNames:  make(map[string][]string),
@@ -286,6 +299,7 @@ func (m *Manager) unloadPlugin(filename string) {
 		m.removeToolsLocked(filename)
 		m.removeCommandsLocked(filename)
 		m.removeRPCLocked(filename)
+		m.removePromptsLocked(filename)
 		m.removeLSPLocked(filename)
 		m.removeServersLocked(filename)
 		m.hookReg.RemoveFile(filename)
@@ -345,21 +359,23 @@ func (m *Manager) loadPlugin(filename string) error {
 		return fmt.Errorf("exec %s: %w", filename, err)
 	}
 
-	// 收集导出的 tool_* 函数与 command_* 命令、rpc_* 方法
+	// 收集导出的 tool_* 函数与 command_* 命令、rpc_* 方法、prompt_* 上下文片段
 	tools := m.collectTools(filename, vm)
 	cmds := m.collectCommands(filename, vm)
 	rpcs := m.collectRPC(filename, vm)
+	prompts := m.collectPrompts(filename, vm)
 
-	if len(tools) == 0 && len(cmds) == 0 && len(rpcs) == 0 && lspRegs == 0 {
+	if len(tools) == 0 && len(cmds) == 0 && len(rpcs) == 0 && len(prompts) == 0 && lspRegs == 0 {
 		vm.Close()
-		return fmt.Errorf("plugin %s: no tool_*, command_*, rpc_* exports or LSP providers found", filename)
+		return fmt.Errorf("plugin %s: no tool_*, command_*, rpc_*, prompt_* exports or LSP providers found", filename)
 	}
 	// 原子替换：先收集再提交
 	m.mu.Lock()
-	// 移除旧引擎里属于该文件的工具、命令、RPC、LSP 提供者、Hook 回调
+	// 移除旧引擎里属于该文件的工具、命令、RPC、prompt、LSP 提供者、Hook 回调
 	m.removeToolsLocked(filename)
 	m.removeCommandsLocked(filename)
 	m.removeRPCLocked(filename)
+	m.removePromptsLocked(filename)
 	m.removeLSPLocked(filename)
 	m.removeServersLocked(filename) // 关闭旧 HTTP 服务器，释放端口
 	for _, t := range tools {
@@ -377,6 +393,9 @@ func (m *Manager) loadPlugin(filename string) error {
 	}
 	for _, r := range rpcs {
 		m.rpcMethods[r.Name] = r
+	}
+	for _, p := range prompts {
+		m.prompts[p.Name] = p
 	}
 	var old *engine.Engine
 	if old, _ = m.engines[filename]; old != nil {
@@ -624,8 +643,11 @@ func (m *Manager) SetPluginDisabled(filename string, disabled bool) {
 	m.mu.Lock()
 	if disabled {
 		m.disabledPl[filename] = true
+		delete(m.enabledPl, filename)
 	} else {
 		delete(m.disabledPl, filename)
+		// 显式启用要留痕：覆盖 defaultDisabledPlugins 的默认禁用（重启后仍启用）
+		m.enabledPl[filename] = true
 	}
 	m.mu.Unlock()
 	if disabled {
@@ -639,24 +661,56 @@ func (m *Manager) disabledPluginsPath() string {
 	return filepath.Join(m.dir, ".disabled.json")
 }
 
-// saveDisabledPlugins 把禁用清单落盘（幂等，失败仅日志）。
+// saveDisabledPlugins 把禁用/显式启用清单落盘（幂等，失败仅日志）。
 func (m *Manager) saveDisabledPlugins() {
 	list := m.DisabledPlugins()
-	data, err := json.MarshalIndent(map[string]any{"disabled": list}, "", "  ")
+	m.mu.RLock()
+	enabled := make([]string, 0, len(m.enabledPl))
+	for f := range m.enabledPl {
+		enabled = append(enabled, f)
+	}
+	m.mu.RUnlock()
+	sort.Strings(enabled)
+	payload := map[string]any{"disabled": list}
+	if len(enabled) > 0 {
+		payload["enabled"] = enabled
+	}
+	data, err := json.MarshalIndent(payload, "", "  ")
 	if err != nil {
 		return
 	}
 	_ = os.WriteFile(m.disabledPluginsPath(), data, 0o644)
 }
 
+// defaultDisabledPlugins 是「默认禁用」的内置插件（用户可 /plugins enable 开启）。
+//
+// 与 assets 里的 .disabled.json 双保险：老用户机的 .disabled.json 若被改过，
+// 资产同步会跳过覆盖（保护用户改动），光靠文件兜不住默认禁用。
+// 只对「目录里确实存在该文件」的插件生效（见 LoadDisabledPlugins）。
+var defaultDisabledPlugins = []string{
+	"memory_hmem.ts",  // 需自建 HMEM 服务；SQLite 版 memory.ts 为默认后端
+	"time_context.ts", // 时间感知：按间隔注入当前时间，默认关闭（注入会扰动 volatile 缓存）
+}
+
 // LoadDisabledPlugins 从插件目录的 .disabled.json 读入禁用清单（启动时调用）。
+// 优先级：defaultDisabledPlugins（默认禁用） < .disabled.json 的 disabled < enabled（显式启用）。
 func (m *Manager) LoadDisabledPlugins() {
+	m.mu.Lock()
+	for _, n := range defaultDisabledPlugins {
+		// 只对确实存在的插件文件生效，避免不存在也进禁用清单（/plugins 列出一堆幽灵项）
+		if _, err := os.Stat(filepath.Join(m.dir, n)); err == nil {
+			m.disabledPl[n] = true
+		}
+	}
+	m.mu.Unlock()
+
 	data, err := os.ReadFile(m.disabledPluginsPath())
 	if err != nil {
 		return
 	}
 	var f struct {
 		Disabled []string `json:"disabled"`
+		Enabled  []string `json:"enabled"`
 	}
 	if json.Unmarshal(data, &f) != nil {
 		return
@@ -664,6 +718,11 @@ func (m *Manager) LoadDisabledPlugins() {
 	m.mu.Lock()
 	for _, n := range f.Disabled {
 		m.disabledPl[n] = true
+		delete(m.enabledPl, n)
+	}
+	for _, n := range f.Enabled {
+		delete(m.disabledPl, n)
+		m.enabledPl[n] = true
 	}
 	m.mu.Unlock()
 }

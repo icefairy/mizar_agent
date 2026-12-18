@@ -1,3 +1,43 @@
+## [未发布] — 2026-12-18 时间感知插件（内置、默认禁用、按间隔注入 + `/time_context` 设置）
+
+### 🕒 时间感知内置插件 `time_context.ts`
+
+- **做什么**：按间隔把「当前时间」注入模型上下文——`【当前时间】2026-12-18 15:04 周五（本地时区，每 60 分钟刷新）`。
+  间隔默认 **60 分钟**，`/time_context <分钟>` 改，`/time_context` 看状态（上次/下次注入时间），
+  也可直接改 `~/.mizar/time-context.json`（`interval_minutes` / `last_inject_unix`）。
+- **默认禁用**（`/plugins enable time_context` 或 `/enable_plugin time_context.ts` 开启）。
+  开启后首次立即注入一次，之后「距上次注入不足间隔就返回空串 = 本轮完全不注入」。
+- **缓存纪律**：注入点只在 **volatile 层**（本轮 turn 之后的 user 消息，不进会话历史），
+  间隔内返回空串使 volatile 逐字节稳定 → `system + 历史 + turn` 前缀不受影响、volatile 也连续命中；
+  到期才注入一次新时间，失效的只有 volatile 这一条。**不进 system、不进 turn、不进历史**。
+
+### 🔌 插件新导出约定 `prompt_*`：动态上下文片段
+
+- 此前插件只能 `hook_on`（返回值仅记日志，改不了发给 LLM 的消息），没法把动态内容塞进上下文。
+  新增：插件导出 `prompt_<name>()`，每轮 `Run` 构建 volatile 层时经 `Manager.PromptContext()`
+  调用一次（按名排序拼接；返回 `""` = 本轮不注入；单插件报错只记日志，不影响主流程与其它插件）。
+  `internal/plugins/prompt.go`（收集/卸载/访问），接线在 `internal/agent/loop.go` 的 `buildVolatileSection` 末尾。
+- 热重载/禁用/删除插件时片段同步注销（与 `tool_*` / `command_*` / `rpc_*` 同一套机制）；
+  只导出 `prompt_*` 的插件也算有效插件。
+
+### 🛡 默认禁用不再只靠 `.disabled.json`
+
+- 老用户机上的 `~/.mizar/extensions/.disabled.json` 常被改过（`/plugins enable|disable` 会落盘），
+  资产同步为保护用户改动会跳过覆盖 → 光靠它兜不住「默认禁用」（新内置插件会被当成启用）。
+  现在默认禁用名单在 Go 侧也记一份（`defaultDisabledPlugins`：`memory_hmem.ts`、`time_context.ts`，
+  只对目录里确实存在的文件生效），优先级 `默认禁用 < .disabled.json 的 disabled < enabled`；
+  用户显式 `/plugins enable` 会落进 `enabled` 列表留痕，重启后仍启用。
+- 资产里的 `.disabled.json` 同步补上 `time_context.ts`（新装双保险）。
+
+### 🧪 测试
+
+- `internal/plugins/prompt_test.go`：`prompt_*` 收集/空串不注入/禁用后注销/只导出 prompt_* 可加载；
+  `time_context.ts` 真实资产跑通「首次注入 → 间隔内空串 → 拨时间到 61 分钟前再注入 → `/time_context 15` 改间隔」；
+  默认禁用 + 显式启用后重启仍启用。
+- `internal/agent/plugin_prompt_test.go`：动态内容落在 volatile（不是 system/turn），
+  且「去掉 volatile 后两轮逐条一致」——前缀缓存不变式。
+- `go build ./...`；`go test ./internal/plugins/ ./internal/assets/ ./internal/engine/ ./internal/agent/` 通过。
+
 ## [v0.8.28] — 2026-12-17 profiles 多实例、任务书全链路（脚本模式/启用禁用/兜底）、网关命令与渲染对齐 CLI
 
 这一版把「Mizar 能不能顶替 Hermes 干活」这件事做实了：**多 profile 隔离**（一个 profile 一套

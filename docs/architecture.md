@@ -556,6 +556,7 @@ Mizar 支持 `-serve` 持久运行（daemon），对外提供三种接入方式�
 | `rpc_<name>(params)` | 注册自定义 JSON-RPC 方法 | HTTP `POST /rpc` + WS 均可调 `name` 方法 |
 | `ws_emit(event, dataJSON)` | 主动向所有 WS 客户端广播自定义事件 | 客户端收到 `{"type":"event","event":"<自定义>","data":...}` |
 | `command_<name>(args)` | 注册交互式斜杠命令 | CLI interactive 输入 `/name args` |
+| `prompt_<name>()` | 注册**动态上下文片段**：每轮 Run 构建 volatile 层时被调用一次，返回非空文本就追加进这条 volatile 消息（返回 `""` = 本轮不注入） | 无需调用，自动注入 |
 
 插件示例（notify.ts）：
 
@@ -568,6 +569,30 @@ export function rpc_notify(params) {
 ```
 
 注意：`ws_emit` 宿主函数在 Server 启动后注入，插件需经 `ReloadAll()` 强制重载才能拿到（`LoadAll` 是增量重载，modTime 未变不会重新执行）。
+
+#### 动态上下文片段（`prompt_*`）与缓存纪律
+
+`hook_on` 回调的返回值只被记日志，**改不了发给 LLM 的消息**。想让插件把**动态内容塞进上下文**，
+导出 `prompt_<name>()` 即可：每轮 `Run` 构建 volatile 层（`Agent.buildVolatileSection`）时调用一次
+（`Manager.PromptContext()`，按名排序拼接；单个插件报错只记日志，不影响其它插件与主流程）。
+
+- **缓存影响 🟡**：片段落在 volatile 层 = **本轮 turn 之后的 user 消息，不进会话历史**
+  （历史只回写 turn / 工具交换 / reply）。所以片段变化只让 volatile 这一条失效，
+  `system + 历史 + turn` 的前缀逐字节稳定。**绝不能**把它塞进 system 或 turn（那会作废整条前缀）。
+- **间隔由插件自己把关**：没到期就返回 `""` —— 等价于本轮不注入，volatile 逐字节不变，
+  连 volatile 这条也连续命中缓存。内置 `time_context.ts`（时间感知）就是这个套路。
+
+插件示例（time_context.ts 简化版）：
+
+```ts
+export function prompt_time_context(): string {
+  const st = loadState();           // ~/.mizar/time-context.json（interval_minutes / last_inject_unix）
+  const now = time_unix();
+  if (st.lastInjectUnix > 0 && now - st.lastInjectUnix < st.intervalMinutes * 60) return "";
+  saveState(st.intervalMinutes, now);
+  return "【当前时间】" + formatLocal(now);
+}
+```
 
 ### 10.6 认证与动态开关
 

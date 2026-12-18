@@ -533,6 +533,10 @@ Unix 有 bracketed paste，粘贴本来就是整段处理，不受影响。
 | `image_vision.ts` | `image_describe` | 多模态图片识别 |
 | `memory.ts` / `memory_hmem.ts` | `mem_*` | 长期记忆（见下节，二选一） |
 | `skill_market.ts` | `market_skill_*` + `/market` | 云技能市场（SkillHub，免鉴权）：`/market <关键词>` 搜到带编号清单 → `/market install <编号>` 装到 `~/.mizar/skills/` |
+| `time_context.ts` | — + `/time_context` | **时间感知**：按间隔（默认 60 分钟，`/time_context <分钟>` 可改）往 volatile 层注入一行当前时间；间隔内不注入（保前缀缓存）。**默认禁用**，`/plugins enable time_context` 开启 |
+
+导出 `prompt_<name>()` 的插件可提供「动态上下文片段」：每轮构建 volatile 层时被调用一次，
+返回非空文本就追加进 volatile 消息（详见 `docs/architecture.md` 10.5）。
 
 - **内置资产自动释放**：以上插件与技能（交接 / 记忆 / 数据库 / 浏览器 / mizar-config）用 `go:embed` 内嵌，**首次运行自动释放**到 `~/.mizar`，**只补缺不覆盖**（保护用户修改），`--no-assets` 可关闭。
 

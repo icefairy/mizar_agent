@@ -605,6 +605,14 @@ func (a *Agent) buildVolatileSection() string {
 	if up := a.SystemUpdatePrompt(); up != "" {
 		sb.WriteString(up)
 	}
+	// 插件动态上下文（prompt_* 导出）：如时间感知插件按间隔注入当前时间。
+	// 放最后一行——它是本轮最新的动态信息，模型对末尾更敏感；且 volatile 是
+	// 「turn 之后的一条 user 消息」（不进历史），变化只失效自己这一条前缀。
+	if a.Plugins != nil {
+		if p := strings.TrimSpace(a.Plugins.PromptContext()); p != "" {
+			sb.WriteString("\n" + p + "\n")
+		}
+	}
 	return sb.String()
 }
 
