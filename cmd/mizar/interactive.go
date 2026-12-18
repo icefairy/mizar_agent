@@ -200,17 +200,18 @@ func interactive(a *agent.Agent, st *session.Store, sessionID *string) {
 			}
 			out, err := runUserBash(cmd)
 			out = strings.TrimRight(out, "\n")
-			if out != "" {
-				fmt.Println(out)
-			}
-			if err != nil {
-				fmt.Printf("(! 退出非零: %v)\n", err)
+			// 同一份回显既用于终端显示也写进历史：超长输出在这里被裁剪，
+			// 完整内容落盘（否则一条 `!git log` 就能把上下文窗口挤爆）。
+			echo := buildBashEchoContent(cmd, out, err)
+			// 首行是上面已经打印过的 "$ cmd"，显示时跳过避免重复
+			if _, body, ok := strings.Cut(echo, "\n"); ok && body != "" {
+				fmt.Println(body)
 			}
 			// 落盘 + 内存历史：user=bash 命令，assistant=命令输出（带非零退出标记）
 			st.Append(*sessionID, agent.Message{Role: agent.RoleUser, Content: "!" + cmd})
-			st.Append(*sessionID, agent.Message{Role: agent.RoleAssistant, Content: buildBashEchoContent(cmd, out, err)})
+			st.Append(*sessionID, agent.Message{Role: agent.RoleAssistant, Content: echo})
 			a.Initial = append(a.Initial, agent.Message{Role: agent.RoleUser, Content: "!" + cmd})
-			a.Initial = append(a.Initial, agent.Message{Role: agent.RoleAssistant, Content: buildBashEchoContent(cmd, out, err)})
+			a.Initial = append(a.Initial, agent.Message{Role: agent.RoleAssistant, Content: echo})
 			continue
 		}
 

@@ -12,7 +12,9 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	// "mizar/internal/builtins"
 	"mizar/internal/agent"
+	"mizar/internal/builtins"
 	"mizar/internal/plugins"
 	"mizar/internal/shell"
 )
@@ -402,13 +404,80 @@ func runUserBash(cmd string) (string, error) {
 	return shell.CleanOutput(buf.String()), err
 }
 
+// "!" 本地命令输出在「显示 + 进历史」两侧共用的上限。
+//
+// 一条 `!git log` 的输出可达数十 KB —— 原样写进会话历史后，下一轮请求的
+// 估算量会瞬间越过上下文窗口（状态栏直接显示 >100%），连正常对话都发不出去。
+// 超过上限时只保留头部，完整输出落盘到临时文件，历史里留一行路径提示。
+const (
+	bashHistoryMaxLines = 100
+	bashHistoryMaxBytes = 8 * 1024
+)
+
+// clipBashOutput 把 ! 命令的输出裁成头部若干行。
+// 返回 (头部内容, 总行数, 总字节数, 是否超限)。未超限时原样返回。
+func clipBashOutput(full string) (head string, totalLines, totalBytes int, truncated bool) {
+	totalBytes = len(full)
+	lines := strings.Split(full, "\n")
+	// 末尾的空行是 Split 产物（输出以 \n 结尾），不计入行数
+	if len(lines) > 1 && lines[len(lines)-1] == "" {
+		lines = lines[:len(lines)-1]
+	}
+	totalLines = len(lines)
+	if totalLines <= bashHistoryMaxLines && totalBytes <= bashHistoryMaxBytes {
+		return full, totalLines, totalBytes, false
+	}
+	var sb strings.Builder
+	used := 0
+	for i, line := range lines {
+		if i >= bashHistoryMaxLines {
+			break
+		}
+		sz := len(line) + 1 // +1 for 换行符
+		if used+sz > bashHistoryMaxBytes {
+			if i > 0 {
+				break
+			}
+			// 首行就超预算：按剩余预算按 rune 边界截断，不能整行放过去
+			if room := bashHistoryMaxBytes - used; room > 0 {
+				if room < len(line) {
+					cut := room
+					for cut > 0 && !utf8.RuneStart(line[cut]) {
+						cut--
+					}
+					line = line[:cut]
+				}
+				sb.WriteString(line)
+			}
+			break
+		}
+		if i > 0 {
+			sb.WriteByte('\n')
+		}
+		sb.WriteString(line)
+		used += sz
+	}
+	return sb.String(), totalLines, totalBytes, true
+}
+
 // buildBashEchoContent 生成 bash 命令执行结果的 assistant 回显文本，
-// 用于纳入对话历史，让模型在后续轮次能看到命令输出。
+// 用于纳入对话历史（以及终端/TUI 展示），让模型在后续轮次能看到命令输出。
+//
+// 超长输出会被裁剪，完整内容落盘到临时文件（走 builtins.DumpLargeOutput，
+// 与 bash 工具同一套逻辑）—— 直接原样入账会把上下文窗口挤爆。
 func buildBashEchoContent(cmd, output string, err error) string {
+	head, totalLines, totalBytes, truncated := clipBashOutput(output)
 	var sb strings.Builder
 	sb.WriteString(fmt.Sprintf("$ %s\n", cmd))
-	if output != "" {
-		sb.WriteString(output)
+	sb.WriteString(head)
+	if truncated {
+		if path, werr := builtins.DumpLargeOutput(output); werr == nil {
+			sb.WriteString(fmt.Sprintf("\n... [输出过长已截断: 共 %d 行 / %d 字节；完整内容: %s]",
+				totalLines, totalBytes, path))
+		} else {
+			sb.WriteString(fmt.Sprintf("\n... [输出过长已截断: 共 %d 行 / %d 字节；落盘失败: %v]",
+				totalLines, totalBytes, werr))
+		}
 	}
 	if err != nil {
 		sb.WriteString(fmt.Sprintf("\n[exit error: %v]", err))

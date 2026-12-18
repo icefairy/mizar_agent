@@ -144,6 +144,13 @@ func detectLineEndings(content string) string {
 	return "\n"
 }
 
+// DumpLargeOutput 把超大输出落盘到临时文件并返回路径。
+//
+// 与 bash 工具内部「截断 + 落盘」共用同一套逻辑（caps 探测到的可写临时目录，
+// Android / 精简容器里 /tmp 不存在也能用）。供 cmd/mizar 的 "!" 本地命令等
+// 调用方复用，避免各自再造一份落盘实现。
+func DumpLargeOutput(content string) (string, error) { return dumpToTemp(content) }
+
 // dumpToTemp 将超限输出落盘到临时文件，返回路径。
 //
 // Android / 精简容器里 /tmp 常常不存在或只读，os.CreateTemp("") 会直接失败。
