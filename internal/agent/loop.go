@@ -852,6 +852,11 @@ func (a *Agent) Run(task string) (reply string, err error) {
 					// 状态栏也读 Initial。不回写的话压缩成果只活在本次 Run 的局部 msgs 里——
 					// 用户看到「上下文 102% 却一直不压缩」，且每轮白烧一次摘要调用。
 					a.Initial = append([]Message(nil), msgs[histStart:histEnd]...)
+					// 标记历史被改写：调用方（WebUI）据此把压缩成果落盘。
+					// 不标记的后果：WebUI 下一条消息又用 conversationInitial 从
+					// 落盘原史重建请求 → 每个 step 都对同一份 230k 历史反复
+					// CompactSegment 失败，白烧摘要调用且越跑越涨。
+					a.historyTrimmed = true
 				} else {
 					// ② 历史段没有合法切点（如首次对话就单轮超窗）：退回压整段。
 					// 本轮消息会被调用方重新追加，所以这里不回写 Initial，只保证本次请求不超窗。
