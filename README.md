@@ -2,9 +2,9 @@
 
 > 北斗第六星 · 双星系统 —— 主星与辅星，互为陪伴，缺一不可
 
-**当前版本：`v0.8.28`**
+**当前版本：`v0.8.29`**
 
-[![Version](https://img.shields.io/badge/version-v0.8.28-blue.svg)](#版本号从哪来)
+[![Version](https://img.shields.io/badge/version-v0.8.29-blue.svg)](#版本号从哪来)
 [![License](https://img.shields.io/badge/License-AGPL%20v3-blue.svg)](LICENSE)
 
 **开阳 (Mizar)** 是一个极简、零依赖、单文件、可自举的 AI Agent 框架。
@@ -44,6 +44,25 @@
 姊妹项目 [璇玑 (Xuanji)](https://github.com/icefairy/xuanji) 取北斗一二星（枢纽之意），负责 AI 网关汇聚与路由；Mizar 取北斗第六星（辅星相伴之意），负责 Agent 本体与自举扩展。一枢纽，一自举，同源同构。
 
 ---
+
+## v0.8.29 亮点：时间感知插件（默认禁用） · 工具注入默认 index + BM25 检索 · 运行模式 run_mode
+
+- **时间感知内置插件 `time_context.ts`（默认禁用）**：按间隔把「当前时间」注入上下文
+  （默认 60 分钟，`/time_context <分钟>` 可调）。注入点只在 **volatile 层**（不进 system / turn / 历史），
+  间隔内返回空串让 volatile 逐字节稳定，连 volatile 这条也连续命中前缀缓存；
+  到期才注入一次，失效范围只有 volatile 自身。
+- **插件新导出 `prompt_*`**：插件可往 volatile 层注入动态上下文片段，热重载/禁用即注销；
+  只导出 `prompt_*` 的插件也算有效插件。
+- **默认禁用不再只靠 `.disabled.json`**：Go 侧再记一份 `defaultDisabledPlugins` 兜底，
+  老用户机上被手改过的禁用列表也挡得住新内置插件被误启用。
+- **工具注入默认 `index`**：系统提示与 tools 清单只含核心工具，其余工具只列索引段
+  （且隐藏 0 使用次数的），`tool_search` 换成 BM25（CJK 分词）按需加载；声明数组 append-only，
+  不打断前缀缓存。新增 `mizar -tool`：命令行单次调用任意内置工具，输出可直接进管道。
+- **全局运行模式 `run_mode`（`-mode`）**：TUI / DSL / WebUI / gateway 各入口统一；
+  Windows 默认走 WebUI 一次性免登。
+- **网关 / UI 修复**：`!` 本地命令大输出裁剪落盘（50 行上限），不再撑爆上下文；
+  `ask_user_question` 改【问题N】+ 选项字母 `A.`/`B.` 消除歧义（兼容旧数字作答）；
+  运行中状态栏轮播提示语移到行尾。
 
 ## v0.8.28 亮点：profiles 多实例 · 任务书全链路（脚本模式/启用禁用/兜底） · 网关命令与渲染对齐 CLI
 
@@ -1205,7 +1224,7 @@ mizar/
 **唯一真源**：`cmd/mizar/main.go` 第 60 行
 
 ```go
-var version = "v0.8.28"
+var version = "v0.8.29"
 ```
 
 改版本**只改这一处**，其余各处要么自动派生、要么需要手动同步：
@@ -1213,7 +1232,7 @@ var version = "v0.8.28"
 | 位置 | 如何获取 | 是否需要手改 |
 |---|---|---|
 | `mizar --version` / TUI 横幅 / WebUI（顶栏、左侧栏底部、页面标题） | 二进制内置的 `version` 变量 | ❌ 自动 |
-| `Makefile` 的 `VERSION`（发布包命名 `mizar_v0.8.28-<平台>.tgz`） | `sed` 从 `main.go` 解析 | ❌ 自动 |
+| `Makefile` 的 `VERSION`（发布包命名 `mizar_v0.8.29-<平台>.tgz`） | `sed` 从 `main.go` 解析 | ❌ 自动 |
 | `/web/api/version` 与 `/web/api/me` 返回的 `version` 字段 | `server.cfg.Version` ← `versionString()` | ❌ 自动 |
 | 本 README 顶部的「当前版本」与 Version 徽章 | — | ✅ **需手改** |
 | `docs/changelog.md` 的版本标题 | — | ✅ **需手改** |

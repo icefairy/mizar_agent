@@ -1,4 +1,4 @@
-## [未发布] — 2026-12-18 时间感知插件（内置、默认禁用、按间隔注入 + `/time_context` 设置）
+## [v0.8.29] — 2026-12-18 时间感知插件（内置、默认禁用） · 工具注入 index + BM25 检索 · 运行模式 run_mode
 
 ### 🕒 时间感知内置插件 `time_context.ts`
 
@@ -28,6 +28,31 @@
   只对目录里确实存在的文件生效），优先级 `默认禁用 < .disabled.json 的 disabled < enabled`；
   用户显式 `/plugins enable` 会落进 `enabled` 列表留痕，重启后仍启用。
 - 资产里的 `.disabled.json` 同步补上 `time_context.ts`（新装双保险）。
+
+### 🧰 工具注入默认 index + `tool_search` 改 BM25 + `mizar -tool` 单工具 CLI
+
+- 系统提示与 tools 清单默认只含核心工具，其余工具只列「名称 + 一句话描述」的索引段（静态缓存友好）；
+  索引段隐藏使用次数为 0 的工具（`tool_index.go` 的 `unusedToolSet`），按需用 `tool_search` 加载，
+  加载后本会话常驻，声明数组 append-only（不重排、不打断前缀缓存）。
+- `tool_search` 的检索换成 BM25（`tool_bm25.go`，支持 CJK 分词）——工具成百上千时按关键词命中更准。
+- 新增 `mizar -tool <名> -tool-args '...'`（`cmd/mizar/toolcmd.go`）：命令行单次调用任意内置工具，
+  stdout 只有工具结果本身，可进管道；`-tool list` 列出可这样调的工具，适合批量检索/批量统计把
+  N 轮模型往返折叠成一轮。
+- 新增 `ArgsSchema` 宽容解析（简化写法 `{name: string}` 也能认），修掉 `tool_search` 加载工具时
+  schema 退化成 `{args: string}` 壳的问题——index 模式依赖它才能把真实 schema 还给模型。
+
+### 🧩 全局运行模式 `run_mode`（`-mode`）
+
+- 运行模式可全局指定（TUI / DSL / WebUI / gateway 各入口统一），Windows 默认走 WebUI 一次性免登。
+- 顺带修复 gateway 在家目录误沉淀 `project` 技能的问题（项目归属推断错了就不写）。
+
+### 💬 网关 / UI 交互修复
+
+- `!` 本地命令的大输出不再原样入账撑爆上下文：超过上限裁剪并落盘，只回摘要 + 文件路径；
+  输出上限 100 行 → 50 行。
+- `ask_user_question` 渲染改为【问题N】+ 选项字母 `A.` / `B.`（题号与选项号不再歧义），
+  作答兼容字母与旧的数字写法。
+- 运行中状态栏的轮播提示语移到行尾，不挤占正文。
 
 ### 🧪 测试
 
