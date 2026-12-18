@@ -87,7 +87,7 @@ func TestClipBashOutput(t *testing.T) {
 		t.Fatalf("小输出不应被裁剪: head=%q lines=%d bytes=%d truncated=%v", head, lines, bytesN, truncated)
 	}
 
-	// 1000 行 → 头部 100 行
+	// 1000 行 → 头部 bashHistoryMaxLines 行
 	var sb strings.Builder
 	for i := 0; i < 1000; i++ {
 		sb.WriteString("line\n")

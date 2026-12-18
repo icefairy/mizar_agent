@@ -410,7 +410,7 @@ func runUserBash(cmd string) (string, error) {
 // 估算量会瞬间越过上下文窗口（状态栏直接显示 >100%），连正常对话都发不出去。
 // 超过上限时只保留头部，完整输出落盘到临时文件，历史里留一行路径提示。
 const (
-	bashHistoryMaxLines = 100
+	bashHistoryMaxLines = 50
 	bashHistoryMaxBytes = 8 * 1024
 )
 
