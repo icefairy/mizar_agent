@@ -16,6 +16,7 @@ func TestEffectiveRunMode(t *testing.T) {
 		{"mac default interactive", "", "", "darwin", "interactive", false, false},
 		{"alias webui", "webui", "", "linux", "serve", false, false},
 		{"alias cli", "cli", "", "windows", "interactive", false, false},
+		{"canonical cli", "cli", "", "linux", "interactive", false, false},
 		{"unknown mode falls to platform", "bogus", "", "windows", "serve", false, false},
 	}
 	for _, c := range cases {
@@ -32,7 +33,7 @@ func TestNormalizeRunMode(t *testing.T) {
 	for in, want := range map[string]string{
 		"SERVE": "serve", " server ": "serve", "web": "serve", "WebUI": "serve",
 		"GW": "gateway", "Gateway": "gateway",
-		"tui": "interactive", "CLI": "interactive", "terminal": "interactive",
+		"cli": "interactive", "tui": "interactive", "CLI": "interactive", "terminal": "interactive",
 		"": "", "unknown": "",
 	} {
 		if got := normalizeRunMode(in); got != want {

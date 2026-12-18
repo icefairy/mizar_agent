@@ -735,7 +735,7 @@ func main() {
 
 		// Server 模式（持久运行 daemon）
 		serve  = flag.Bool("serve", false, "启动 Server 模式（Web UI，持久运行）")
-		mode   = flag.String("mode", "", "运行模式: serve(webui) | gateway(IM 网关) | interactive(终端交互)；未设置时读 config.run_mode，仍空则 Windows 默认 serve")
+		mode   = flag.String("mode", "", "运行模式: serve(webui) | gateway(IM 网关) | cli(终端交互)；未设置时读 config.run_mode，仍空则 Windows 默认 serve")
 		addr   = flag.String("addr", ":3003", "Server 监听地址")
 		token  = flag.String("token", "", "Server Bearer token (空=不认证)")
 		httpOn = flag.Bool("http", true, "Server: 启用 OpenAI 兼容 HTTP")

@@ -31,7 +31,7 @@ func normalizeRunMode(s string) string {
 		return "serve"
 	case "gateway", "gw":
 		return "gateway"
-	case "interactive", "tui", "cli", "terminal":
+	case "cli", "interactive", "tui", "terminal":
 		return "interactive"
 	}
 	return ""

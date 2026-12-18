@@ -202,7 +202,7 @@ Windows 默认以 `serve` 模式启动（无 `-serve` 也会进 Web UI），并*
 | `-task "..."` | 非交互单次执行 |
 | `-tui=false` | 用经典 readline 而不是 Bubble Tea TUI |
 | `-serve -addr :3005 -token xx` | 起 HTTP/WS/WebUI 服务 |
-| `-mode serve\|gateway\|interactive` | 显式指定运行模式；未传时读 `config.run_mode`，仍空则 Windows 默认 `serve`、其它平台进 TUI。别名：`server`/`web`/`webui`、`gw`、`tui`/`cli`/`terminal` |
+| `-mode serve\|gateway\|cli` | 显式指定运行模式；未传时读 `config.run_mode`，仍空则 Windows 默认 `serve`、其它平台进 TUI。别名：`server`/`web`/`webui`、`gw`、`interactive`/`tui`/`terminal`（`cli` 为首选写法） |
 | `-no-compact` | 禁用会话压缩 |
 | `-no-mcp` | 不初始化 MCP（不注入 `mcp_call`） |
 | `-no-assets` | 不释放内置插件/技能 |
