@@ -1,3 +1,29 @@
+## [v0.8.30] — 2026-12-19 WebUI 并发/排队修复 · 子代理集体超时根治 · 会话定向通知
+
+### 🐛 子代理（delegate_task）集体超时根治
+- 并发槽与 fan-out 上限拆开：并发槽默认 4（`config.json` 的 `max_subagent_concurrent` 可配），
+  fan-out 上限 32（超出排队等槽，不再因达到默认 10 被拒）。此前两者同为 10，一次派 10 个
+  全打同一上游 LLM 触发限流 → 集体超时。
+- 排队超时与执行超时分离：排队独立上限 120s，失败原因明确「等待并发槽超时 / 执行预算未消耗」，
+  拿到槽后执行预算重新计时。此前共用 `TimeoutSecs`，排队吃掉执行预算导致任务被饿死。
+- 完成通知按会话定向投递：派发时注入内部键 `_owner_conv`，`SubagentManager` 按会话分桶，
+  各会话只取自己的完成通知（此前共享 Jobs Registry 导致 A 会话捞走 B 会话子代理的完成）。
+  嵌套孙任务继承父会话 id，TUI/CLI 无会话 id 退回兼容路径。
+- 附带修 `Cancel()` 与运行 goroutine 读 `h.Error` 的 `-race` data race。
+
+### 🐛 WebUI 跨会话并发 / 排队消息
+- 接通 `max_concurrent_runs` 配置（此前 `server.Config.MaxConcurrentRuns` 无人赋值、恒不限）。
+- `chatOnce` 历史组装改用 `conversationInitial(c)` 还原工具交换成对消息，与状态栏估算、
+  Agent 模式同口径；截断移到 convMessage 层，避免切断 tool_call/result 配对导致上游 400。
+- 排队链路：`run_done` 先落盘再广播、409 排队回滚空 turn、排队消息 TTL 清理与超时标注、
+  `hello` 带 `running_convs`、输入框 `autoGrow` 自适应高度、并发名额按会话记账（`heldRuns` 幂等）。
+
+### 🧪 测试
+- `TestQueueWaitDecoupledFromExecBudget`、`TestNotifyDrainScopedByConv`、`TestInjectOwnerConv`、
+  `TestSubagent_BatchLimit`（含 `-race`）；`TestMaxConcurrentRunsFieldRoundTrip`、
+  `TestChatOnceHistoryUsesConversationInitial`；WebUI 排队/并发回归 `webui_queue_test.go`。
+- 验证：`go build ./...`、`go vet`、`go test`（agent/jobs/config/plugins/server）、`node --check` 全过。
+
 ## [v0.8.29] — 2026-12-18 时间感知插件（内置、默认禁用） · 工具注入 index + BM25 检索 · 运行模式 run_mode
 
 ### 🕒 时间感知内置插件 `time_context.ts`
