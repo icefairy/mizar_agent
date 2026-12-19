@@ -1829,9 +1829,18 @@ func main() {
 		// 子代理的出站请求沿用主会话 id（x-session-id）：网关按会话做账号亲和，
 		// 子代理与主代理共享前缀，换号同样命中率断崖。
 		ParentSessionID: func() string { return a.SessionIDForOutbound() },
+		// 并发槽数：config.json max_subagent_concurrent（0=默认 4），
+		// 配合 MaxConcurrentRuns 一起控制对上游 LLM 的冲击。
+		MaxConcurrent: func() int {
+			if cfg, err := config.Load(config.DefaultPath()); err == nil {
+				return cfg.MaxSubagentConcurrent
+			}
+			return 0
+		}(),
+		// 兼容兜底：无会话 id 的场景（TUI/CLI 单次任务未指定 -session）
+		// OwnerConv 为空，完成通知无会话可定向，仍走老的共享 Jobs 通道。
+		// Web 多会话场景 OwnerConv 非空，notify 走定向队列、不会用这个兜底。
 		JobNotify: func(note string) {
-			// 复用 Jobs.DrainDone() 已挂进主循环(loop.go:655)的完成通知通道：
-			// Start 一个瞬时即完的任务，DrainDone 会把 note 注入主对话。
 			a.Jobs.Start("subagent", note, func() (string, error) { return note, nil })
 		},
 	})
@@ -3052,7 +3061,7 @@ func main() {
 		{
 			key: "model_context_windows", alias: []string{"模型窗口"}, typ: "string",
 			desc: "按模型的上下文窗口，如 gpt-4o=128000,qwen3=262144（= 号后可跟 default 删除该项；all 清空）",
-			get: func(cfg *config.Config) string { return renderModelWindows(cfg) },
+			get:  func(cfg *config.Config) string { return renderModelWindows(cfg) },
 			apply: func(cfg *config.Config, raw string) (string, error) {
 				msg, err := applyModelWindows(cfg, raw)
 				if err != nil {

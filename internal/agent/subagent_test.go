@@ -264,11 +264,17 @@ func TestSubagent_BatchLimit(t *testing.T) {
 	llm := &scriptedLLM{script: []string{`{"action":"reply","text":"ok"}`}}
 	sm := newTestManager(llm, nil)
 	var reqs []SubagentLaunchRequest
-	for i := 0; i < defaultMaxConcurrent+1; i++ {
+	// 一次 fan-out 的硬上限是 maxBatchSize（与并发槽数解耦：
+	// 多出的任务排队等槽，不是直接拒绝）。
+	for i := 0; i < maxBatchSize+1; i++ {
 		reqs = append(reqs, SubagentLaunchRequest{Goal: fmt.Sprintf("任务%d", i)})
 	}
 	if _, err := sm.LaunchBatch(reqs, 1); err == nil {
-		t.Fatal("超过并发上限应报错")
+		t.Fatal("超过批量上限应报错")
+	}
+	// 恰好 maxBatchSize 个应被接受（只是会排队等槽，不该被拒）。
+	if _, err := sm.LaunchBatch(reqs[:maxBatchSize], 1); err != nil {
+		t.Fatalf("maxBatchSize 个任务应被接受（排队等槽），实际: %v", err)
 	}
 }
 
@@ -993,5 +999,101 @@ func TestSubagentPruneRetained(t *testing.T) {
 	sm.mu.RUnlock()
 	if oldest {
 		t.Error("最老的终态句柄应被淘汰")
+	}
+}
+
+// ============================================================================
+// 2026-12-19 深排回归：排队超时解耦 + 完成通知定向投递
+// ============================================================================
+
+// TestQueueWaitDecoupledFromExecBudget 钉住「一堆子代理都超时」根因之一：
+// 并发槽被占满时排队任务应独立超时（失败原因明确写"等待并发槽"），
+// 而不是把排队时间吃进执行预算、最后统一报"执行超时"。
+func TestQueueWaitDecoupledFromExecBudget(t *testing.T) {
+	llm := &scriptedLLM{script: []string{`{"action":"reply","text":"ok"}`}}
+	sm := newTestManager(llm, nil)
+	sm.queueWait = 60 * time.Millisecond // 测试用短排队上限
+	// 占满所有并发槽（模拟长任务把槽占光）。
+	for i := 0; i < sm.maxConcurrent; i++ {
+		sm.sem <- struct{}{}
+	}
+	defer func() {
+		for i := 0; i < sm.maxConcurrent; i++ {
+			<-sm.sem
+		}
+	}()
+
+	// 派一个任务：拿不到槽，应在 queueWait 后失败（而不是等执行超时 300s）。
+	h, _ := sm.Launch(SubagentLaunchRequest{Goal: "排队等槽的任务", TimeoutSecs: 300})
+	st := waitState(sm, h.ID, 2*time.Second)
+	if st != SubagentFailed {
+		t.Fatalf("排队超时任务应 FAILED，实际 %s", st)
+	}
+	got, _ := sm.Get(h.ID)
+	if !strings.Contains(got.Error, "等待并发槽超时") {
+		t.Errorf("失败原因应明确是排队超时，实际: %q", got.Error)
+	}
+	if !strings.Contains(got.Error, "执行预算未消耗") {
+		t.Errorf("失败原因应说明执行预算未消耗，实际: %q", got.Error)
+	}
+	// 关键：llm 一次都不该被调用——任务根本没开始执行。
+	if n := llm.callCount(); n != 0 {
+		t.Errorf("排队超时的任务不该调用 LLM，实际调用 %d 次", n)
+	}
+}
+
+// TestNotifyDrainScopedByConv 钉住完成通知串台：
+// A 会话派的子代理完成通知只能被 DrainNotesFor("A") 取走，
+// 不能漏进 B 会话（此前走共享 Jobs.DrainDone，谁都能捞走全部）。
+func TestNotifyDrainScopedByConv(t *testing.T) {
+	llm := &scriptedLLM{script: []string{`{"action":"reply","text":"ok"}`}}
+	sm := newTestManager(llm, nil)
+
+	hA, _ := sm.Launch(SubagentLaunchRequest{Goal: "A 的任务", OwnerConv: "conv-A"})
+	waitState(sm, hA.ID, 2*time.Second)
+	hB, _ := sm.Launch(SubagentLaunchRequest{Goal: "B 的任务", OwnerConv: "conv-B"})
+	waitState(sm, hB.ID, 2*time.Second)
+
+	// A 只拿到自己的通知。
+	notesA := sm.DrainNotesFor("conv-A")
+	if len(notesA) != 1 || !strings.Contains(notesA[0], "A 的任务") {
+		t.Fatalf("conv-A 应只有 1 条自己的通知，实际: %v", notesA)
+	}
+	// B 桶还没被取，仍完整保留（说明 A 的 Drain 没误删 B 的）。
+	notesB := sm.DrainNotesFor("conv-B")
+	if len(notesB) != 1 || !strings.Contains(notesB[0], "B 的任务") {
+		t.Fatalf("conv-B 应只有 1 条自己的通知，实际: %v", notesB)
+	}
+	// 重复 drain 应为空（已消费）。
+	if got := sm.DrainNotesFor("conv-A"); len(got) != 0 {
+		t.Errorf("重复 drain 应为空，实际: %v", got)
+	}
+	// 未知会话不拿到任何通知。
+	if got := sm.DrainNotesFor("conv-C"); len(got) != 0 {
+		t.Errorf("未派发任务的会话不该拿到通知，实际: %v", got)
+	}
+}
+
+// TestInjectOwnerConv 参数注入：单任务/批量都能注入 _owner_conv，且不破坏原字段。
+func TestInjectOwnerConv(t *testing.T) {
+	single := InjectOwnerConv(`{"goal":"x","role":"explore"}`, "conv-Z")
+	var m map[string]any
+	if json.Unmarshal([]byte(single), &m) != nil {
+		t.Fatalf("注入后参数非法: %s", single)
+	}
+	if m["_owner_conv"] != "conv-Z" || m["goal"] != "x" || m["role"] != "explore" {
+		t.Fatalf("单任务注入结果不对: %s", single)
+	}
+	batch := InjectOwnerConv(`{"tasks":[{"goal":"a"},{"goal":"b"}]}`, "conv-Y")
+	var bm struct {
+		Tasks []map[string]any `json:"tasks"`
+	}
+	if json.Unmarshal([]byte(batch), &bm) != nil || len(bm.Tasks) != 2 {
+		t.Fatalf("批量注入结果非法: %s", batch)
+	}
+	for _, task := range bm.Tasks {
+		if task["_owner_conv"] != "conv-Y" {
+			t.Errorf("批量任务缺 owner: %s", batch)
+		}
 	}
 }

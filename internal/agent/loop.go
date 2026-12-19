@@ -124,7 +124,7 @@ type Agent struct {
 	// index 模式的索引段里，0 次使用的长尾工具一律不列（仍可被 tool_search
 	// 检索到，能力不丢）。实测这样能省下索引段约 73% 的字节（51/86 个工具
 	// 常年 0 使用）。nil / 空表 = 不做隐藏。
-	ToolUses func() map[string]int
+	ToolUses  func() map[string]int
 	PluginDir string // 插件目录（如 ~/.mizar/extensions），用于系统提示引导模型自行创建插件
 	WorkDir   string // 当前工作目录，注入系统提示供模型锚定搜索范围
 	// ContextAllow 项目级上下文文件放行判定（P-5 项目信任；nil = 全部放行）。
@@ -823,11 +823,20 @@ func (a *Agent) Run(task string) (reply string, err error) {
 			a.log("%s", q.FormatLog("steer", "step=", fmt.Sprintf("%d", qc.Step), " content=", truncate(sm.content, 80)))
 			msgs = append(msgs, Message{Role: RoleUser, Content: "【用户快速纠正】" + sm.content})
 		}
-		// 后台任务完成通知：上一步后台任务已结束但模型尚未感知时，注入通知（对齐 dsh job 完成通知注入）
+		// 后台任务完成通知：上一步后台任务已结束但模型尚未感知时，注入通知（对齐 dsh job 完成通知注入）。
+		// 注意：子代理完成通知已改为按会话定向投递（SubagentManager.DrainNotesFor），
+		// 不能再用共享 Jobs.DrainDone()——那会让 A 会话捞走 B 会话子代理的完成通知。
+		// 这里只保留 bash 等真·后台任务的全局通知 + 本会话的子代理通知。
 		if a.Jobs != nil {
 			for _, note := range a.Jobs.DrainDone() {
 				a.log("%s", q.FormatLog("job_done_notice", "id=", note))
 				msgs = append(msgs, Message{Role: RoleUser, Content: "【后台任务完成】" + note})
+			}
+		}
+		if a.SubAgents != nil {
+			for _, note := range a.SubAgents.DrainNotesFor(a.SessionIDForOutbound()) {
+				a.log("%s", q.FormatLog("subagent_done_notice", "note=", truncate(note, 80)))
+				msgs = append(msgs, Message{Role: RoleUser, Content: "【子代理完成】" + note})
 			}
 		}
 		if a.Aborted() {
@@ -1382,7 +1391,14 @@ func (a *Agent) runOneToolCall(c *callRequest, idx, total int, reply string, msg
 	// 文件类内置工具按本次会话的工作目录解析路径（a.WorkDir 为空时 CallInDir
 	// 退回 Call，CLI/TUI/RPC 行为完全不变）。cwd 是调用参数而非全局状态，
 	// 多会话并发时各走各的目录，不会互相覆盖。
-	out, err := a.Plugins.CallInDir(c.Tool, c.Args, a.WorkDir)
+	// delegate_task 完成通知定向投递（多会话防串台）：派发时把当前会话 id
+	// 注入工具参数（内部键 _owner_conv），子代理完成时只回灌给这个会话。
+	// 用副本注入，c.Args 保持原样——落盘/展示的历史里不该出现内部键。
+	callArgs := c.Args
+	if c.Tool == "delegate_task" {
+		callArgs = InjectOwnerConv(c.Args, a.SessionIDForOutbound())
+	}
+	out, err := a.Plugins.CallInDir(c.Tool, callArgs, a.WorkDir)
 	q.EndOperation("tool:" + c.Tool)
 	// 工具交换回调：供调用方持久化（会话记录工具调用过程/结果）
 	if a.OnToolExchange != nil {

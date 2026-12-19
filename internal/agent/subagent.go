@@ -48,6 +48,10 @@ type SubagentLaunchRequest struct {
 	WorkingDir   string   `json:"working_dir,omitempty"`
 	TimeoutSecs  int      `json:"timeout_seconds,omitempty"`
 	MaxSteps     int      `json:"max_steps,omitempty"`
+	// OwnerConv 派发者会话 id（由 loop.go 在调用 delegate_task 时按当前会话注入，
+	// 用内部键 _owner_conv 传参；完成通知定向投递，避免多会话并发串台）。
+	// 用带下划线的内部键而非 json:"-"，是因为工具参数走 JSON 解析后才能拿到。
+	OwnerConv string `json:"_owner_conv,omitempty"`
 }
 
 // SubagentHandle 一个子代理的运行句柄。register 写进 subs map 后 get/list 才查得到。
@@ -120,10 +124,15 @@ type modelDeriver interface {
 // ============================================================================
 
 const (
-	defaultMaxConcurrent = 10 // 对齐 hermes delegate_task 上限
+	defaultMaxConcurrent = 4  // 子代理并发槽数：一次最多几个同时跑（原 10 太猛，易打爆上游导致集体超时）
+	maxBatchSize         = 32 // 一次 fan-out 允许的任务数上限（> 并发槽数：多出的排队等槽，不直接拒绝）
 	defaultMaxDepth      = 3
 	defaultMaxSteps      = 50
 	defaultTimeoutSecs   = 300
+	// 排队等待槽位的固定上限：与执行预算（TimeoutSecs）解耦。
+	// 排队是等别的任务腾槽，不该吃掉任务的执行时间；给一个独立的、较短的
+	// 上限即可（队列太长时早失败早回灌，用户能立刻看到"排队超时"而非"执行超时"）。
+	defaultQueueWaitSecs = 120
 )
 
 type SubagentManager struct {
@@ -141,10 +150,23 @@ type SubagentManager struct {
 	permission *PermissionGate       // 权限门禁（GAP-S2）：与主代理共用同一实例，nil = 无门禁
 	// compactor / tuner：子代理上下文压缩与弱模型宽容（2026-11-15 审计修复）。
 	// 此前子代理这两项恒 nil → 「自带压缩/纠错」不成立，长任务会撞上下文上限。
-	compactor   *Compactor
-	tuner       *WeakModelTuner
-	customTypes map[string]AgentType // 用户自定义子代理类型（GAP-S1 第二层），nil = 无
-	sem         chan struct{}        // 并发上限
+	compactor     *Compactor
+	tuner         *WeakModelTuner
+	customTypes   map[string]AgentType // 用户自定义子代理类型（GAP-S1 第二层），nil = 无
+	sem           chan struct{}        // 并发上限
+	maxConcurrent int                  // 并发槽数（由配置注入，默认 defaultMaxConcurrent）
+
+	// 完成通知定向队列：key = 会话 id，value = 该会话专属的完成通知。
+	// 背景：主 Agent 模板被 Clone 成每会话一个实例，但 SubagentManager 是进程级共享的
+	// （clone.go 里 SubAgents 直接复用指针）。原实现把子代理完成通知塞进共享 Jobs Registry，
+	// 任何会话的 Agent.Run 在循环头 DrainDone() 都会捞走全部通知——A 会话跑着，
+	// 却收到 B 会话子代理的「完成」，串台且让模型以为自己派的任务完成了。
+	// 改成按会话 id 分桶，每个 Run 只 drain 自己那一桶。
+	jobNotes   sync.Map // map[string][]string
+	jobNotesMu sync.Mutex
+	// queueWait 排队等槽的上限（默认 defaultQueueWaitSecs 秒）。
+	// 与执行预算解耦；测试里可改短以便快速验证排队超时。
+	queueWait time.Duration
 	// parentSessionID 取主代理当前会话 id（出站 x-session-id 继承用，nil = 不继承）。
 	parentSessionID func() string
 }
@@ -198,6 +220,8 @@ type SubagentConfig struct {
 	Permission *PermissionGate
 	// JobNotify 子代理完成时调用，note 作为「【后台任务完成】」注入主循环。
 	// nil 时结果仍可通过 get_subagent 查询，但不自动回灌。
+	// 兼容兜底：无会话 id（TUI/CLI 单次任务）时 notify 走这里；
+	// Web 多会话场景 OwnerConv 非空，走定向队列（见 notify）。
 	JobNotify func(note string)
 	// Compactor 子代理的上下文压缩器（2026-11-15 审计修复）。
 	// 此前子代理 Compactor 恒 nil → 头注释宣称的「自带压缩」不成立，
@@ -208,22 +232,31 @@ type SubagentConfig struct {
 	// ParentSessionID 取主代理当前会话 id（出站 x-session-id 继承）。
 	// nil = 子代理不带头（行为与升级前一致）。
 	ParentSessionID func() string
+	// MaxConcurrent 子代理并发槽数（0 = defaultMaxConcurrent=4）。
+	// 从配置注入：上游 LLM 扛得住可调大，扛不住调小（配合 max_subagent_concurrent）。
+	MaxConcurrent int
 }
 
 func NewSubagentManager(cfg SubagentConfig) *SubagentManager {
+	maxConc := cfg.MaxConcurrent
+	if maxConc <= 0 {
+		maxConc = defaultMaxConcurrent
+	}
 	return &SubagentManager{
-		subs:       make(map[string]*SubagentHandle),
-		maxDepth:   defaultMaxDepth,
-		maxSteps:   defaultMaxSteps,
-		parentLLM:  cfg.ParentLLM,
-		parentSys:  cfg.ParentSys,
-		pm:         cfg.Plugins,
-		jobNotify:  cfg.JobNotify,
-		permission: cfg.Permission,
-		compactor:  cfg.Compactor,
+		subs:            make(map[string]*SubagentHandle),
+		maxDepth:        defaultMaxDepth,
+		maxSteps:        defaultMaxSteps,
+		maxConcurrent:   maxConc,
+		parentLLM:       cfg.ParentLLM,
+		parentSys:       cfg.ParentSys,
+		pm:              cfg.Plugins,
+		jobNotify:       cfg.JobNotify,
+		permission:      cfg.Permission,
+		compactor:       cfg.Compactor,
 		tuner:           cfg.Tuner,
 		parentSessionID: cfg.ParentSessionID,
-		sem:             make(chan struct{}, defaultMaxConcurrent),
+		queueWait:       defaultQueueWaitSecs * time.Second,
+		sem:             make(chan struct{}, maxConc),
 	}
 }
 
@@ -316,8 +349,8 @@ func (sm *SubagentManager) LaunchBatch(reqs []SubagentLaunchRequest, depth int) 
 	if len(reqs) == 0 {
 		return nil, fmt.Errorf("subagent: tasks required")
 	}
-	if len(reqs) > defaultMaxConcurrent {
-		return nil, fmt.Errorf("subagent: too many tasks (%d > %d)", len(reqs), defaultMaxConcurrent)
+	if len(reqs) > maxBatchSize {
+		return nil, fmt.Errorf("subagent: too many tasks (%d > %d)", len(reqs), maxBatchSize)
 	}
 	if depth <= 0 {
 		depth = 1
@@ -385,20 +418,19 @@ func (sm *SubagentManager) runSubagent(h *SubagentHandle, req SubagentLaunchRequ
 
 // runSubagentInner 同 runSubagent，可带初始对话历史（续跑用，P1）。
 func (sm *SubagentManager) runSubagentInner(h *SubagentHandle, req SubagentLaunchRequest, prior []Message) {
-	// 并发上限：拿不到槽就排队（不丢弃任务）。
-	//
-	// 排队超时与执行超时必须分开：早前两段共用 req.TimeoutSecs，排队 250s 才拿到槽
-	// 的任务执行只剩 50s，实际是被饿死的——这不是任务本身跑不动，是排队吃掉了预算。
-	// 排队窗口独立给一个等待上限（取 max(30s, TimeoutSecs)），拿到槽后重新计时。
-	waitLimit := time.Duration(req.TimeoutSecs) * time.Second
-	if waitLimit < 30*time.Second {
-		waitLimit = 30 * time.Second
-	}
+	// 排队超时与执行超时必须分开：排队是等别的任务腾槽，不该吃掉任务的执行预算。
+	// 早前两者共用 req.TimeoutSecs，排队 250s 才拿到槽的任务执行只剩 50s，实际被饿死；
+	// 更糟的是 10 个并发槽被长任务占满时，后面全在排队、一起撞同一个 TimeoutSecs，
+	// 表现为「一堆子代理都提示超时」——其实一个都没开始执行。
+	// 这里排队用独立且较短的固定上限（defaultQueueWaitSecs），拿到槽后执行预算重新计时。
+	waitLimit := sm.queueWait
 	select {
 	case sm.sem <- struct{}{}:
 		defer func() { <-sm.sem }()
 	case <-time.After(waitLimit):
-		sm.setState(h.ID, SubagentFailed, "", "subagent: 等待并发槽超时（执行预算未消耗）")
+		sm.setState(h.ID, SubagentFailed, "",
+			fmt.Sprintf("subagent: 等待并发槽超时（%ds，当前并发上限 %d；执行预算未消耗，可稍后重试或调大 max_subagent_concurrent）",
+				int(waitLimit.Seconds()), sm.maxConcurrent))
 		sm.notify(h, "")
 		return
 	}
@@ -459,6 +491,12 @@ func (sm *SubagentManager) runSubagentInner(h *SubagentHandle, req SubagentLaunc
 			Name:        "delegate_task",
 			Description: fmt.Sprintf("（第 %d 层子代理）再派下一层子任务并行处理，深度上限 %d。", nextDepth, sm.maxDepth),
 			Run: func(args string) (string, error) {
+				// 嵌套孙任务继承父任务的 OwnerConv，完成通知同样定向回灌到
+				// 同一个用户会话（否则 main.go 去掉全局 JobNotify 后，嵌套任务
+				// 的完成通知会无处投递）。
+				if h.Request.OwnerConv != "" {
+					args = InjectOwnerConv(args, h.Request.OwnerConv)
+				}
 				var batch struct {
 					Tasks []SubagentLaunchRequest `json:"tasks"`
 				}
@@ -659,23 +697,88 @@ func (sm *SubagentManager) runSubagentInner(h *SubagentHandle, req SubagentLaunc
 		sm.notify(h, res.reply)
 	case <-ctx.Done():
 		child.Abort() // 尽量中断在途 LLM；Run 结束后 goroutine 自然退出
-		sm.setState(h.ID, SubagentCancelled, "", "subagent: 超时/被取消 ("+ctx.Err().Error()+")")
+		reason := ctx.Err().Error()
+		// Cancel() 在锁内写 h.Error，这里必须带锁读，否则 -race 命中 data race。
+		sm.mu.RLock()
+		cancelledByUser := h.Error == "subagent: cancelled by user"
+		sm.mu.RUnlock()
+		if cancelledByUser {
+			reason = "cancelled by user"
+		}
+		sm.setState(h.ID, SubagentCancelled, "",
+			fmt.Sprintf("subagent: 执行超时/取消（%s；执行预算 %ds 从拿到并发槽起算，可调 timeout_seconds）",
+				reason, req.TimeoutSecs))
 		sm.notify(h, "")
 	}
 }
 
-// notify 结果回灌：把完成摘要塞进主循环可见的通知通道（Jobs.DrainDone 已挂 loop.go:655）。
-func (sm *SubagentManager) notify(h *SubagentHandle, reply string) {
-	if sm.jobNotify == nil {
-		return
+// InjectOwnerConv 在 delegate_task 的参数里注入派发者会话 id（内部键 _owner_conv），
+// 供完成通知定向投递。tasks[] 批量时给每个 task 注入，单任务时给顶层注入。
+// continue 分支不需要（沿用原句柄 Request 里已存的 OwnerConv）。
+// 参数无法解析时原样返回——OwnerConv 为空只会退回兼容的全局通知，不会出错。
+func InjectOwnerConv(args, convID string) string {
+	if convID == "" {
+		return args
 	}
+	var m map[string]any
+	if json.Unmarshal([]byte(args), &m) != nil {
+		return args
+	}
+	if tasks, ok := m["tasks"].([]any); ok {
+		for _, t := range tasks {
+			if tm, ok := t.(map[string]any); ok {
+				tm["_owner_conv"] = convID
+			}
+		}
+	} else {
+		m["_owner_conv"] = convID
+	}
+	if b, err := json.Marshal(m); err == nil {
+		return string(b)
+	}
+	return args
+}
+
+// notify 结果回灌：把完成摘要投递给「派发它的那个会话」。
+// req.OwnerConv 由 delegate_task 工具在派发时按当前会话注入（loop.go 特判）；
+// 有就投到该会话专属的桶（Agent.Run 循环头按自身会话 id DrainNotesFor 取），
+// 避免多会话并发时别的会话捞走通知串台；无 OwnerConv（TUI/CLI 单会话）
+// 则退回兼容的 JobNotify。
+func (sm *SubagentManager) notify(h *SubagentHandle, reply string) {
 	// snapshot 现在读 progress（OnStep 在子 goroutine 写），必须带锁。
 	sm.mu.RLock()
 	s := h.snapshot()
 	sm.mu.RUnlock()
 	line := fmt.Sprintf("子代理 %s [%s] %s → %s", s.ID, s.State, truncate(s.Goal, 60),
 		truncate(firstNonEmpty(reply, s.Result, s.Error), 300))
-	sm.jobNotify(line)
+	if convID := h.Request.OwnerConv; convID != "" {
+		sm.jobNotesMu.Lock()
+		cur, _ := sm.jobNotes.Load(convID)
+		notes, _ := cur.([]string)
+		sm.jobNotes.Store(convID, append(notes, line))
+		sm.jobNotesMu.Unlock()
+		return
+	}
+	if sm.jobNotify != nil {
+		sm.jobNotify(line)
+	}
+}
+
+// DrainNotesFor 取走指定会话积攒的子代理完成通知（清空该桶）。
+// Agent.Run 的循环头按自己的会话 id 调用，只拿属于本会话的通知。
+func (sm *SubagentManager) DrainNotesFor(convID string) []string {
+	if convID == "" {
+		return nil
+	}
+	sm.jobNotesMu.Lock()
+	defer sm.jobNotesMu.Unlock()
+	cur, ok := sm.jobNotes.Load(convID)
+	if !ok {
+		return nil
+	}
+	sm.jobNotes.Delete(convID)
+	notes, _ := cur.([]string)
+	return notes
 }
 
 func firstNonEmpty(ss ...string) string {

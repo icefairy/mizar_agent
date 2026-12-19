@@ -51,6 +51,11 @@ type Config struct {
 	// 超过上限的新会话请求返回 409，前端转排队；防止一次开几十个会话把上游 LLM 打爆。
 	// 对齐 Hermes gateway 的 max_concurrent_sessions，想限流设成 2~4。
 	MaxConcurrentRuns int `json:"max_concurrent_runs,omitempty"`
+	// MaxSubagentConcurrent 子代理并发槽数上限（0 = 用默认 4）。
+	// 与「一次最多派几个任务」解耦：可一次派 8 个，同时只跑 4 个，其余排队。
+	// 默认从 10 降到 4——一次 fan-out 10 个全打同一个上游 LLM 会被限流，
+	// 表现为「一堆子代理都超时」。上游扛得住可调大。
+	MaxSubagentConcurrent int `json:"max_subagent_concurrent,omitempty"`
 	// Retry 重试策略（nil = 使用默认值：maxRetries=2, baseDelayMs=1000）
 	RetryMaxRetries   int    `json:"retry_max_retries,omitempty"`   // LLM 失败最大重试次数（0=不重试）
 	RetryBaseDelayMs  int    `json:"retry_base_delay_ms,omitempty"` // LLM 重试初始退避毫秒（默认 1000）
