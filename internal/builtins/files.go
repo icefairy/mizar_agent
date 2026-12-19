@@ -376,11 +376,15 @@ func toolEdit(onPluginFileChanged func(path string) string) plugins.Tool {
 			return "", err
 		}
 		content := string(b)
-		// BOM 剥离 + 行尾检测（保真写回）
+		// Windows 文件常见 UTF-8 BOM + CRLF：先记下行尾/BOM 风格，匹配时统一成 LF，
+		// 写回时原样还原。否则模型从 read 复制来的 oldText（LF）无法与 CRLF 文件匹配。
 		lineEnding := detectLineEndings(content)
-		if strings.HasPrefix(content, "\xef\xbb\xbf") || string(b[:3]) == string(bomUTF8) {
-			content = content[1:] // 剥去 BOM
-			b = b[3:]
+		hasBOM := strings.HasPrefix(content, string(bomUTF8))
+		if hasBOM {
+			content = content[len(bomUTF8):] // 剥去 BOM（3 字节）
+		}
+		if lineEnding == "\r\n" {
+			content = strings.ReplaceAll(content, "\r\n", "\n")
 		}
 		edits := p.Edits
 		if len(edits) == 0 && p.OldText != "" {
@@ -401,19 +405,23 @@ func toolEdit(onPluginFileChanged func(path string) string) plugins.Tool {
 		var reps []replacement
 		fuzzyUsed := false
 		for _, e := range edits {
-			if e.OldText == "" {
+			// oldText/newText 统一成 LF：模型可能从 CRLF 文件复制出 CRLF，
+			// 也可能手写成 LF；content 此时已是 LF，两边对齐才能匹配、写回也不产生 \r\r\n。
+			oldText := strings.ReplaceAll(e.OldText, "\r\n", "\n")
+			newText := strings.ReplaceAll(e.NewText, "\r\n", "\n")
+			if oldText == "" {
 				continue
 			}
 			// 先精确匹配
-			idx := strings.Index(content, e.OldText)
-			count := strings.Count(content, e.OldText)
+			idx := strings.Index(content, oldText)
+			count := strings.Count(content, oldText)
 			if idx >= 0 && count == 1 {
-				reps = append(reps, replacement{start: idx, end: idx + len(e.OldText), newText: e.NewText})
+				reps = append(reps, replacement{start: idx, end: idx + len(oldText), newText: newText})
 				continue
 			}
 			// 精确匹配失败 → 模糊匹配（NFKC + 智能引号/破折号归一化）
 			fuzzyContent := normalizeForFuzzyMatch(content)
-			fuzzyOld := normalizeForFuzzyMatch(e.OldText)
+			fuzzyOld := normalizeForFuzzyMatch(oldText)
 			fuzzyIdx := strings.Index(fuzzyContent, fuzzyOld)
 			if fuzzyIdx < 0 {
 				return "", fmt.Errorf("edit: oldText %q not found (exact + fuzzy)", truncate(e.OldText, 50))
@@ -424,7 +432,7 @@ func toolEdit(onPluginFileChanged func(path string) string) plugins.Tool {
 			}
 			// 模糊匹配成功：用归一化后的 oldText 长度计算替换范围
 			fuzzyUsed = true
-			reps = append(reps, replacement{start: fuzzyIdx, end: fuzzyIdx + len(fuzzyOld), newText: e.NewText})
+			reps = append(reps, replacement{start: fuzzyIdx, end: fuzzyIdx + len(fuzzyOld), newText: newText})
 		}
 		if len(reps) == 0 {
 			return "", fmt.Errorf("edit: no edits applied")
@@ -438,22 +446,16 @@ func toolEdit(onPluginFileChanged func(path string) string) plugins.Tool {
 		if fuzzyUsed {
 			warn = " (fuzzy match used: Unicode normalization applied)"
 		}
-		if err := os.WriteFile(p.Path, []byte(content), 0o644); err != nil {
-			return "", err
+		// 还原原始行尾/BOM 风格后一次性写回（保真）
+		final := content
+		if lineEnding == "\r\n" {
+			final = strings.ReplaceAll(final, "\n", "\r\n")
 		}
-		// 若原始文件有 BOM 或 CRLF，写回时补上（保真）
-		if strings.HasPrefix(string(b), string(bomUTF8)) || lineEnding == "\r\n" {
-			// 重建带 BOM/CRLF 的内容
-			final := content
-			if lineEnding == "\r\n" && !strings.Contains(content, "\r\n") {
-				final = strings.ReplaceAll(content, "\n", "\r\n")
-			}
-			if strings.HasPrefix(string(b), string(bomUTF8)) {
-				final = string(bomUTF8) + final
-			}
-			if err := os.WriteFile(p.Path, []byte(final), 0o644); err != nil {
-				return "", err
-			}
+		if hasBOM {
+			final = string(bomUTF8) + final
+		}
+		if err := os.WriteFile(p.Path, []byte(final), 0o644); err != nil {
+			return "", err
 		}
 		return fmt.Sprintf("applied %d edit(s) to %s%s", len(reps), p.Path, warn) + notifyPluginChanged(onPluginFileChanged, p.Path), nil
 	})
