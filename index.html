@@ -110,7 +110,7 @@
 <body>
   <div class="container">
     <header>
-      <div class="badge">AGPL v3</div><div class="badge">v0.8.28</div>
+      <div class="badge">AGPL v3</div><div class="badge">v0.8.31</div>
       <h1>开阳 <span>Mizar</span></h1>
       <div class="tagline">北斗第六星 · 双星系统 —— 主星与辅星，互为陪伴，缺一不可。</div>
       <div class="stars">⭐ 极简 · 零依赖 · 单文件 · 可自举 AI Agent 框架</div>
@@ -159,6 +159,10 @@
     <section id="news">
       <h2>最新动态</h2>
       <div class="grid cols-2">
+        <div class="card">
+          <h3>v0.8.31 · edit 工具兼容 Windows CRLF/BOM 文件</h3>
+          <p><strong>对 Windows 文件「读到什么、原样写回」</strong>：模型从 <code>read</code> 复制来的 <code>oldText</code>（LF）此前与 CRLF 文件逐字节匹配不中，<code>edit</code> 报 not found，直接改还会把 BOM/行尾弄坏。现在读取时先记录行尾/BOM 风格并统一为 LF，<code>oldText</code>/<code>newText</code> 同步归一对齐，匹配成功写回时原样还原 CRLF/BOM（不再产生 <code>\r\r\n</code>），精确与模糊（NFKC 归一）两条路径都覆盖。</p>
+        </div>
         <div class="card">
           <h3>v0.8.28 · profiles 多实例 · 任务书全链路（脚本模式/启用禁用/兜底） · 网关命令与渲染对齐 CLI</h3>
           <p><strong>多 profile 多实例</strong>：<code>~/.mizar/profiles/&lt;name&gt;/</code> 是与 <code>~/.mizar</code> <strong>同构的一整套</strong>（config / gateway / skills / extensions / memory / sessions / taskbooks / AGENTS.md / SOUL.md），用 <code>-profile &lt;name&gt;</code> 或 <code>MIZAR_PROFILE</code> 选择。同一个二进制跑成多个互不干扰的实例——各自的模型、各自的飞书机器人、各自的技能与记忆；任务书注册到 crontab 时自动带 <code>MIZAR_PROFILE</code>。</p>
@@ -323,7 +327,7 @@
       <h2>快速开始</h2>
       <div class="code">
 <span class="cm"># 从 GitHub Release 下载 xz 预编译包（选对应平台）</span>
-curl -LO https://github.com/icefairy/mizar_agent/releases/download/v0.8.28/mizar-linux-amd64.xz
+curl -LO https://github.com/icefairy/mizar_agent/releases/download/v0.8.31/mizar-linux-amd64.xz
 xz -d mizar-linux-amd64.xz
 chmod +x mizar-linux-amd64
 ./mizar-linux-amd64
