@@ -556,6 +556,26 @@ func unwrapMCPArgs(raw string) string {
 	return raw
 }
 
+// mcpArgsToString 把 mcp_call 的 args 字段规整成「对象 JSON 字符串」。
+//
+// 为什么需要：模型常把 args 传成 JSON 字符串（"{\"query\":\"x\"}"）而非对象，
+// 直接透传给 engine 会在 json.Unmarshal 到 map[string]any 时报
+// "cannot unmarshal string into Go value of type map[string]interface {}"。
+// 这里先解一层引号再交给下游；本来就是对象/数组/空的原样返回。
+func mcpArgsToString(raw json.RawMessage) string {
+	s := strings.TrimSpace(string(raw))
+	if s == "" || s == "null" {
+		return "{}"
+	}
+	if strings.HasPrefix(s, `"`) {
+		var inner string
+		if err := json.Unmarshal([]byte(s), &inner); err == nil {
+			return strings.TrimSpace(inner)
+		}
+	}
+	return s
+}
+
 // mcpListText 生成「/mcp list」输出：已配置的 server 清单 + 各 server 当前是否已连接。
 // 连接是惰性的（首次 mcp_call 才握手），故同时展示「配置」与「已连」两项状态。
 func mcpListText(servers []engine.MCPServerConf, source string) string {
@@ -2055,10 +2075,7 @@ func main() {
 			if mcpReg == nil {
 				return "", fmt.Errorf("mcp_call: 本进程未初始化 MCP 注册表")
 			}
-			callArgs := "{}"
-			if len(p.Args) > 0 && string(p.Args) != "null" {
-				callArgs = string(p.Args)
-			}
+			callArgs := mcpArgsToString(p.Args)
 			return mcpReg.CallFn()(p.Server, p.Tool, callArgs)
 		},
 	})

@@ -1103,6 +1103,24 @@ func (s *Server) handleWebRun(w http.ResponseWriter, r *http.Request) {
 	}
 	defer func() { ag.OnToolExchange = nil }()
 
+	// 自动压缩/应急裁剪的可见提示：Web 路径用的是 agentPool 克隆实例，其
+	// OnCompact/OnEmergencyTrim 默认 nil（Clone 显式清空），压缩只在后台静默
+	// 落盘——于是状态栏显示 127%，会话里却没有任何提示。这里补齐：时间线留痕
+	// （notice）+ 底部 toast（ui_notice），与 TUI/CLI 的可见反馈保持一致。
+	if convID != "" {
+		ag.OnCompact = func(summary string, dropped, tokensBefore int) {
+			text := fmt.Sprintf("✂ 上下文已自动压缩：摘要掉 %d 条历史消息（压缩前约 %d tokens）", dropped, tokensBefore)
+			s.emitNoticeTimeline(convID, text)
+			s.EmitNotice(convID, text)
+		}
+		ag.OnEmergencyTrim = func(pct, keptMsgs int) {
+			text := fmt.Sprintf("⚠ 上下文超限：已临时裁剪 %d%% 历史消息（保留 %d 条），原始记录仍完整保存在会话文件中", pct, keptMsgs)
+			s.emitNoticeTimeline(convID, text)
+			s.EmitNotice(convID, text)
+		}
+		defer func() { ag.OnCompact = nil; ag.OnEmergencyTrim = nil }()
+	}
+
 	// 流式输出：把每步 LLM 的 reply 文本增量 + 思考过程通过 WS 广播给前端。
 	// 用 StreamTextExtractor 提取可显示文本（剥掉控制 JSON / 工具调用 JSON）。
 	// 每个会话的 Agent 实例各有自己的 OnLLMStream，闭包独占 extr/curStep，

@@ -467,6 +467,15 @@ func (s *Server) EmitNotice(convID, text string) {
 	s.emit(map[string]any{"type": "event", "event": "ui_notice", "conversation_id": convID, "text": text})
 }
 
+// emitNoticeTimeline 把一条系统消息写入会话时间线（前端 notice 事件 → sys 消息）。
+// 与 EmitNotice（toast，不写历史）互补：需要「刷新后仍可见」的留痕用这个。
+func (s *Server) emitNoticeTimeline(convID, text string) {
+	if convID == "" || text == "" {
+		return
+	}
+	s.emit(map[string]any{"type": "event", "event": "notice", "conversation_id": convID, "text": text})
+}
+
 // broadcastStreamFor 广播流式增量（step + 可显示文本增量 + 是否思考过程）。
 //
 // ⚠ convID 必须由调用方显式传入，**不能用 s.RunConv()**。

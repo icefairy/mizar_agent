@@ -1251,7 +1251,14 @@
     if (ctx.limit > 0) {
       const pct = ctx.pct || 0;
       const cls = pct > 80 ? "red" : pct > 60 ? "yellow" : "green";
-      seg.push('<span class="seg"><span class="k">上下文: </span><span class="v ' + cls + '">' + pct.toFixed(0) + '%</span></span>');
+      let ctxSeg = '<span class="seg"><span class="k">上下文: </span><span class="v ' + cls + '">' + pct.toFixed(0) + '%</span>';
+      // 越线（≥100%）且自动压缩迟迟没把数值压下来时，就地给出手动兜底入口。
+      // 自动压缩确实成功时会回落到 100 以下，这条提示自然消失。
+      if (pct >= 100) {
+        ctxSeg += '<span class="v red" title="自动压缩未生效时可手动执行 /compact"> ⚠可/compact</span>';
+      }
+      ctxSeg += '</span>';
+      seg.push(ctxSeg);
     }
     const cacheTxt = t.have_cache ? ((t.cache_hit || 0).toFixed(0) + "%") : "-";
     seg.push('<span class="seg"><span class="k">缓存: </span><span class="v">' + cacheTxt + '</span></span>');
