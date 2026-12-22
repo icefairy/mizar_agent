@@ -1,6 +1,7 @@
 package policy
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -45,7 +46,12 @@ func TestMetricsQueryHostFunc(t *testing.T) {
 	m := New(dir)
 	m.Reload()
 	d, ok := m.Decide("policy_llm_request", `{}`)
-	if !ok || !strings.HasPrefix(d.VolatileExtra, "hit=0.95") {
+	// 浮点容差：0.9499999999999998 / 0.9500000000000001 都应近似 0.95
+	if !ok || !strings.HasPrefix(d.VolatileExtra, "hit=0.9") {
 		t.Fatalf("metrics_query 结果不对: %+v ok=%v", d, ok)
+	}
+	var got float64
+	if _, err := fmt.Sscanf(strings.TrimPrefix(d.VolatileExtra, "hit="), "%f", &got); err != nil || got < 0.94 || got > 0.96 {
+		t.Fatalf("metrics_query 命中率应在 0.95 附近，实际 %v", got)
 	}
 }

@@ -22,7 +22,7 @@ import (
 func newPolicyCommand(pm *policy.Manager, tel *policy.Telemetry) agent.Command {
 	return agent.Command{
 		Name:        "policy",
-		Description: "TS 策略层管理：/policy 查看 · /policy reload 热重载 · /policy rollback <名> 回滚 · /policy metrics 遥测 · /policy path",
+		Description: "TS 策略层管理：/policy 查看 · /policy eval <文件> 影子评估 · /policy promote <文件> [目标名] 达标后启用 · /policy reload · /policy rollback <名> · /policy metrics · /policy path",
 		Run: func(args string) (string, error) {
 			return runPolicyDispatch(pm, tel, args)
 		},
@@ -71,6 +71,61 @@ func runPolicyDispatch(pm *policy.Manager, tel *policy.Telemetry, args string) (
 			}
 		}
 		return sb.String(), nil
+	case "eval", "promote":
+		if len(fields) < 2 {
+			return "", fmt.Errorf("用法: /policy %s <候选.ts> [目标策略名]", sub)
+		}
+		cand := expandHome(strings.TrimSpace(fields[1]))
+		src, err := os.ReadFile(cand)
+		if err != nil {
+			return "", fmt.Errorf("读取候选策略失败: %w", err)
+		}
+		evs, err := tel.Recent(500)
+		if err != nil {
+			evs = nil // 无遥测时 EvaluateShadow 会给「样本不足」的明确拒绝
+		}
+		rep, err := policy.EvaluateShadow(pm, cand, src, evs)
+		if err != nil {
+			return "", err
+		}
+		var sb strings.Builder
+		fmt.Fprintf(&sb, "影子评估 %s：样本 %d · 基线命中率 %.1f%% → 预计 %.1f%% · volatile 增量 %d 字符\n",
+			filepath.Base(cand), rep.Samples, rep.BaselineHit*100, rep.ProjectedHit*100, rep.DeltaVolatile)
+		for _, w := range rep.Warnings {
+			fmt.Fprintf(&sb, "  ⚠ %s\n", w)
+		}
+		for _, r := range rep.Reasons {
+			fmt.Fprintf(&sb, "  %s\n", r)
+		}
+		if sub == "eval" {
+			if rep.Passed {
+				sb.WriteString("✓ 通过，可用 /policy promote <候选.ts> [目标名] 启用")
+			} else {
+				sb.WriteString("✗ 未通过，候选策略未被启用")
+			}
+			return strings.TrimRight(sb.String(), "\n"), nil
+		}
+		// promote：必须达标才落盘为正式策略
+		if !rep.Passed {
+			sb.WriteString("✗ 影子评估未通过，拒绝 promote")
+			return strings.TrimRight(sb.String(), "\n"), nil
+		}
+		targetName := strings.TrimSuffix(filepath.Base(cand), filepath.Ext(cand))
+		if len(fields) >= 3 {
+			targetName = strings.TrimSuffix(strings.TrimSpace(fields[2]), ".ts")
+		}
+		if strings.ContainsAny(targetName, `/\`) || targetName == "" || targetName == "." || targetName == ".." {
+			return "", fmt.Errorf("非法目标策略名: %q", targetName)
+		}
+		target := filepath.Join(dir, targetName+".ts")
+		if err := policy.PromoteCandidate(cand, target); err != nil {
+			return "", err
+		}
+		if _, errs := pm.Reload(); len(errs) > 0 {
+			return "", fmt.Errorf("promote 已写入但重载失败: %v", errs[targetName])
+		}
+		sb.WriteString("✓ 已 promote 为 " + targetName + ".ts（旧版备份 .bak）")
+		return strings.TrimRight(sb.String(), "\n"), nil
 	case "path":
 		return dir, nil
 	case "metrics":
@@ -103,6 +158,6 @@ func runPolicyDispatch(pm *policy.Manager, tel *policy.Telemetry, args string) (
 		}
 		return fmt.Sprintf("✓ 策略 %s 已回滚到上一版（%s）", name, bak), nil
 	default:
-		return "", fmt.Errorf("未知 /policy 子命令 %q；支持: 查看 / reload / rollback <名> / metrics / path", sub)
+		return "", fmt.Errorf("未知 /policy 子命令 %q；支持: 查看 / eval <候选.ts> / promote <候选.ts> [目标名] / reload / rollback <名> / metrics / path", sub)
 	}
 }

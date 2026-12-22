@@ -264,11 +264,16 @@ func mergeDecision(dst *agent.PolicyDecision, src Decision) {
 }
 
 // compilePolicy 编译一个 TS 策略文件，只注入最小宿主子集。
-func compilePolicy(name, path string, modTime time.Time, src []byte, sum string) (*Policy, error) {
+func compileCandidateJS(path string, src []byte) (string, error) {
 	js, err := engine.CompileTS(path, string(src))
 	if err != nil {
-		return nil, fmt.Errorf("编译失败: %w", err)
+		return "", fmt.Errorf("编译失败: %w", err)
 	}
+	return js, nil
+}
+
+// newPolicyVM 构造只含最小宿主子集的隔离 goja VM（策略与影子评估共用）。
+func newPolicyVM(name string) (*goja.Runtime, error) {
 	vm := goja.New()
 	// engine.CompileTS 输出 CommonJS（module.exports），需先注入与 engine 相同的 shim。
 	if _, err := vm.RunString("var module = {exports:{}}; var exports = module.exports;"); err != nil {
@@ -299,6 +304,18 @@ func compilePolicy(name, path string, modTime time.Time, src []byte, sum string)
 		b, _ := json.Marshal(s)
 		return string(b)
 	})
+	return vm, nil
+}
+
+func compilePolicy(name, path string, modTime time.Time, src []byte, sum string) (*Policy, error) {
+	js, err := compileCandidateJS(path, src)
+	if err != nil {
+		return nil, err
+	}
+	vm, err := newPolicyVM(name)
+	if err != nil {
+		return nil, err
+	}
 	if _, err := vm.RunString(js); err != nil {
 		return nil, fmt.Errorf("执行失败: %w", err)
 	}
@@ -339,6 +356,10 @@ func callWithTimeout(vm *goja.Runtime, fn goja.Callable, ctxJSON string) (string
 func sha256Hex(b []byte) string {
 	h := sha256.Sum256(b)
 	return hex.EncodeToString(h[:])
+}
+
+func jsonUnmarshalDecision(raw string, d *Decision) error {
+	return json.Unmarshal([]byte(raw), d)
 }
 
 func truncateRunes(s string, max int) string {
