@@ -1,5 +1,10 @@
 ## [未发布] — 2026-12-22
 
+- **`ts` 分支：用户现场自演化（统一 hook 总线 + TS 策略层）**：Go 守不变量与执行，TS 出策略与建议，不内嵌 Node、保持单二进制 `CGO_ENABLED=0`。
+  - `internal/hookbus`：统一 hook 内核，学 dsh 分层——`~/.mizar/extensions/*.ts` 用 `hook_on(event, cb)` 返回受控动作 JSON，经 Go schema 校验后在 main loop 生效；白名单 `volatile.append/limit`、`tool.decision/rewrite`、`compaction.keep`、`delegation.hint/limit`、`state.set`、`metrics.query`；未知动作硬拒绝、单事件 ≤16 动作、预算类只收紧不放大且单次消费复原；`ctxJSON.metrics` 注入实时命中率与压缩失败/摘要复述指标。
+  - `internal/policy` + `/policy` 命令族：4 个兼容决策点（LLMRequest / CompactionBefore / ToolCallDecision / PreDelegation）、内容 sha256 热重载与回滚、最小只读宿主子集（含 `policy_state_get/set` 持久化状态）；遥测 JSONL（`~/.mizar/logs/policy-telemetry.jsonl`）、`/policy metrics`、影子评估与 `/policy eval|promote` 门禁（命中率跌幅 ≤1%、volatile 无剧烈抖动才准生效）。
+  - 修 `KeepRecentTokens` 泄漏（策略收紧改为单次压缩生效并复原）、消除 hook 双触发；详见 [docs/ts-branch-capabilities.md](ts-branch-capabilities.md) 与 [docs/adr-ts-policy-kernel.md](adr-ts-policy-kernel.md)。
+
 - **移除 Zig→wasm 计算内核（internal/wasmkern + wazero 依赖）**：实测 `count_tokens` / `bigram`
   两种算法的纯 Go 实现在所有尺寸下都快于 wasm，宿主函数默认路径早已全部回退纯 Go，
   内核长期处于「仅 MIZAR_WASM_*=force 时用于对照」的闲置状态。移除后减少 2.6MB 二进制增量、

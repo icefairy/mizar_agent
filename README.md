@@ -45,6 +45,17 @@
 
 ---
 
+## `ts` 分支亮点：用户现场自演化（统一 hook 总线 + TS 策略层）
+
+> `ts` 分支在 `main` 的插件体系之上新增第二条扩展轴线：**Go 守不变量与执行，TS 出策略与建议**。
+> 缓存命中率自适应、压缩有效性调优、工具护栏、委派预算等强环境相关策略，可在用户现场改 `.ts` 热生效，无需发版。
+> 完整说明见 [docs/ts-branch-capabilities.md](docs/ts-branch-capabilities.md) 与 [docs/adr-ts-policy-kernel.md](docs/adr-ts-policy-kernel.md)。
+
+- **dsh 式统一 hook 总线（`internal/hookbus`）**：`~/.mizar/extensions/*.ts` 里 `hook_on(event, cb)` 的返回值从「只记日志」升级为「受控动作 JSON」，经 Go schema 校验后在主循环生效。白名单动作：`volatile.append/limit`、`tool.decision/rewrite`、`compaction.keep`、`delegation.hint/limit`、`state.set`、`metrics.query`；未知动作硬拒绝、单事件 ≤16 动作、文本 ≤2000 字符、预算类只收紧不放大且单次消费复原。`ctxJSON.metrics` 注入实时命中率/压缩失败/摘要复述均值，策略可据此自适应
+- **TS 策略层与 `/policy` 命令族**：`~/.mizar/policies/*.ts` 提供 4 个兼容决策点（LLMRequest / CompactionBefore / ToolCallDecision / PreDelegation），内容 sha256 热重载（失败保留上一版）；`/policy` 查看 · `/policy metrics` 遥测汇总 · `/policy eval <候选.ts>` 影子评估 · `/policy promote <候选.ts> [目标名]` 达标才生效 · `/policy rollback <名>` 回滚
+- **遥测 + 自演化闭环**：`~/.mizar/logs/policy-telemetry.jsonl` 记录 `llm_usage`（命中率/volatile 长度）与 `compact`（失败/摘要复述重合度）；影子评估在最近 500 条遥测上回放候选策略，命中率跌幅 ≤1%、volatile 无剧烈抖动才允许 promote；策略状态持久化到 `~/.mizar/policies/state.json`
+- **现场示例**：`/root/.mizar/extensions/hookbus_demo.ts` 按命中率（样本 ≥20 且 ≥92%）决定是否注入稳定短提示，命中率下滑即保持 volatile 零变化护住前缀缓存
+
 ## v0.8.31 亮点：edit 工具兼容 Windows CRLF/BOM 文件
 
 - **edit 工具对 Windows 文件「读到什么、原样写回」**：模型从 `read` 复制来的
