@@ -62,6 +62,9 @@ type SubagentLaunchRequest struct {
 	// 用内部键 _owner_conv 传参；完成通知定向投递，避免多会话并发串台）。
 	// 用带下划线的内部键而非 json:"-"，是因为工具参数走 JSON 解析后才能拿到。
 	OwnerConv string `json:"_owner_conv,omitempty"`
+	// BatchSize 同批派发的任务数（>1 表示并行 fan-out）。用于注入「独立视角」契约，
+	// 防止多代理 structurally coupling 导致的多样性崩溃（arXiv:2604.18005）。
+	BatchSize int `json:"_batch_size,omitempty"`
 }
 
 // SubagentHandle 一个子代理的运行句柄。register 写进 subs map 后 get/list 才查得到。
@@ -90,6 +93,9 @@ type SubagentHandle struct {
 	// Progress 最近 N 条运行步骤（get_subagent / /subagents 可见；运行中持续更新，
 	// 终态后保留最后一批供事后查看）。快照字段，由 snapshot() 从 progress 复制。
 	Progress []string `json:"progress,omitempty"`
+	// TraceFile 全量执行轨迹的落盘路径（A1 / TraceElephant：失败归因需要完整
+	// 工具输入/上下文，不能只留终态快照）。为空表示未落盘或未采集。
+	TraceFile string `json:"trace_file,omitempty"`
 
 	cancel context.CancelFunc `json:"-"` // 运行态，不序列化
 	child  *Agent             `json:"-"` // 运行中的子 Agent（供 Steer 注入纠正）
@@ -120,6 +126,7 @@ func (h *SubagentHandle) snapshot() SubagentHandle {
 		StepsUsed: h.StepsUsed, Batch: h.Batch, Partial: h.Partial,
 		TokensIn: h.TokensIn, TokensOut: h.TokensOut,
 		Progress:   append([]string(nil), h.progress...),
+		TraceFile:  h.TraceFile,
 		Transcript: transcriptForPersist(h.Transcript),
 		Request:    h.Request,
 		Continues:  h.Continues,
@@ -413,6 +420,7 @@ func (sm *SubagentManager) launchBatch(reqs []SubagentLaunchRequest, depth int) 
 	batchID := fmt.Sprintf("batch-%d", sm.nextID.Add(1))
 	handles := make([]*SubagentHandle, 0, len(reqs))
 	for i, req := range reqs {
+		req.BatchSize = len(reqs)
 		badGoal := req.Goal == ""
 		if badGoal {
 			req.Goal = fmt.Sprintf("(task %d: 缺少 goal)", i+1)
@@ -640,6 +648,26 @@ func (sm *SubagentManager) runSubagentInner(h *SubagentHandle, req SubagentLaunc
 		}
 	}
 
+	// A1 全量执行轨迹：边跑边落盘 JSONL，句柄只记路径（不占内存）。
+	// 失败时不影响主任务；落盘失败返回 nil，trace.add 全为 nil 安全。
+	tracer, _ := newSubagentTrace(h.ID, req.Goal)
+	if tracer != nil {
+		sm.mu.Lock()
+		h.TraceFile = tracer.path
+		sm.mu.Unlock()
+		defer func() {
+			// 带锁读快照：自动补派（Continue）会复用同一句柄并行开下一轮，
+			// 无锁读 h.State/h.Result/h.Error 会与 setState 产生 data race。
+			sm.mu.RLock()
+			snap := SubagentHandle{State: h.State, Result: h.Result, Error: h.Error}
+			sm.mu.RUnlock()
+			tracer.add(0, "terminal", SubagentTraceEvent{
+				State: string(snap.State), Goal: req.Goal, Result: snap.Result, Err: snap.Error,
+			})
+			tracer.close()
+		}()
+	}
+
 	// 独立 Agent：LLM/插件共享，运行态天然隔离。
 	child := New(subLLM, childPM)
 	child.System = sm.subagentSystemPrompt(req)
@@ -670,8 +698,37 @@ func (sm *SubagentManager) runSubagentInner(h *SubagentHandle, req SubagentLaunc
 	// 只推 RUNNING 态的进度（终态走 JobNotify 完成回灌，不再推线），订阅方非阻塞。
 	// 同时按 step 行递增 h.StepsUsed（P0-2，此前该字段从未赋值）；用局部 transcript
 	// 收集助手进展，超时/步数耗尽时提取部分产出（P0-1）。
+	// A1 全量轨迹钩子：记录每次 LLM 输入摘要/回复、工具调用与结果，
+	// 使失败归因能定位「第一个不可逆错误步」（TraceElephant / AgentLocate）。
 	var transcriptMu sync.Mutex
 	var transcript []Message
+	child.Hooks = NewHooks()
+	child.Hooks.OnLLMRequest(func(ctx *HookContext) error {
+		n, digest := tracePromptDigest(ctx.Messages)
+		tracer.add(ctx.Step, "llm_request", SubagentTraceEvent{PromptLen: n, Content: digest})
+		return nil
+	})
+	child.Hooks.OnLLMResponse(func(ctx *HookContext) error {
+		tracer.add(ctx.Step, "llm_response", SubagentTraceEvent{Content: ctx.Reply})
+		if ctx.Reply != "" {
+			transcriptMu.Lock()
+			transcript = append(transcript, Message{Role: RoleAssistant, Content: ctx.Reply})
+			transcriptMu.Unlock()
+		}
+		return nil
+	})
+	child.Hooks.OnToolCall(func(ctx *HookContext) error {
+		tracer.add(ctx.Step, "tool_call", SubagentTraceEvent{Tool: ctx.Tool, Args: ctx.Args, Content: ctx.Reason})
+		return nil
+	})
+	child.Hooks.OnToolResult(func(ctx *HookContext) error {
+		errStr := ""
+		if ctx.Err != nil {
+			errStr = ctx.Err.Error()
+		}
+		tracer.add(ctx.Step, "tool_result", SubagentTraceEvent{Tool: ctx.Tool, Args: ctx.Args, Result: ctx.Result, Err: errStr})
+		return nil
+	})
 	stepLines := map[int]bool{} // step 去重：每步 OnStep 会触发「step N」与「step N: tool(...)」两行
 	child.OnStep = func(step string) {
 		sm.mu.Lock()
@@ -694,17 +751,6 @@ func (sm *SubagentManager) runSubagentInner(h *SubagentHandle, req SubagentLaunc
 			f(h.ID, step)
 		}
 	}
-	// 在 LLM 请求前记录助手原始回复（含 reason 说明文本），供中断时提取「已得出结论」，
-	// 无需修改主循环。回调线程安全，只在子代理 goroutine 里触发。
-	child.Hooks = NewHooks()
-	child.Hooks.OnLLMResponse(func(ctx *HookContext) error {
-		if ctx.Reply != "" {
-			transcriptMu.Lock()
-			transcript = append(transcript, Message{Role: RoleAssistant, Content: ctx.Reply})
-			transcriptMu.Unlock()
-		}
-		return nil
-	})
 	// token 计量（GAP-S5）：子循环走流式路径（OnLLMStream 非空时 loop 优先选
 	// CancellableStreamToolCallLLM），usage 分片累加进句柄。顺带收益：子代理
 	// 的在途 LLM 请求也支持 ESC 取消。网关不下发 usage / 非流式回退时保持 0。
@@ -769,8 +815,14 @@ func (sm *SubagentManager) runSubagentInner(h *SubagentHandle, req SubagentLaunc
 	if h.Depth < sm.maxDepth && !containsStr(req.BlockedTools, "delegate_task") {
 		delegateHint = fmt.Sprintf("做完用 respond 工具直接交付结果；仅在确有必要且互不依赖时可按深度上限 %d 有限再派，避免递归失控。", sm.maxDepth)
 	}
-	task := fmt.Sprintf("%s\n\n【子任务背景/上下文】\n%s\n\n你是被委派的子代理，只完成上面这一件子任务，%s%s",
-		req.Goal, req.Context, delegateHint, roleHint)
+	// B1 防多样性崩溃（arXiv:2604.18005）：批量并行时给每个子代理注入独立视角契约，
+	// 保持扁平星型拓扑与分歧，不从众、不互相参照、不预判同伴结论。
+	var independenceHint string
+	if req.BatchSize > 1 {
+		independenceHint = "\n\n【独立视角契约】你与同批其他子代理并行工作，彼此互不可见。请只依据自己的调研/推理独立下结论：明确列出你的判断依据与不确定处，不要从众、不要猜测或附和同伴结论，也不要为了达成一致而收缩探索范围。"
+	}
+	task := fmt.Sprintf("%s\n\n【子任务背景/上下文】\n%s\n\n你是被委派的子代理，只完成上面这一件子任务，%s%s%s",
+		req.Goal, req.Context, delegateHint, roleHint, independenceHint)
 
 	type runRes struct {
 		reply string
@@ -1510,6 +1562,9 @@ func DelegationGuide() string {
 - context 补足它看不到的背景（路径、约定、已完成进度、文风/铁律）；
 - 大结果（代码、报告、长章节）**优先落盘到文件**，回传只给路径 + 结论摘要，避免经主代理传递时失真与烧 token；
 - 用 {"tasks":[{goal,context},{goal,context}]} 一次派多个，让它们真并行；tasks[] 里只放互相独立的，
+- **保持独立视角防多样性崩溃**：批量子代理彼此互不可见（扁平星型拓扑，不加代理间密集通信）；
+  goal 里要求各子代理独立下结论并列出依据，不从众、不互相参照——强模型/权威驱动/密集通信会让
+  多代理收敛到同一思路（arXiv:2604.18005 结构性耦合），多样性崩溃的根因是交互结构而非模型能力；
   有先后依赖的先 todo add（blocked_by）落依赖，完成回灌会自动解锁后继；
 - 派完可用 list_subagents 看状态；带 batch 的批次可用 await_subagents 一次等齐，避免反复 get_subagent 轮询；
   汇总后**自己写最终答复**，不要把子代理的原始输出直接甩给用户；

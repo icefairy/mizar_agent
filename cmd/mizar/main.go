@@ -2010,6 +2010,7 @@ func main() {
 	pm.RegisterBuiltin(agent.CancelSubagentTool(a.SubAgents))
 	pm.RegisterBuiltin(agent.SteerSubagentTool(a.SubAgents))
 	pm.RegisterBuiltin(agent.AwaitSubagentsTool(a.SubAgents))
+	pm.RegisterBuiltin(agent.DiagnoseSubagentTool(a.SubAgents))
 	// P2 自动分解：把委派策略注入主 system prompt（何时该拆/怎么拆/何时别拆）。
 	// 拼在用户自定义指令之后，不覆盖 a.System 本身。
 	if g := agent.DelegationGuide(); g != "" {
