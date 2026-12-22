@@ -667,6 +667,10 @@ func (a *Agent) buildVolatileSection() string {
 			}
 		}
 	}
+	// 统一 hookbus：TS hook_on 返回的 volatile.append / delegation.hint 动作在此生效。
+	if extra := a.hookVolatileExtra(); extra != "" {
+		sb.WriteString("\n" + extra + "\n")
+	}
 	// PreDelegation：策略对委派策略的提示（追加到 volatile，不改 system/历史前缀）。
 	if a.Policy != nil {
 		if pd, ok := a.Policy.Decide("policy_pre_delegation", a.PolicyCtxJSON(a.PolicyContext("PreDelegation", 0))); ok && pd != nil {
@@ -924,6 +928,16 @@ func (a *Agent) Run(task string) (reply string, err error) {
 				// 策略层可建议压缩保留 token（只收紧，不放大；单次生效，defer 恢复，
 				// 避免策略一次收紧永久污染后续轮次与会话）。
 				origKeep := a.Compactor.KeepRecentTokens
+				a.fireHookEvent("CompactionBefore", a.PolicyCtxJSON(func() PolicyContext {
+					pc := a.PolicyContext("CompactionBefore", qc.Step)
+					pc.EstTokens = est
+					return pc
+				}()))
+				if hk := a.hookKeep(); hk > 0 && hk < a.Compactor.KeepRecentTokens {
+					a.Compactor.KeepRecentTokens = hk
+					defer func(v int) { a.Compactor.KeepRecentTokens = v }(origKeep)
+					a.log("%s", q.FormatLog("hook_keep_recent", "from=", fmt.Sprintf("%d", origKeep), "to=", fmt.Sprintf("%d", hk)))
+				}
 				if a.Policy != nil {
 					pc := a.PolicyContext("CompactionBefore", qc.Step)
 					pc.EstTokens = est
@@ -1024,6 +1038,11 @@ func (a *Agent) Run(task string) (reply string, err error) {
 		// LLMRequest 挂载点（🔴 严重）
 		q.BeginOperation("llm")
 		llmCtx := &HookContext{RunID: string(qc.QueryID), SessionID: a.ConvID, Step: qc.Step, Task: task, Messages: msgs}
+		a.fireHookEvent("LLMRequest", a.PolicyCtxJSON(func() PolicyContext {
+			pc := a.PolicyContext("LLMRequest", qc.Step)
+			pc.EstTokens = EstimateMessages(msgs)
+			return pc
+		}()))
 		a.Hooks.fireLLMRequest(llmCtx, a.logf)
 		msgs = llmCtx.Messages
 
@@ -1367,6 +1386,11 @@ func (a *Agent) runOneToolCall(c *callRequest, idx, total int, reply string, msg
 	}
 
 	q.BeginOperation("tool:" + c.Tool)
+	a.fireHookEvent("ToolCall", a.PolicyCtxJSON(func() PolicyContext {
+		pc := a.PolicyContext("ToolCall", qc.Step)
+		pc.Tool, pc.Args = c.Tool, c.Args
+		return pc
+	}()))
 	a.Hooks.fireToolCall(&HookContext{RunID: string(qc.QueryID), SessionID: a.ConvID, Step: qc.Step, Task: task, Tool: c.Tool, Args: c.Args, Reason: c.Reason}, a.logf)
 	a.noteStep("step %d: %s(%s)", qc.Step, c.Tool, truncate(c.Args, 60))
 	// 自学习节奏（P2）：技能复盘看「工具调用迭代数」而不是轮数——一次提问里可能连调
@@ -1375,6 +1399,34 @@ func (a *Agent) runOneToolCall(c *callRequest, idx, total int, reply string, msg
 	// 0 命中的旁路请求。
 	if a.ReviewSignals != nil {
 		a.ReviewSignals.OnToolIteration()
+	}
+
+	// 统一 hookbus 工具裁决：TS hook_on("ToolCall") 返回 tool.decision/rewrite 动作。
+	if d, r, t, ag := a.hookToolDecision(); d != "" || t != "" || ag != "" {
+		if d == "deny" {
+			reason := firstNonEmpty(r, "被 hook 策略拦截")
+			q.EndOperation("tool:" + c.Tool)
+			tr := ToolResult{ToolName: c.Tool, Args: c.Args, Error: reason}
+			b, _ := json.Marshal(tr)
+			msgs = append(msgs, Message{
+				Role: RoleAssistant, Content: reply, Kind: KindToolCall,
+				ToolName: c.Tool, ToolArgs: c.Args,
+				ToolCalls: []ToolCallRef{{ID: callID, Name: c.Tool, Args: c.Args}},
+			})
+			msgs = append(msgs, Message{Role: RoleUser, Content: "工具结果: " + string(b), Kind: KindToolResult, ToolCallID: callID})
+			if a.OnToolExchange != nil {
+				a.OnToolExchange(c.Tool, c.Args, callID, reply, c.Reason, "", errors.New(reason))
+			}
+			a.log("%s", q.FormatLog("hook_deny", "tool=", c.Tool, "reason=", reason))
+			a.Hooks.fireStepEnd(&HookContext{RunID: string(qc.QueryID), SessionID: a.ConvID, Step: qc.Step, Task: task, Messages: msgs, ReviewSignals: a.reviewSignalsSnapshot()}, a.logf)
+			return callDirective{Msgs: msgs, Control: controlNextStep}, false, nil
+		}
+		if strings.TrimSpace(t) != "" {
+			c.Tool = t
+		}
+		if ag != "" {
+			c.Args = ag
+		}
 	}
 
 	// 策略层工具裁决：与 userhooks 同语义，但放在 userhooks 之前（策略先建议，

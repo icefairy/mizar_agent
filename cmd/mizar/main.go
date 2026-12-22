@@ -36,6 +36,7 @@ import (
 	"mizar/internal/engine"
 	"mizar/internal/exporter"
 	"mizar/internal/gateway"
+	"mizar/internal/hookbus"
 	"mizar/internal/jobs"
 	"mizar/internal/learninggraph"
 	"mizar/internal/llm"
@@ -2289,16 +2290,23 @@ func main() {
 		s := policy.ComputeSummary(evs)
 		return s.AvgHitRate * float64(s.Samples), s.Samples, s.CompactFails
 	}
-	// 策略层对子代理步数/超时的「只收紧」上限（PreDelegation 决策点消费）。
-	a.SubAgents.SetPolicyLimits(func() (int, int) {
-		if a.Policy == nil {
-			return 0, 0
-		}
-		pc := a.PolicyContext("PreDelegation", 0)
-		if d, ok := a.Policy.Decide("policy_pre_delegation", a.PolicyCtxJSON(pc)); ok && d != nil {
-			return d.MaxSubagentSteps, d.TimeoutSubagentSecs
-		}
-		return 0, 0
+	// 统一 hook 内核（学 dsh：Go 提供受控原语，TS 用 hook_on 自由组合策略）。
+	// 旧 policy 决策点继续兼容；新能力优先写 ~/.mizar/extensions/*.ts 的 hook_on。
+	hookState := policy.NewPolicyState("")
+	hookBus := hookbus.New(hookbus.Shield{
+		StateSet: func(key, value string) { hookState.Set(key, value) },
+		MetricsQuery: func(limit int) map[string]any {
+			evs, err := policyTel.Recent(limit)
+			if err != nil {
+				return map[string]any{"samples": 0}
+			}
+			s := policy.ComputeSummary(evs)
+			return map[string]any{
+				"samples": s.Samples, "avg_hit_rate": s.AvgHitRate,
+				"min_hit_rate": s.MinHitRate, "compact_fails": s.CompactFails,
+				"avg_echo_ratio": s.AvgEchoRatio,
+			}
+		},
 	})
 	a.Commands.Register(newPolicyCommand(policyMgr, policyTel))
 	if loaded, errs := policyMgr.Reload(); len(loaded) > 0 || len(errs) > 0 {
@@ -2308,6 +2316,24 @@ func main() {
 			log.Printf("策略 %s 加载失败（保留上一版/忽略）: %v", name, err)
 		}
 	}
+	pm.SetHookBus(hookBus)
+	// 受控动作经 Hooks.HookActionSink 接入主循环决策点（见 internal/agent/hook_actions.go）。
+	a.Hooks.HookActionSink = hookBus
+	a.SubAgents.SetPolicyLimits(func() (int, int) {
+		ms, ts := hookBus.PendingDelegationLimit()
+		if a.Policy != nil {
+			pc := a.PolicyContext("PreDelegation", 0)
+			if d, ok := a.Policy.Decide("policy_pre_delegation", a.PolicyCtxJSON(pc)); ok && d != nil {
+				if d.MaxSubagentSteps > 0 && (ms == 0 || d.MaxSubagentSteps < ms) {
+					ms = d.MaxSubagentSteps
+				}
+				if d.TimeoutSubagentSecs > 0 && (ts == 0 || d.TimeoutSubagentSecs < ts) {
+					ts = d.TimeoutSubagentSecs
+				}
+			}
+		}
+		return ms, ts
+	})
 	bridgeHook := func(evt string) agent.HookFunc {
 		return func(ctx *agent.HookContext) error {
 			_, errs := pm.FireHook(evt, plugins.MarshalCtx(ctx))

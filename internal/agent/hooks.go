@@ -194,6 +194,26 @@ type Hooks struct {
 
 	// Error: 任何错误发生（解析失败/工具失败/LLM 失败）（🟢 安全）
 	Error []HookFunc
+
+	// HookBus 统一 hook 内核（dsh 分层：Go 守不变量，TS 出策略）。
+	// 由 main.go 注入带 Shield 的 Bus；bridgeHook 触发时消费受控动作。
+	HookBus interface {
+		Fire(event, ctxJSON string) (int, []error)
+	}
+
+	// HookActionSink 接收 hookbus 受控动作（main.go 注入），让 TS hook_on
+	// 返回的动作在 main loop 关键决策点生效，无需为每种能力改 Go。
+	HookActionSink interface {
+		VolatileAppend(text string)
+		VolatileLimit(limit int)
+		ToolDecision(decision, reason string)
+		ToolRewrite(tool, args string)
+		CompactionKeep(keep int)
+		DelegationHint(text string)
+		DelegationLimit(maxSteps, timeoutSecs int)
+		StateSet(key, value string)
+		MetricsQuery(limit int) map[string]any
+	}
 }
 
 // NewHooks 创建空挂载集。

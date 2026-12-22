@@ -61,9 +61,7 @@ func TestHookRegistryErrorIsolation(t *testing.T) {
 	r.Register("b.ts", "StepEnd", func(s string) (string, error) { return "", nil })
 	r.Register("c.ts", "StepEnd", func(s string) (string, error) { return "", nil })
 	// 手动塞一个会出错的回调
-	r.mu.Lock()
-	r.byEvt["stepend"] = append(r.byEvt["stepend"], hookEntry{file: "d.ts", cb: func(s string) (string, error) { return "", nil }})
-	r.mu.Unlock()
+	_ = r.bus.Register("d.ts", "StepEnd", func(_, s string) (string, error) { return "", nil })
 	// 用正常路径验证 Fire 不 panic
 	ok, _ := r.Fire("StepEnd", "{}")
 	if ok != 4 {

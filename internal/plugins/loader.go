@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"mizar/internal/engine"
+	"mizar/internal/hookbus"
 )
 
 // Tool 是注册到 Agent 的一个工具。
@@ -48,8 +49,6 @@ const (
 	pluginInitFn    = "plugin_init"
 	pluginCleanupFn = "plugin_cleanup"
 )
-
-
 
 // Manager 管理插件加载、热重载与工具注册。
 type Manager struct {
@@ -198,6 +197,12 @@ func NewManager(dir string, host *engine.HostFuncs) *Manager {
 
 // SetMaxExec 设置插件单次执行超时（默认 30s）。
 func (m *Manager) SetMaxExec(d time.Duration) { m.maxExec = d }
+
+// SetHookBus 把统一 hook 内核注入插件管理器（main.go 启动时调用）。
+// 后续 hook_on 注册的回调直接走 hookbus.Dispatch，返回值中的受控动作会生效。
+func (m *Manager) SetHookBus(b *hookbus.Bus) {
+	m.hookReg.SetBus(b)
+}
 
 // FireHook 触发某挂载点事件：向所有注册该事件的插件回调分发 ctxJSON。
 // 供 Agent 的 Hooks 桥接调用（见 cmd/mizar/main.go 的 On* 注册）。

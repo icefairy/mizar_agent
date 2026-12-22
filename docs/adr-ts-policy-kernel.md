@@ -39,3 +39,37 @@ mizar 是 Go 不可变底座 + goja 内置 TS 运行时。用户希望 Agent 核
 - `internal/agent/hooks.go` / `loop.go`（决策回传，默认 nil 零变化）
 - `cmd/mizar/main.go`（接线）
 - `internal/assets/policies/`（内置默认策略）
+
+---
+
+# ADR 补充：统一 hook 总线（dsh 分层，2026-12-23）
+
+## 演进动机
+`internal/policy` 的 4 个固定决策点（LLMRequest / CompactionBefore / ToolCallDecision / PreDelegation）验证了「Go 守不变量、TS 出策略」可行，但每加一种策略能力仍要改 Go 的 struct 与调用点，与「用户现场自演化」相悖。
+
+用户明确方向：**学 dsh——Go 只提供基础能力原语，TS 层用统一 hook 总线自由组合 hook 能力。**
+
+## 新分层
+- `internal/hookbus`：统一 hook 内核（注册表、事件派发、动作 schema 校验、Shield 不变量、单次动作上限 16 / 单文本 2000 字符）。
+- TS 侧：`~/.mizar/extensions/*.ts` 用 `hook_on(event, cb)` 注册，cb 返回受控动作 JSON 数组（或单对象）。
+- 旧 `internal/policy/*.ts` 保留兼容（4 个决策点继续生效），新能力优先写 hook_on。
+
+## 受控动作白名单（Go 侧校验 + clamp）
+| 动作 op | 能力 | 不变量 |
+|---|---|---|
+| `volatile.append` / `delegation.hint` | 追加 volatile 文本 | 2000 字符上限，只失效本轮 turn |
+| `volatile.limit` | 限制 volatile 长度 | 上限 100000 |
+| `tool.decision` | allow/deny 工具 | 走既有 tool_call 配对结果逻辑 |
+| `tool.rewrite` | 改写 tool/args | 改写后经权限门禁与 guard 判定 |
+| `compaction.keep` | 压缩保留 token 收紧 | 只收紧不放大，单次生效并复原 |
+| `delegation.limit` | 子代理步数/超时收紧 | 只收紧不放大 |
+| `state.set` | 持久化 KV（空值删键） | key≤256 / value≤4096 / 总量≤64KB |
+| `metrics.query` | 只读遥测查询 | 注入 ctxJSON.metrics，无副作用 |
+
+`ctxJSON` 注入实时 `metrics`（avg_hit_rate / min_hit_rate / compact_fails / avg_echo_ratio），策略可据此自适应。未知动作直接拒绝并记录，绝不执行；回调异常/超时只记日志不阻断主循环。
+
+## 影响范围
+- 新增 `internal/hookbus/`（内核 + 测试）
+- `internal/plugins/hooks.go` / `loader.go`（hook_on 从私有 hookReg 迁到 hookbus，保留热重载快照/回滚）
+- `internal/agent/hooks.go` / `hook_actions.go` / `loop.go`（HookActionSink 消费受控动作）
+- `cmd/mizar/main.go`（接线 Shield，注入 metrics 与持久化 KV）
