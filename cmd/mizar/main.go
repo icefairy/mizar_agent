@@ -43,6 +43,7 @@ import (
 	"mizar/internal/mcp"
 	"mizar/internal/memory"
 	"mizar/internal/plugins"
+	"mizar/internal/policy"
 	"mizar/internal/profile"
 	"mizar/internal/prompts"
 	"mizar/internal/redact"
@@ -1490,6 +1491,14 @@ func main() {
 		if len(r.Updated) > 0 {
 			log.Printf("已更新内置插件/技能 %d 个（原文件备份为 .bak）: %v", len(r.Updated), r.Updated)
 		}
+		// 内置策略模板释放到 ~/.mizar/policies/（用户改动过的模板保留不动，
+		// 用户在同名文件里自由演化策略；默认模板返回空决策 = 零行为变化）。
+		polAbs := filepath.Join(config.ConfigDir(), "policies")
+		_ = os.MkdirAll(polAbs, 0o755)
+		pr := assets.ReleaseTree("policies", polAbs, false)
+		if len(pr.Written) > 0 {
+			log.Printf("已释放内置策略模板 %d 个: %v", len(pr.Written), pr.Written)
+		}
 	}
 
 	// 技能使用统计（默认开启，全局配置 skill_stats_enabled=false 关闭）
@@ -2257,6 +2266,18 @@ func main() {
 
 	// 桥接 Agent Hooks → 插件 hook_on 回调：所有挂载点转发给插件
 	a.Hooks = agent.NewHooks()
+
+	// TS 策略层（用户现场自演化，ADR: docs/adr-ts-policy-kernel.md）：
+	// 从 ~/.mizar/policies/*.ts 加载决策脚本，只暴露最小宿主子集；
+	// 无策略目录时零行为变化，编译失败保留上一版。
+	policyMgr := policy.New("")
+	if loaded, errs := policyMgr.Reload(); len(loaded) > 0 || len(errs) > 0 {
+		a.Policy = policyMgr
+		log.Printf("策略层已加载 %d 个脚本（%s）", len(loaded), policyMgr.Names())
+		for name, err := range errs {
+			log.Printf("策略 %s 加载失败（保留上一版/忽略）: %v", name, err)
+		}
+	}
 	bridgeHook := func(evt string) agent.HookFunc {
 		return func(ctx *agent.HookContext) error {
 			_, errs := pm.FireHook(evt, plugins.MarshalCtx(ctx))

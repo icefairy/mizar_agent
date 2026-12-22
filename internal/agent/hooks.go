@@ -130,6 +130,24 @@ func (d Decision) String() string {
 // ToolCallDecisionFunc 工具调用裁决函数。返回 (裁决, 原因)。
 type ToolCallDecisionFunc func(ctx *HookContext) (Decision, string)
 
+// PolicyDecider 是策略层决策回调接口（避免 agent 包直接依赖 internal/policy）。
+// 返回结构化决策 JSON；无策略或异常时应返回 ("", false)，调用方回退默认行为。
+type PolicyDecider interface {
+	Decide(fnName, ctxJSON string) (*PolicyDecision, bool)
+}
+
+// PolicyDecision 策略层允许影响 main loop 的最小决策集。
+// 任何字段为空/零值即保持默认行为；具体 clamp 与不变量由策略层/调用方共同守护。
+type PolicyDecision struct {
+	VolatileExtra    string `json:"volatile_extra,omitempty"`
+	MaxVolatileChars int    `json:"max_volatile_chars,omitempty"`
+	KeepRecentTokens int    `json:"keep_recent_tokens,omitempty"`
+	Decision         string `json:"decision,omitempty"` // allow | deny | rewrite
+	Reason           string `json:"reason,omitempty"`
+	Tool             string `json:"tool,omitempty"`
+	Args             string `json:"args,omitempty"`
+}
+
 // HookFunc 挂载函数。返回 error 时会被收集（记日志），但默认不中断主循环；
 // 挂载点可通过 HookContext 中的指针字段影响流程（见各挂载点说明）。
 type HookFunc func(ctx *HookContext) error

@@ -24,7 +24,7 @@ import (
 	"path/filepath"
 )
 
-//go:embed all:extensions all:skills
+//go:embed all:extensions all:skills all:policies
 var FS embed.FS
 
 // manifestName 记录「上次由本程序释放的每个文件内容哈希」的清单文件名。
@@ -49,6 +49,13 @@ func ReleaseWith(extDir, skillDir string, force bool) ReleaseResult {
 	var res ReleaseResult
 	releaseTree(&res, "extensions", extDir, force)
 	releaseTree(&res, "skills", skillDir, force)
+	return res
+}
+
+// ReleaseTree 释放内嵌的指定子树到 dst（用于策略模板等独立目录）。
+func ReleaseTree(sub, dst string, force bool) ReleaseResult {
+	var res ReleaseResult
+	releaseTree(&res, sub, dst, force)
 	return res
 }
 

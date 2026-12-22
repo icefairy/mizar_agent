@@ -150,6 +150,10 @@ type Agent struct {
 	VerboseLog  func(string) // 可选日志回调
 	Compactor   *Compactor   // 会话压缩器（nil = 不压缩）
 	Hooks       *Hooks       // 挂载点（nil = 无钩子）
+	// Policy 可选策略决策器（nil = 不启用；Go 守不变量，TS 出建议）。
+	// 与 Hooks 解耦：Hooks 只观察或 deny/rewrite 工具，Policy 可影响
+	// volatile 注入与压缩保留 token 等上下文策略。
+	Policy PolicyDecider
 	// OnStep 实例级步骤回调（nil = 不启用）：每步开始与每次工具调用时触发，
 	// 参数是一行人类可读的进度（"step 3: bash(ls -la)"）。
 	// 与 Hooks 的区别：Hooks 进程级共享，多个会话/子代理并发时无法按实例分流；
@@ -613,6 +617,16 @@ func (a *Agent) buildVolatileSection() string {
 			sb.WriteString("\n" + p + "\n")
 		}
 	}
+	// 策略层动态上下文（policy_llm_request）：同 volatile 层，不动 system/历史前缀。
+	// 策略输出经 schema 校验与长度上限，异常即忽略，零行为变化。
+	if a.Policy != nil {
+		ctxJSON := fmt.Sprintf(`{"event":"LLMRequest","session_id":%q}`, a.SessionIDForOutbound())
+		if d, ok := a.Policy.Decide("policy_llm_request", ctxJSON); ok && d != nil {
+			if extra := strings.TrimSpace(d.VolatileExtra); extra != "" {
+				sb.WriteString("\n" + extra + "\n")
+			}
+		}
+	}
 	return sb.String()
 }
 
@@ -856,6 +870,17 @@ func (a *Agent) Run(task string) (reply string, err error) {
 					" fails=", fmt.Sprintf("%d", compactFailStreak), " step=", fmt.Sprintf("%d", qc.Step)))
 			} else if a.Compactor.ShouldCompact(est) {
 				a.log("%s", q.FormatLog("compact", "est=", fmt.Sprintf("%d", est), " step=", fmt.Sprintf("%d", qc.Step)))
+				// 策略层可建议压缩保留 token（只收紧，不放大；Go 守住不变量）。
+				if a.Policy != nil {
+					ctxJSON := fmt.Sprintf(`{"event":"CompactionBefore","session_id":%q,"step":%d,"est_tokens":%d,"keep_recent_tokens":%d}`,
+						a.SessionIDForOutbound(), qc.Step, est, a.Compactor.KeepRecentTokens)
+					if d, ok := a.Policy.Decide("policy_compaction_before", ctxJSON); ok && d != nil &&
+						d.KeepRecentTokens > 0 && d.KeepRecentTokens < a.Compactor.KeepRecentTokens {
+						orig := a.Compactor.KeepRecentTokens
+						a.Compactor.KeepRecentTokens = d.KeepRecentTokens
+						a.log("%s", q.FormatLog("policy_keep_recent", "from=", fmt.Sprintf("%d", orig), "to=", fmt.Sprintf("%d", d.KeepRecentTokens)))
+					}
+				}
 				a.Hooks.fireCompactionBefore(&HookContext{RunID: string(qc.QueryID), SessionID: a.ConvID, Step: qc.Step, Task: task, EstTokens: est, Messages: msgs}, a.logf)
 				compacted := false
 				dropped := 0
@@ -1266,6 +1291,41 @@ func (a *Agent) runOneToolCall(c *callRequest, idx, total int, reply string, msg
 	// 0 命中的旁路请求。
 	if a.ReviewSignals != nil {
 		a.ReviewSignals.OnToolIteration()
+	}
+
+	// 策略层工具裁决：与 userhooks 同语义，但放在 userhooks 之前（策略先建议，
+	// 用户本机的 hooks 拥有最终否决权）。返回 deny/rewrite 均走同一套配对结果逻辑。
+	if a.Policy != nil {
+		if pd, ok := a.Policy.Decide("policy_tool_decision", fmt.Sprintf(
+			`{"event":"ToolCallDecision","session_id":%q,"step":%d,"tool":%q,"args":%q}`,
+			a.SessionIDForOutbound(), qc.Step, c.Tool, c.Args)); ok && pd != nil {
+			switch pd.Decision {
+			case "deny":
+				reason := firstNonEmpty(pd.Reason, "被策略拦截（policy_tool_decision deny）")
+				q.EndOperation("tool:" + c.Tool)
+				tr := ToolResult{ToolName: c.Tool, Args: c.Args, Error: reason}
+				b, _ := json.Marshal(tr)
+				msgs = append(msgs, Message{
+					Role: RoleAssistant, Content: reply, Kind: KindToolCall,
+					ToolName: c.Tool, ToolArgs: c.Args,
+					ToolCalls: []ToolCallRef{{ID: callID, Name: c.Tool, Args: c.Args}},
+				})
+				msgs = append(msgs, Message{Role: RoleUser, Content: "工具结果: " + string(b), Kind: KindToolResult, ToolCallID: callID})
+				if a.OnToolExchange != nil {
+					a.OnToolExchange(c.Tool, c.Args, callID, reply, c.Reason, "", errors.New(reason))
+				}
+				a.log("%s", q.FormatLog("policy_deny", "tool=", c.Tool, "reason=", reason))
+				a.Hooks.fireStepEnd(&HookContext{RunID: string(qc.QueryID), SessionID: a.ConvID, Step: qc.Step, Task: task, Messages: msgs, ReviewSignals: a.reviewSignalsSnapshot()}, a.logf)
+				return callDirective{Msgs: msgs, Control: controlNextStep}, false, nil
+			case "rewrite":
+				if strings.TrimSpace(pd.Tool) != "" {
+					c.Tool = pd.Tool
+				}
+				if pd.Args != "" {
+					c.Args = pd.Args
+				}
+			}
+		}
 	}
 
 	// 扩展事件拦截（P-1，对齐 pi）：裁决 hook 可在执行前 deny / rewrite。
