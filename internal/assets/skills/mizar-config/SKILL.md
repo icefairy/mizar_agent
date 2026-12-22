@@ -33,7 +33,10 @@ cat ~/.mizar/mcp.json        # MCP server
 | `AGENTS.md` | **全局**系统提示（跨项目常驻，写你自己的行为准则） |
 | `SOUL.md` | 人格/语气补充段 |
 | `skills/<name>/SKILL.md` | 技能（`internal/assets/skills/` 是内置的，随二进制释放；用户改过的不会被覆盖） |
-| `extensions/*.ts` | 插件（导出 `tool_*` / `command_*`，写入即热重载） |
+| `extensions/*.ts` | 插件（导出 `tool_*` / `command_*`，写入即热重载；也可 `hook_on(event, cb)` 注册受控策略 hook，见 §9） |
+| `policies/*.ts` | TS 策略层（旧 4 决策点，兼容；`/policy` 管理，见 §9） |
+| `policies/state.json` | 策略持久化 KV（按策略名隔离，空值删键） |
+| `logs/policy-telemetry.jsonl` | 策略遥测（缓存命中率/压缩失败与摘要复述重合度，见 §9） |
 | `memory/MEMORY.md` | 全局结构化记忆（项目级的在 `sessions/<项目目录>/MEMORY.md`） |
 | `sessions/<项目目录>/*.jsonl` | 会话历史（一行一条消息；`titles.json` 存标题） |
 | `prompts/*.md` | Prompt 模板（`/template` 调用） |
@@ -218,7 +221,7 @@ Windows 默认以 `serve` 模式启动（无 `-serve` 也会进 Web UI），并*
 `/compact` `/think` `/plan` `/grill` `/goal` `/todos` `/queue` `/stop` `/abort`
 `/skills` `/skill_search` `/template` `/tasks` `/mcp` `/plugins` `/reload` `/reload_plugins`
 `/enable_plugin` `/disable_plugin` `/permission` `/hooks` `/trust` `/search` `/export`
-`/handoff` `/subagents` `/chat` `/apikey` `/save` `/color` `/mouse` `/quit`
+`/handoff` `/subagents` `/chat` `/apikey` `/save` `/color` `/mouse` `/quit` `/policy`
 
 ---
 
@@ -386,3 +389,66 @@ mizar -taskbook-show daily-report  # 看某次运行的输出
 | MCP 不通 | `mizar -mcp "list"` 看 auth 状态 → `mizar -mcp "verify <name>"` |
 | 网关不通 | `mizar -gw-probe` 三项逐条看（凭据/机器人/长连接） |
 | 上下文不压缩 | `context_window` 是否配得过大；`-no-compact` 是否开了 |
+
+---
+
+## 9. TS 策略层与统一 hook 总线（用户现场自演化，`ts` 分支）
+
+> **Go 守不变量与执行，TS 出策略与建议。** 修改 `.ts` 即热生效、**无需发版、无需重启**。
+> 完整设计见仓库 `docs/ts-branch-capabilities.md` 与 `docs/adr-ts-policy-kernel.md`。
+
+### 9.1 推荐方式：`hook_on` 统一 hook 总线（dsh 分层）
+
+在 `~/.mizar/extensions/*.ts` 里注册 `hook_on(event, cb)`；`cb(ctxJSON)` 返回受控动作 JSON（单对象或数组），Go 侧 schema 校验后生效。`ctxJSON` 含 `step` / `tool` / `args` / `est_tokens` 等元信息，并注入实时只读 `metrics`（`samples` / `avg_hit_rate` / `min_hit_rate` / `compact_fails` / `avg_echo_ratio`）。
+
+```ts
+export function tool_hookbus_ping(): string { return "ok"; } // 至少一个导出，插件加载器才收录该文件
+
+hook_on("LLMRequest", (ctxJSON: string): string => {
+  const ctx = JSON.parse(ctxJSON);
+  if ((ctx.metrics?.samples || 0) >= 20 && (ctx.metrics?.avg_hit_rate || 0) >= 0.92) {
+    return JSON.stringify([{ op: "volatile.append", text: "STABLE_CACHE_HINT" }]);
+  }
+  return "{}";
+});
+```
+
+**受控动作白名单**（未知动作硬拒绝，单事件 ≤16 动作、文本 ≤2000 字符）：
+
+| `op` | 能力 | 不变量 |
+|---|---|---|
+| `volatile.append` / `delegation.hint` | 追加 volatile 文本 | 只失效本轮 turn，不动 system/历史前缀 |
+| `volatile.limit` | 限制 volatile 长度 | ≤100000 |
+| `tool.decision` | `allow` / `deny` 工具 | 走 tool_call 配对结果逻辑 |
+| `tool.rewrite` | 改写 `tool` / `args` | 改写后仍过权限门禁 |
+| `compaction.keep` | 压缩保留 token 收紧 | 只收紧不放大，单次生效并复原 |
+| `delegation.limit` | 子代理步数/超时收紧 | 只收紧不放大，单次消费 |
+| `state.set` | 持久化 KV（空值删键） | key≤256 / value≤4096 |
+| `metrics.query` | 只读遥测查询 | 无副作用 |
+
+事件名：`LLMRequest` / `CompactionBefore` / `ToolCall` / `ToolResult` / `StepEnd` / `RunEnd` 等（大小写/连字符/下划线归一）。
+
+### 9.2 兼容方式：`~/.mizar/policies/*.ts` 四决策点
+
+| 挂载点 | 导出函数 | 返回决策 JSON |
+|---|---|---|
+| LLMRequest | `policy_llm_request` | `volatile_extra` / `max_volatile_chars` |
+| CompactionBefore | `policy_compaction_before` | `keep_recent_tokens`（只收紧） |
+| ToolCallDecision | `policy_tool_decision` | `decision` / `reason` / `tool` / `args` |
+| PreDelegation | `policy_pre_delegation` | `delegation_hint` / `max_subagent_steps` / `timeout_subagent_secs` |
+
+只读宿主子集：`count_tokens` / `time_unix` / `log` / `metrics_query` / `policy_state_get` / `policy_state_set`（**不含** `fs_write` / `shell_exec` / `http_*`）。
+
+### 9.3 `/policy` 命令族与自演化闭环
+
+| 命令 | 作用 |
+|---|---|
+| `/policy` | 列出生效策略、导出函数与版本 |
+| `/policy reload` | 内容 sha256 热重载（异常保留上一版） |
+| `/policy metrics` | 最近 200 条遥测汇总（平均/最低命中率、压缩失败数、摘要复述均值） |
+| `/policy eval <候选.ts>` | 影子评估，**只评估不生效** |
+| `/policy promote <候选.ts> [目标名]` | 达标才落盘为正式策略（旧版备份 `.bak`）并热重载；未达标拒绝 |
+| `/policy rollback <名>` | 用 `.bak` 回滚并重载 |
+| `/policy path` | 打印策略目录 |
+
+闭环：改 TS → `/policy eval` 回放（命中率跌幅 ≤1%、volatile 无剧烈抖动）→ `/policy promote` 达标生效 → 异常 `/policy rollback`。遥测落盘 `~/.mizar/logs/policy-telemetry.jsonl`，策略状态持久化到 `~/.mizar/policies/state.json`。
