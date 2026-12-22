@@ -1,3 +1,13 @@
+## [v0.8.31] — 2026-12-21 修复 edit 工具对 Windows CRLF/BOM 文件的兼容
+
+### 🐛 修复
+- **edit 工具兼容 Windows CRLF/BOM 文件**：问题——模型从 Windows 下 `read`
+  复制来的 `oldText`（LF）与 CRLF 文件匹配不上，`edit` 报 not found，直接改
+  还会把 BOM/行尾弄坏。根因——读取时只剥 BOM、不统一行尾，`oldText` 按原文
+  逐字节匹配。做法——读入时记录行尾/BOM 风格并统一成 LF（剥 BOM + CRLF→LF），
+  `oldText`/`newText` 同样归一为 LF 对齐匹配，写回时原样还原行尾与 BOM（保真，
+  不再产生 `\r\r\n`）；覆盖精确与模糊（NFKC 归一）两条匹配路径。
+
 ## [v0.8.30] — 2026-12-19 WebUI 并发/排队修复 · 子代理集体超时根治 · 会话定向通知
 
 ### 🐛 子代理（delegate_task）集体超时根治
