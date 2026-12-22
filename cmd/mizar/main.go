@@ -2281,6 +2281,14 @@ func main() {
 			VolatileExtraLen: ev.VolatileExtraLen,
 		})
 	}
+	a.PolicyMetrics = func() (float64, int, int) {
+		evs, err := policyTel.Recent(200)
+		if err != nil {
+			return 0, 0, 0
+		}
+		s := policy.ComputeSummary(evs)
+		return s.AvgHitRate * float64(s.Samples), s.Samples, s.CompactFails
+	}
 	a.Commands.Register(newPolicyCommand(policyMgr, policyTel))
 	if loaded, errs := policyMgr.Reload(); len(loaded) > 0 || len(errs) > 0 {
 		a.Policy = policyMgr

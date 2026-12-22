@@ -153,6 +153,9 @@ type Agent struct {
 	// PolicyTelemetry 可选遥测回调（nil = 不采集）：策略层自演化的数据源。
 	// 由 main.go 接 policy.Telemetry.Emit，避免 agent 包依赖 internal/policy。
 	PolicyTelemetry func(TelemetryEvent)
+	// PolicyMetrics 可选只读指标查询（最近窗口 sum/count/compact_fails），
+	// 让策略决策点能拿到实时缓存命中率，而不是蒙眼调参。
+	PolicyMetrics func() (hitSum float64, hitN int, compactFails int)
 	// Policy 可选策略决策器（nil = 不启用；Go 守不变量，TS 出建议）。
 	// 与 Hooks 解耦：Hooks 只观察或 deny/rewrite 工具，Policy 可影响
 	// volatile 注入与压缩保留 token 等上下文策略。
@@ -512,6 +515,37 @@ func (a *Agent) SystemPrompt() string {
 	return a.admitSystemPrompt()
 }
 
+// policyContext 组装策略决策点的只读上下文（喂饱元信息与实时指标）。
+func (a *Agent) policyContext(event string, step int) PolicyContext {
+	pc := PolicyContext{
+		Event:     event,
+		SessionID: a.SessionIDForOutbound(),
+		Step:      step,
+		Model:     a.Model(),
+	}
+	if a.Compactor != nil {
+		pc.ContextWindow = a.Compactor.ContextWindow
+		pc.KeepRecentTokens = a.Compactor.KeepRecentTokens
+	}
+	if a.PolicyMetrics != nil {
+		sum, n, fails := a.PolicyMetrics()
+		if n > 0 {
+			pc.RecentHitRate = sum / float64(n)
+		}
+		pc.CompactFails = fails
+	}
+	return pc
+}
+
+// policyCtxJSON 序列化策略上下文（失败退化为空对象，不阻断主循环）。
+func (a *Agent) policyCtxJSON(pc PolicyContext) string {
+	b, err := json.Marshal(pc)
+	if err != nil {
+		return "{}"
+	}
+	return string(b)
+}
+
 // VolatilePrompt 构建 volatile 层：工具清单 + 工具索引 + 技能索引/正文 + 插件与宿主函数说明。
 //
 // 这一层**不进 system**，由 Run 作为一条 KindVolatile 的 user 消息追加在本轮
@@ -623,9 +657,12 @@ func (a *Agent) buildVolatileSection() string {
 	// 策略层动态上下文（policy_llm_request）：同 volatile 层，不动 system/历史前缀。
 	// 策略输出经 schema 校验与长度上限，异常即忽略，零行为变化。
 	if a.Policy != nil {
-		ctxJSON := fmt.Sprintf(`{"event":"LLMRequest","session_id":%q}`, a.SessionIDForOutbound())
-		if d, ok := a.Policy.Decide("policy_llm_request", ctxJSON); ok && d != nil {
+		pc := a.policyContext("LLMRequest", 0)
+		if d, ok := a.Policy.Decide("policy_llm_request", a.policyCtxJSON(pc)); ok && d != nil {
 			if extra := strings.TrimSpace(d.VolatileExtra); extra != "" {
+				if d.MaxVolatileChars > 0 {
+					extra = truncateRunes(extra, d.MaxVolatileChars)
+				}
 				sb.WriteString("\n" + extra + "\n")
 			}
 		}
@@ -873,15 +910,17 @@ func (a *Agent) Run(task string) (reply string, err error) {
 					" fails=", fmt.Sprintf("%d", compactFailStreak), " step=", fmt.Sprintf("%d", qc.Step)))
 			} else if a.Compactor.ShouldCompact(est) {
 				a.log("%s", q.FormatLog("compact", "est=", fmt.Sprintf("%d", est), " step=", fmt.Sprintf("%d", qc.Step)))
-				// 策略层可建议压缩保留 token（只收紧，不放大；Go 守住不变量）。
+				// 策略层可建议压缩保留 token（只收紧，不放大；单次生效，defer 恢复，
+				// 避免策略一次收紧永久污染后续轮次与会话）。
+				origKeep := a.Compactor.KeepRecentTokens
 				if a.Policy != nil {
-					ctxJSON := fmt.Sprintf(`{"event":"CompactionBefore","session_id":%q,"step":%d,"est_tokens":%d,"keep_recent_tokens":%d}`,
-						a.SessionIDForOutbound(), qc.Step, est, a.Compactor.KeepRecentTokens)
-					if d, ok := a.Policy.Decide("policy_compaction_before", ctxJSON); ok && d != nil &&
-						d.KeepRecentTokens > 0 && d.KeepRecentTokens < a.Compactor.KeepRecentTokens {
-						orig := a.Compactor.KeepRecentTokens
+					pc := a.policyContext("CompactionBefore", qc.Step)
+					pc.EstTokens = est
+					if d, ok := a.Policy.Decide("policy_compaction_before", a.policyCtxJSON(pc)); ok && d != nil &&
+						d.KeepRecentTokens > 0 && d.KeepRecentTokens < origKeep {
 						a.Compactor.KeepRecentTokens = d.KeepRecentTokens
-						a.log("%s", q.FormatLog("policy_keep_recent", "from=", fmt.Sprintf("%d", orig), "to=", fmt.Sprintf("%d", d.KeepRecentTokens)))
+						defer func(v int) { a.Compactor.KeepRecentTokens = v }(origKeep)
+						a.log("%s", q.FormatLog("policy_keep_recent", "from=", fmt.Sprintf("%d", origKeep), "to=", fmt.Sprintf("%d", d.KeepRecentTokens)))
 					}
 				}
 				a.Hooks.fireCompactionBefore(&HookContext{RunID: string(qc.QueryID), SessionID: a.ConvID, Step: qc.Step, Task: task, EstTokens: est, Messages: msgs}, a.logf)
@@ -892,14 +931,26 @@ func (a *Agent) Run(task string) (reply string, err error) {
 				if err != nil {
 					compactFailStreak++
 					if a.PolicyTelemetry != nil {
+						// 摘要复述原文是 compact_fail 的最常见根因，量化上报供策略层自演化。
+						echo := 0.0
+						if a.Compactor != nil {
+							echo = CompactFailureEchoRatio(err.Error(), msgs)
+						}
 						a.PolicyTelemetry(TelemetryEvent{
 							Step: qc.Step, Event: "compact", CompactFail: true,
 							KeepRecentTokens: a.Compactor.KeepRecentTokens,
+							SummaryEchoRatio: echo,
 						})
 					}
 					a.log("%s", q.FormatLog("compact_fail", "err=", err.Error(), " streak=", fmt.Sprintf("%d", compactFailStreak)))
 				} else if res.Compacted {
 					compactFailStreak = 0
+					if a.PolicyTelemetry != nil {
+						a.PolicyTelemetry(TelemetryEvent{
+							Step: qc.Step, Event: "compact",
+							KeepRecentTokens: a.Compactor.KeepRecentTokens,
+						})
+					}
 					msgs = res.Messages
 					histEnd = res.NewTo
 					compacted = true
@@ -1318,9 +1369,9 @@ func (a *Agent) runOneToolCall(c *callRequest, idx, total int, reply string, msg
 	// 策略层工具裁决：与 userhooks 同语义，但放在 userhooks 之前（策略先建议，
 	// 用户本机的 hooks 拥有最终否决权）。返回 deny/rewrite 均走同一套配对结果逻辑。
 	if a.Policy != nil {
-		if pd, ok := a.Policy.Decide("policy_tool_decision", fmt.Sprintf(
-			`{"event":"ToolCallDecision","session_id":%q,"step":%d,"tool":%q,"args":%q}`,
-			a.SessionIDForOutbound(), qc.Step, c.Tool, c.Args)); ok && pd != nil {
+		pc := a.policyContext("ToolCallDecision", qc.Step)
+		pc.Tool, pc.Args = c.Tool, c.Args
+		if pd, ok := a.Policy.Decide("policy_tool_decision", a.policyCtxJSON(pc)); ok && pd != nil {
 			switch pd.Decision {
 			case "deny":
 				reason := firstNonEmpty(pd.Reason, "被策略拦截（policy_tool_decision deny）")
