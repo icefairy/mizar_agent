@@ -2,9 +2,9 @@
 
 > 北斗第六星 · 双星系统 —— 主星与辅星，互为陪伴，缺一不可
 
-**当前版本：`v0.8.31`**
+**当前版本：`v1.0.0`**
 
-[![Version](https://img.shields.io/badge/version-v0.8.31-blue.svg)](#版本号从哪来)
+[![Version](https://img.shields.io/badge/version-v1.0.0-blue.svg)](#版本号从哪来)
 [![License](https://img.shields.io/badge/License-AGPL%20v3-blue.svg)](LICENSE)
 
 **开阳 (Mizar)** 是一个极简、零依赖、单文件、可自举的 AI Agent 框架。
@@ -45,9 +45,9 @@
 
 ---
 
-## `ts` 分支亮点：用户现场自演化（统一 hook 总线 + TS 策略层）
+## v1.0.0 亮点：用户现场自演化（统一 hook 总线 + TS 策略层）
 
-> `ts` 分支在 `main` 的插件体系之上新增第二条扩展轴线：**Go 守不变量与执行，TS 出策略与建议**。
+> 在 `main` 的插件体系之上新增第二条扩展轴线：**Go 守不变量与执行，TS 出策略与建议**。
 > 缓存命中率自适应、压缩有效性调优、工具护栏、委派预算等强环境相关策略，可在用户现场改 `.ts` 热生效，无需发版。
 > 完整说明见 [docs/ts-branch-capabilities.md](docs/ts-branch-capabilities.md) 与 [docs/adr-ts-policy-kernel.md](docs/adr-ts-policy-kernel.md)。
 
@@ -1244,7 +1244,7 @@ mizar/
 **唯一真源**：`cmd/mizar/main.go` 第 60 行
 
 ```go
-var version = "v0.8.31"
+var version = "v1.0.0"
 ```
 
 改版本**只改这一处**，其余各处要么自动派生、要么需要手动同步：
@@ -1252,7 +1252,7 @@ var version = "v0.8.31"
 | 位置 | 如何获取 | 是否需要手改 |
 |---|---|---|
 | `mizar --version` / TUI 横幅 / WebUI（顶栏、左侧栏底部、页面标题） | 二进制内置的 `version` 变量 | ❌ 自动 |
-| `Makefile` 的 `VERSION`（发布包命名 `mizar_v0.8.31-<平台>.tgz`） | `sed` 从 `main.go` 解析 | ❌ 自动 |
+| `Makefile` 的 `VERSION`（发布包命名 `mizar_v1.0.0-<平台>.tgz`） | `sed` 从 `main.go` 解析 | ❌ 自动 |
 | `/web/api/version` 与 `/web/api/me` 返回的 `version` 字段 | `server.cfg.Version` ← `versionString()` | ❌ 自动 |
 | 本 README 顶部的「当前版本」与 Version 徽章 | — | ✅ **需手改** |
 | `docs/changelog.md` 的版本标题 | — | ✅ **需手改** |

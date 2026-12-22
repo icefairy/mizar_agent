@@ -1,4 +1,4 @@
-## [未发布] — 2026-12-22
+## [v1.0.0] — 2026-12-23 用户现场自演化（统一 hook 总线 + TS 策略层）
 
 - **`ts` 分支：用户现场自演化（统一 hook 总线 + TS 策略层）**：Go 守不变量与执行，TS 出策略与建议，不内嵌 Node、保持单二进制 `CGO_ENABLED=0`。
   - `internal/hookbus`：统一 hook 内核，学 dsh 分层——`~/.mizar/extensions/*.ts` 用 `hook_on(event, cb)` 返回受控动作 JSON，经 Go schema 校验后在 main loop 生效；白名单 `volatile.append/limit`、`tool.decision/rewrite`、`compaction.keep`、`delegation.hint/limit`、`state.set`、`metrics.query`；未知动作硬拒绝、单事件 ≤16 动作、预算类只收紧不放大且单次消费复原；`ctxJSON.metrics` 注入实时命中率与压缩失败/摘要复述指标。
