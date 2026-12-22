@@ -19,7 +19,8 @@ export function policy_llm_request(ctx: string): string { return JSON.stringify(
 	}
 	pm := policy.New(dir)
 	pm.Reload()
-	cmd := newPolicyCommand(pm)
+	tel := policy.NewTelemetry(filepath.Join(dir, "telemetry.jsonl"))
+	cmd := newPolicyCommand(pm, tel)
 
 	// 1) 查看
 	out, err := cmd.Run("")
@@ -62,7 +63,7 @@ export function policy_llm_request(ctx: string): string { return JSON.stringify(
 }
 
 func TestPolicyCommandBadArgs(t *testing.T) {
-	cmd := newPolicyCommand(policy.New(t.TempDir()))
+	cmd := newPolicyCommand(policy.New(t.TempDir()), policy.NewTelemetry(filepath.Join(t.TempDir(), "telemetry.jsonl")))
 	if _, err := cmd.Run("rollback ../escape"); err == nil {
 		t.Fatal("路径穿越应拒绝")
 	}

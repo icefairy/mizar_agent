@@ -150,6 +150,9 @@ type Agent struct {
 	VerboseLog  func(string) // 可选日志回调
 	Compactor   *Compactor   // 会话压缩器（nil = 不压缩）
 	Hooks       *Hooks       // 挂载点（nil = 无钩子）
+	// PolicyTelemetry 可选遥测回调（nil = 不采集）：策略层自演化的数据源。
+	// 由 main.go 接 policy.Telemetry.Emit，避免 agent 包依赖 internal/policy。
+	PolicyTelemetry func(TelemetryEvent)
 	// Policy 可选策略决策器（nil = 不启用；Go 守不变量，TS 出建议）。
 	// 与 Hooks 解耦：Hooks 只观察或 deny/rewrite 工具，Policy 可影响
 	// volatile 注入与压缩保留 token 等上下文策略。
@@ -888,6 +891,12 @@ func (a *Agent) Run(task string) (reply string, err error) {
 				res, err := a.Compactor.CompactSegment(msgs, histStart, histEnd)
 				if err != nil {
 					compactFailStreak++
+					if a.PolicyTelemetry != nil {
+						a.PolicyTelemetry(TelemetryEvent{
+							Step: qc.Step, Event: "compact", CompactFail: true,
+							KeepRecentTokens: a.Compactor.KeepRecentTokens,
+						})
+					}
 					a.log("%s", q.FormatLog("compact_fail", "err=", err.Error(), " streak=", fmt.Sprintf("%d", compactFailStreak)))
 				} else if res.Compacted {
 					compactFailStreak = 0
@@ -1119,6 +1128,19 @@ func (a *Agent) Run(task string) (reply string, err error) {
 		}
 		if a.Tuner != nil {
 			a.Tuner.LLMSucceeded()
+		}
+		// 遥测：从 LLM 的 LastUsage 采集缓存命中率，供策略层自演化（无回调时零开销）。
+		if a.PolicyTelemetry != nil {
+			if ut, ok := a.LLM.(UsageTracker); ok {
+				if u := ut.LastUsage(); u != nil && u.PromptTokens > 0 {
+					rate := float64(u.CachedTokens) / float64(u.PromptTokens)
+					a.PolicyTelemetry(TelemetryEvent{
+						Step: qc.Step, Event: "llm_usage",
+						PromptTokens: u.PromptTokens, CachedTokens: u.CachedTokens, HitRate: rate,
+						VolatileExtraLen: len(a.VolatilePrompt()),
+					})
+				}
+			}
 		}
 		a.Hooks.fireLLMResponse(&HookContext{RunID: string(qc.QueryID), SessionID: a.ConvID, Step: qc.Step, Task: task, Reply: reply}, a.logf)
 		a.log("%s", q.FormatLog("model_reply", "step=", fmt.Sprintf("%d", qc.Step), " len=", fmt.Sprintf("%d", len(reply))))

@@ -288,6 +288,17 @@ func compilePolicy(name, path string, modTime time.Time, src []byte, sum string)
 	})
 	_ = vm.Set("time_unix", func() int64 { return time.Now().Unix() })
 	_ = vm.Set("log", func(msg string) { log.Printf("policy %s: %s", name, msg) })
+	// 只读遥测指标（最近窗口），供策略基于真实缓存命中率/压缩失败率自演化。
+	_ = vm.Set("metrics_query", func(limit int) string {
+		tel := NewTelemetry("")
+		evs, err := tel.Recent(limit)
+		if err != nil {
+			return `{"samples":0}`
+		}
+		s := ComputeSummary(evs)
+		b, _ := json.Marshal(s)
+		return string(b)
+	})
 	if _, err := vm.RunString(js); err != nil {
 		return nil, fmt.Errorf("执行失败: %w", err)
 	}

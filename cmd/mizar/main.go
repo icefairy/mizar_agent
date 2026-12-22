@@ -2271,7 +2271,17 @@ func main() {
 	// 从 ~/.mizar/policies/*.ts 加载决策脚本，只暴露最小宿主子集；
 	// 无策略目录时零行为变化，编译失败保留上一版。
 	policyMgr := policy.New("")
-	a.Commands.Register(newPolicyCommand(policyMgr))
+	policyTel := policy.NewTelemetry("")
+	a.PolicyTelemetry = func(ev agent.TelemetryEvent) {
+		policyTel.Emit(policy.TelemetryEvent{
+			Step: ev.Step, Event: ev.Event,
+			PromptTokens: ev.PromptTokens, CachedTokens: ev.CachedTokens,
+			HitRate: ev.HitRate, CompactFail: ev.CompactFail,
+			SummaryEchoRatio: ev.SummaryEchoRatio, KeepRecentTokens: ev.KeepRecentTokens,
+			VolatileExtraLen: ev.VolatileExtraLen,
+		})
+	}
+	a.Commands.Register(newPolicyCommand(policyMgr, policyTel))
 	if loaded, errs := policyMgr.Reload(); len(loaded) > 0 || len(errs) > 0 {
 		a.Policy = policyMgr
 		log.Printf("策略层已加载 %d 个脚本（%s）", len(loaded), policyMgr.Names())

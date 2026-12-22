@@ -19,17 +19,17 @@ import (
 //	/policy reload          扫描策略目录并热重载（失败保留旧版）
 //	/policy rollback <名>   把策略文件回滚到上一版备份（<名>.bak）
 //	/policy path            打印策略目录路径（~/.mizar/policies）
-func newPolicyCommand(pm *policy.Manager) agent.Command {
+func newPolicyCommand(pm *policy.Manager, tel *policy.Telemetry) agent.Command {
 	return agent.Command{
 		Name:        "policy",
-		Description: "TS 策略层管理：/policy 查看 · /policy reload 热重载 · /policy rollback <名> 回滚 · /policy path",
+		Description: "TS 策略层管理：/policy 查看 · /policy reload 热重载 · /policy rollback <名> 回滚 · /policy metrics 遥测 · /policy path",
 		Run: func(args string) (string, error) {
-			return runPolicyDispatch(pm, args)
+			return runPolicyDispatch(pm, tel, args)
 		},
 	}
 }
 
-func runPolicyDispatch(pm *policy.Manager, args string) (string, error) {
+func runPolicyDispatch(pm *policy.Manager, tel *policy.Telemetry, args string) (string, error) {
 	fields := strings.Fields(strings.TrimSpace(args))
 	sub := ""
 	if len(fields) > 0 {
@@ -73,6 +73,14 @@ func runPolicyDispatch(pm *policy.Manager, args string) (string, error) {
 		return sb.String(), nil
 	case "path":
 		return dir, nil
+	case "metrics":
+		evs, err := tel.Recent(200)
+		if err != nil {
+			return "（暂无遥测数据：" + err.Error() + "）", nil
+		}
+		s := policy.ComputeSummary(evs)
+		return fmt.Sprintf("遥测（最近 %d 条，文件 %s）：\n  LLM 请求样本: %d\n  平均缓存命中率: %.1f%%  最低: %.1f%%\n  压缩失败: %d  摘要复述均值: %.0f%%",
+			len(evs), tel.Path(), s.Samples, s.AvgHitRate*100, s.MinHitRate*100, s.CompactFails, s.AvgEchoRatio*100), nil
 	case "rollback":
 		if len(fields) < 2 {
 			return "", fmt.Errorf("用法: /policy rollback <策略名>（将 <名>.bak 覆盖回 <名>.ts）")
@@ -95,6 +103,6 @@ func runPolicyDispatch(pm *policy.Manager, args string) (string, error) {
 		}
 		return fmt.Sprintf("✓ 策略 %s 已回滚到上一版（%s）", name, bak), nil
 	default:
-		return "", fmt.Errorf("未知 /policy 子命令 %q；支持: 查看 / reload / rollback <名> / path", sub)
+		return "", fmt.Errorf("未知 /policy 子命令 %q；支持: 查看 / reload / rollback <名> / metrics / path", sub)
 	}
 }
