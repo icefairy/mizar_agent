@@ -16,12 +16,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"mizar/internal/plugins"
+	"mizar/internal/worktree"
 )
 
 // ============================================================================
@@ -48,6 +50,14 @@ type SubagentLaunchRequest struct {
 	WorkingDir   string   `json:"working_dir,omitempty"`
 	TimeoutSecs  int      `json:"timeout_seconds,omitempty"`
 	MaxSteps     int      `json:"max_steps,omitempty"`
+	// P2-1 验收门槛：子任务正常收尾后执行 verify shell 命令（退出码 0 = 达标）；
+	// 不达标则自动 continue 一轮（最多 VerifyRetries 次），把失败输出带给子代理修正。
+	Verify        string `json:"verify,omitempty"`
+	VerifyRetries int    `json:"verify_retries,omitempty"`
+	// P2-2 精简 system：默认子代理只继承主 system 的基础身份与语言约定，
+	// 不继承委派策略/配置指路等主对话专属段（省 token、降路径依赖）；
+	// 显式 true 时全量继承（向后兼容）。
+	InheritSystem bool `json:"inherit_system,omitempty"`
 	// OwnerConv 派发者会话 id（由 loop.go 在调用 delegate_task 时按当前会话注入，
 	// 用内部键 _owner_conv 传参；完成通知定向投递，避免多会话并发串台）。
 	// 用带下划线的内部键而非 json:"-"，是因为工具参数走 JSON 解析后才能拿到。
@@ -66,8 +76,11 @@ type SubagentHandle struct {
 	WorkingDir string        `json:"working_dir,omitempty"`
 	Result     string        `json:"result,omitempty"`
 	Error      string        `json:"error,omitempty"`
-	StepsUsed  int           `json:"steps_used,omitempty"`
-	Batch      string        `json:"batch,omitempty"` // 同一次 fan-out 的批次 id
+	// StepsUsed 本子任务实际执行步数（OnStep 回调计数，P0-2；此前恒为 0）。
+	StepsUsed int `json:"steps_used,omitempty"`
+	// Partial 标记结果/产出为「超时或步数耗尽时的部分产出」，主代理应按磁盘状态恢复而非重跑全批。
+	Partial bool   `json:"partial,omitempty"`
+	Batch   string `json:"batch,omitempty"` // 同一次 fan-out 的批次 id
 	// TokensIn/TokensOut 本子任务累计 token 用量（GAP-S5）：流式路径的 usage 分片
 	// 累加（prompt 每次调用含全量历史，总和即「处理过的 token」口径，可评估成本）。
 	// 非流式 LLM / 网关不下发 usage 时为 0（best-effort 计量）。
@@ -104,7 +117,7 @@ func (h *SubagentHandle) snapshot() SubagentHandle {
 		ID: h.ID, Goal: h.Goal, State: h.State, CreatedAt: h.CreatedAt,
 		Depth: h.Depth, Role: h.Role, Model: h.Model, WorkingDir: h.WorkingDir,
 		Result: h.Result, Error: h.Error,
-		StepsUsed: h.StepsUsed, Batch: h.Batch,
+		StepsUsed: h.StepsUsed, Batch: h.Batch, Partial: h.Partial,
 		TokensIn: h.TokensIn, TokensOut: h.TokensOut,
 		Progress:   append([]string(nil), h.progress...),
 		Transcript: transcriptForPersist(h.Transcript),
@@ -260,6 +273,41 @@ func NewSubagentManager(cfg SubagentConfig) *SubagentManager {
 	}
 }
 
+// slimSystemForSubagent 提取主 system 的基础段（身份 + 语言约定），
+// 剔除主对话专属的委派策略、自身配置指路、MCP 指路等长段。
+// 取到第一个 "## " 标题之前的内容；若主 system 无标题则返回全文。
+func slimSystemForSubagent(parentSys string) string {
+	if idx := strings.Index(parentSys, "\n## "); idx > 0 {
+		return strings.TrimSpace(parentSys[:idx])
+	}
+	return parentSys
+}
+
+// subagentSystemPrompt 计算子代理实际使用的 system。
+func (sm *SubagentManager) subagentSystemPrompt(req SubagentLaunchRequest) string {
+	if req.InheritSystem {
+		return sm.parentSys
+	}
+	return slimSystemForSubagent(sm.parentSys)
+}
+
+// createIsolatedWorktree 为 isolation=worktree 的自定义类型自动派生独立 worktree。
+// 成功返回 (绝对路径, cleanup)；失败返回 error（调用方回退主工作区，不阻断任务）。
+// 分支名带时间戳与随机后缀，避免并发撞名；cleanup 只在子代理结束后移除目录，
+// 不删分支（与 worktree_leave 一致，改动可事后 merge / 审查）。
+func (sm *SubagentManager) createIsolatedWorktree() (string, func(), error) {
+	root, err := worktree.Root("")
+	if err != nil {
+		return "", nil, err
+	}
+	branch := fmt.Sprintf("mizar-subagent-%d", time.Now().UnixNano())
+	path, err := worktree.Create(root, worktree.CreateOptions{Branch: branch})
+	if err != nil {
+		return "", nil, err
+	}
+	return path, func() { _ = worktree.Remove(root, path, true) }, nil
+}
+
 // maxRetainedSubagents 已终态句柄的保留上限（2026-11-15 审计修复）。
 //
 // 此前 sm.subs 只增不减：长跑进程里每派一个子任务就永久留一个句柄（含完整
@@ -376,7 +424,7 @@ func (sm *SubagentManager) launchBatch(reqs []SubagentLaunchRequest, depth int) 
 			req.Role = "leaf"
 		}
 		switch req.Role {
-		case "leaf", "explore", "implement", "review":
+		case "leaf", "explore", "implement", "review", "plan":
 		default:
 			if _, ok := sm.customType(req.Role); !ok {
 				req.Role = "leaf"
@@ -384,6 +432,9 @@ func (sm *SubagentManager) launchBatch(reqs []SubagentLaunchRequest, depth int) 
 		}
 		if req.MaxSteps <= 0 {
 			req.MaxSteps = sm.maxSteps
+			if at, ok := sm.customType(req.Role); ok && at.MaxTurns > 0 {
+				req.MaxSteps = at.MaxTurns
+			}
 		}
 		if req.TimeoutSecs <= 0 {
 			req.TimeoutSecs = defaultTimeoutSecs
@@ -459,6 +510,13 @@ func (sm *SubagentManager) runSubagentInner(h *SubagentHandle, req SubagentLaunc
 	// bash 在 2/3 层仍保留：git log/grep 等只读检索依赖它，进程级写闸门归权限门禁做。
 	at, isCustom := sm.customType(req.Role)
 	blockedByRole := roleWriteBlocked(req.Role)
+	// disallowedTools 在白名单之后生效（对齐 Claude Code：先白名单再黑名单）。
+	blockedByType := map[string]bool{}
+	if isCustom {
+		for _, name := range at.DisallowedTools {
+			blockedByType[name] = true
+		}
+	}
 	var typeWhitelist map[string]bool
 	if isCustom && len(at.Tools) > 0 {
 		typeWhitelist = make(map[string]bool, len(at.Tools))
@@ -469,9 +527,16 @@ func (sm *SubagentManager) runSubagentInner(h *SubagentHandle, req SubagentLaunc
 	childPM := plugins.NewManager("", nil)
 	// working_dir（C-8）：把相对路径工具锚到子任务工作目录（worktree 隔离依赖它），
 	// 否则 bash/read/write 仍落在主工作区，隔离形同虚设。
+	// 类型 isolation=worktree 时由管理器自动派生独立 worktree（P1-2）。
+	if isCustom && at.Isolation == "worktree" && req.WorkingDir == "" {
+		if wd, cleanup, err := sm.createIsolatedWorktree(); err == nil {
+			req.WorkingDir = wd
+			defer cleanup()
+		}
+	}
 	sharedTools := wrapToolsForWorkDir(sm.pm.Tools(), req.WorkingDir)
 	for _, t := range sharedTools {
-		if isDelegationTool(t.Name) || containsStr(req.BlockedTools, t.Name) {
+		if isDelegationTool(t.Name) || containsStr(req.BlockedTools, t.Name) || blockedByType[t.Name] {
 			continue
 		}
 		if typeWhitelist != nil {
@@ -577,7 +642,7 @@ func (sm *SubagentManager) runSubagentInner(h *SubagentHandle, req SubagentLaunc
 
 	// 独立 Agent：LLM/插件共享，运行态天然隔离。
 	child := New(subLLM, childPM)
-	child.System = sm.parentSys
+	child.System = sm.subagentSystemPrompt(req)
 	child.MaxSteps = req.MaxSteps
 	child.WorkDir = req.WorkingDir
 	// 出站会话头继承（2026-12-10）：子代理的 LLM 请求也带同一个 x-session-id，
@@ -603,11 +668,24 @@ func (sm *SubagentManager) runSubagentInner(h *SubagentHandle, req SubagentLaunc
 	//（get_subagent 的 progress 字段与 /subagents 的「进度」行读取）。
 	// 写锁保护；只留最近 maxSubagentProgress 条。推送回调锁外调用：
 	// 只推 RUNNING 态的进度（终态走 JobNotify 完成回灌，不再推线），订阅方非阻塞。
+	// 同时按 step 行递增 h.StepsUsed（P0-2，此前该字段从未赋值）；用局部 transcript
+	// 收集助手进展，超时/步数耗尽时提取部分产出（P0-1）。
+	var transcriptMu sync.Mutex
+	var transcript []Message
+	stepLines := map[int]bool{} // step 去重：每步 OnStep 会触发「step N」与「step N: tool(...)」两行
 	child.OnStep = func(step string) {
 		sm.mu.Lock()
 		h.progress = append(h.progress, step)
 		if len(h.progress) > maxSubagentProgress {
 			h.progress = h.progress[len(h.progress)-maxSubagentProgress:]
+		}
+		if strings.HasPrefix(step, "step ") {
+			if n, err := strconv.Atoi(strings.TrimSpace(strings.TrimPrefix(step, "step "))); err == nil {
+				if n > 0 && !stepLines[n] {
+					stepLines[n] = true
+					h.StepsUsed = len(stepLines)
+				}
+			}
 		}
 		f := sm.onProgress
 		running := h.State == SubagentRunning
@@ -616,6 +694,17 @@ func (sm *SubagentManager) runSubagentInner(h *SubagentHandle, req SubagentLaunc
 			f(h.ID, step)
 		}
 	}
+	// 在 LLM 请求前记录助手原始回复（含 reason 说明文本），供中断时提取「已得出结论」，
+	// 无需修改主循环。回调线程安全，只在子代理 goroutine 里触发。
+	child.Hooks = NewHooks()
+	child.Hooks.OnLLMResponse(func(ctx *HookContext) error {
+		if ctx.Reply != "" {
+			transcriptMu.Lock()
+			transcript = append(transcript, Message{Role: RoleAssistant, Content: ctx.Reply})
+			transcriptMu.Unlock()
+		}
+		return nil
+	})
 	// token 计量（GAP-S5）：子循环走流式路径（OnLLMStream 非空时 loop 优先选
 	// CancellableStreamToolCallLLM），usage 分片累加进句柄。顺带收益：子代理
 	// 的在途 LLM 请求也支持 ESC 取消。网关不下发 usage / 非流式回退时保持 0。
@@ -654,13 +743,18 @@ func (sm *SubagentManager) runSubagentInner(h *SubagentHandle, req SubagentLaunc
 	roleHint := ""
 	if isCustom {
 		roleHint = "\n你的角色类型：**" + at.Name + "**。" + at.System
-		if len(at.Tools) > 0 {
-			roleHint += "\n你的可用工具已按类型白名单收窄，清单外的工具不可调用，请直接在其能力范围内完成任务。"
+		if len(at.Tools) > 0 || len(at.DisallowedTools) > 0 {
+			roleHint += "\n你的可用工具已按类型白名单/黑名单收窄，清单外的工具不可调用，请直接在其能力范围内完成任务。"
+		}
+		if len(at.Skills) > 0 {
+			roleHint += "\n建议参考技能：" + strings.Join(at.Skills, "、") + "（可用 skill 工具加载）。"
 		}
 	} else {
 		switch req.Role {
 		case "explore":
 			roleHint = "\n你的角色：**探索者**。只读调研，弄清事实与位置即可；写类工具（edit/write）已对你关闭，结论里写清关键文件:行号与证据。"
+		case "plan":
+			roleHint = "\n你的角色：**方案设计者**。只读调研并输出可执行的实施计划（含文件:行号、改动步骤、风险与验证方式）；写类工具（edit/write）已对你关闭，不要动手改代码。"
 		case "implement":
 			roleHint = "\n你的角色：**实现者**。按 goal 直接动手改代码/写文件，完成后简述改了哪些文件与验证方式。"
 		case "review":
@@ -669,8 +763,14 @@ func (sm *SubagentManager) runSubagentInner(h *SubagentHandle, req SubagentLaunc
 			roleHint = "\n你的角色：**叶子执行者**。独立完成这一件子任务并交付结果。"
 		}
 	}
-	task := fmt.Sprintf("%s\n\n【子任务背景/上下文】\n%s\n\n你是被委派的子代理，只完成上面这一件子任务，做完用 respond 工具直接交付结果，不要再委派。%s",
-		req.Goal, req.Context, roleHint)
+	// 与下面注册 delegate_task 的条件保持一致：只有确实开放了有限嵌套时才告知可再派，
+	// 避免任务书一边说「不要再委派」一边给工具的自相矛盾。
+	delegateHint := "做完用 respond 工具直接交付结果，不要再委派。"
+	if h.Depth < sm.maxDepth && !containsStr(req.BlockedTools, "delegate_task") {
+		delegateHint = fmt.Sprintf("做完用 respond 工具直接交付结果；仅在确有必要且互不依赖时可按深度上限 %d 有限再派，避免递归失控。", sm.maxDepth)
+	}
+	task := fmt.Sprintf("%s\n\n【子任务背景/上下文】\n%s\n\n你是被委派的子代理，只完成上面这一件子任务，%s%s",
+		req.Goal, req.Context, delegateHint, roleHint)
 
 	type runRes struct {
 		reply string
@@ -690,8 +790,47 @@ func (sm *SubagentManager) runSubagentInner(h *SubagentHandle, req SubagentLaunc
 	select {
 	case res := <-done:
 		if res.err != nil {
+			// 步数耗尽等非超时失败也保留部分产出（工具调用清单 / 最后进展）。
+			partial := partialResultFrom(transcript, h.progress, res.reply)
+			if partial != "" {
+				res.reply = combinePartial(partial, res.reply)
+			}
 			sm.setState(h.ID, SubagentFailed, res.reply, res.err.Error())
+			if partial != "" {
+				sm.mu.Lock()
+				h.Partial = true
+				sm.mu.Unlock()
+				sm.persistTerminal(h.ID)
+			}
 		} else {
+			// 验收自动补派：先置终态（让 Continue 通过「不在运行中」检查），
+			// 再调 Continue 复用同一 id 重跑；否则 Continue 会拒绝 RUNNING 态句柄。
+			if req.Verify != "" {
+				passed, out := sm.runVerify(ctx, req.Verify, req.WorkingDir)
+				if !passed {
+					retries := req.VerifyRetries
+					if retries <= 0 {
+						retries = defaultVerifyRetries
+					}
+					if h.Continues < retries {
+						sm.setState(h.ID, SubagentSucceeded, res.reply, "")
+						message := fmt.Sprintf("【验收未通过，请修正后重新交付】\n%s\n\n上一轮回复：%s", out, truncate(res.reply, 400))
+						if _, cerr := sm.Continue(h.ID, message); cerr != nil {
+							res.reply = fmt.Sprintf("【⚠验收未通过（补派失败：%s）】%s\n%s", cerr, out, res.reply)
+							sm.setState(h.ID, SubagentSucceeded, res.reply, "")
+							sm.notify(h, res.reply)
+						} else {
+							return // 续跑的新句柄会自己回灌最终通知
+						}
+					} else {
+						res.reply = fmt.Sprintf("【⚠验收未通过（已补派 %d 轮仍不达标）】%s\n%s",
+							h.Continues, out, res.reply)
+						sm.mu.Lock()
+						h.Partial = true
+						sm.mu.Unlock()
+					}
+				}
+			}
 			sm.setState(h.ID, SubagentSucceeded, res.reply, "")
 		}
 		sm.notify(h, res.reply)
@@ -705,11 +844,101 @@ func (sm *SubagentManager) runSubagentInner(h *SubagentHandle, req SubagentLaunc
 		if cancelledByUser {
 			reason = "cancelled by user"
 		}
-		sm.setState(h.ID, SubagentCancelled, "",
-			fmt.Sprintf("subagent: 执行超时/取消（%s；执行预算 %ds 从拿到并发槽起算，可调 timeout_seconds）",
-				reason, req.TimeoutSecs))
-		sm.notify(h, "")
+		errMsg := fmt.Sprintf("subagent: 执行超时/取消（%s；执行预算 %ds 从拿到并发槽起算，可调 timeout_seconds）",
+			reason, req.TimeoutSecs)
+		// P0-1：超时（非用户主动取消）保留部分产出。子代理已落盘的文件与已得出的
+		// 结论仍然有效——把它们写进 Result 并标记 Partial，主代理可按磁盘状态恢复，
+		// 不必整批重跑。用户主动 Cancel 不伪造产出。
+		var partial string
+		if !cancelledByUser {
+			transcriptMu.Lock()
+			snap := append([]Message(nil), transcript...)
+			transcriptMu.Unlock()
+			sm.mu.RLock()
+			prog := append([]string(nil), h.progress...)
+			sm.mu.RUnlock()
+			partial = partialResultFrom(snap, prog, "")
+		}
+		sm.setState(h.ID, SubagentCancelled, partial, errMsg)
+		if partial != "" {
+			sm.mu.Lock()
+			h.Partial = true
+			sm.mu.Unlock()
+			sm.persistTerminal(h.ID)
+		}
+		sm.notify(h, partial)
 	}
+}
+
+// partialResultFrom 从子代理中断前的消息流与进度行里提取「部分产出」摘要：
+//   - 最后一条有实质内容的 assistant reason/文本（模型在调工具前的说明，常含阶段结论）
+//   - 已完成的工具调用清单（去重、保留顺序，提示哪些文件/步骤已经做过）
+//   - 步数统计（若 >0）
+//
+// 只做启发式文本提取，不调用 LLM（超时上下文里再发一次 LLM 只会更慢）。
+// 返回 "" 表示没有任何可用线索。
+func partialResultFrom(transcript []Message, progress []string, fallback string) string {
+	var lastNote string
+	var tools []string
+	seen := map[string]bool{}
+	for _, m := range transcript {
+		if m.Role == RoleAssistant {
+			if req, err := parseCallJSON(m.Content); err == nil {
+				if txt := strings.TrimSpace(firstNonEmpty(req.Reason, req.Text)); txt != "" {
+					lastNote = txt
+				}
+				for _, c := range req.Calls {
+					name := c.Tool
+					if name == "" {
+						name = req.Tool
+					}
+					if name != "" && !seen[name] {
+						seen[name] = true
+						tools = append(tools, name)
+					}
+				}
+			} else if txt := strings.TrimSpace(m.Content); !IsToolCallText(txt) {
+				lastNote = txt
+			}
+		}
+	}
+	// 进度行兜底：OnStep 的 "step N: tool(args)" 行含工具名
+	for _, p := range progress {
+		if i := strings.Index(p, ": "); i > 0 {
+			head := p[i+2:]
+			if j := strings.Index(head, "("); j > 0 {
+				name := head[:j]
+				if !seen[name] {
+					seen[name] = true
+					tools = append(tools, name)
+				}
+			}
+		}
+	}
+	if lastNote == "" {
+		lastNote = strings.TrimSpace(fallback)
+	}
+	if lastNote == "" && len(tools) == 0 {
+		return ""
+	}
+	var sb strings.Builder
+	sb.WriteString("【部分产出】任务未正常收尾，但以下内容已完成，请以磁盘状态为准恢复，勿整批重跑：\n")
+	if lastNote != "" {
+		fmt.Fprintf(&sb, "  最新进展：%s\n", truncate(lastNote, 600))
+	}
+	if len(tools) > 0 {
+		fmt.Fprintf(&sb, "  已执行工具：%s（共 %d 种）\n", strings.Join(tools, ", "), len(tools))
+	}
+	return strings.TrimRight(sb.String(), "\n")
+}
+
+// combinePartial 把部分产出附在失败原因之前，避免调用方只见错误不见已完成工作。
+func combinePartial(partial, reply string) string {
+	reply = strings.TrimSpace(reply)
+	if reply == "" {
+		return partial
+	}
+	return partial + "\n" + reply
 }
 
 // InjectOwnerConv 在 delegate_task 的参数里注入派发者会话 id（内部键 _owner_conv），
@@ -750,7 +979,10 @@ func (sm *SubagentManager) notify(h *SubagentHandle, reply string) {
 	s := h.snapshot()
 	sm.mu.RUnlock()
 	line := fmt.Sprintf("子代理 %s [%s] %s → %s", s.ID, s.State, truncate(s.Goal, 60),
-		truncate(firstNonEmpty(reply, s.Result, s.Error), 300))
+		truncate(subagentResultForNotify(s), 300))
+	if s.Partial {
+		line += " ⚠部分产出（超时/预算耗尽，按磁盘状态恢复未完成部分，勿重跑全批）"
+	}
 	if convID := h.Request.OwnerConv; convID != "" {
 		sm.jobNotesMu.Lock()
 		cur, _ := sm.jobNotes.Load(convID)
@@ -781,6 +1013,19 @@ func (sm *SubagentManager) DrainNotesFor(convID string) []string {
 	return notes
 }
 
+// subagentResultForNotify 组装回灌给主代理的结果摘要：优先用真正的产出
+// （partial / reply / Result），其次才是错误文本；并附步数（P0-2/P0-3）。
+func subagentResultForNotify(s SubagentHandle) string {
+	body := firstNonEmpty(s.Result, s.Error)
+	if body == "" {
+		return ""
+	}
+	if s.StepsUsed > 0 {
+		return fmt.Sprintf("（%d 步）%s", s.StepsUsed, body)
+	}
+	return body
+}
+
 func firstNonEmpty(ss ...string) string {
 	for _, s := range ss {
 		if s != "" {
@@ -804,7 +1049,7 @@ func isDelegationTool(name string) bool {
 // 其余角色（leaf/implement）返回 nil 不摘除。skill_manage 等其他写入口可按需追加。
 func roleWriteBlocked(role string) []string {
 	switch role {
-	case "explore", "review":
+	case "explore", "review", "plan":
 		return []string{"edit", "write"}
 	}
 	return nil
@@ -997,6 +1242,9 @@ func (sm *SubagentManager) RenderSubagentsForHuman() string {
 		if h.StepsUsed > 0 {
 			fmt.Fprintf(&sb, "  %d步", h.StepsUsed)
 		}
+		if h.Partial {
+			fmt.Fprintf(&sb, "  ⚠部分产出")
+		}
 		if h.TokensIn > 0 || h.TokensOut > 0 {
 			fmt.Fprintf(&sb, "  tokens:%d入/%d出", h.TokensIn, h.TokensOut)
 		}
@@ -1067,9 +1315,13 @@ func extractAssistantText(reply string) string {
 func DelegateTool(sm *SubagentManager) plugins.Tool {
 	desc := "分派子代理并行处理子任务。复杂任务可一次派多个：{\"tasks\":[{\"goal\":\"子任务1\",\"context\":\"背景\"},{\"goal\":\"子任务2\"}]}；" +
 		"单个用 {\"goal\":\"...\",\"context\":\"...\",\"max_steps\":30}。异步返回句柄 id，用 get_subagent 查结果，list_subagents 看全部，运行中可用 steer_subagent 纠偏。" +
-		"role 四选一：leaf(默认，独立执行)、implement(动手实现)、explore(只读调研)、review(只读审查)；explore/review 的写类工具(edit/write)被强制摘除，只出结论。" +
+		"role 五选一：leaf(默认，独立执行)、implement(动手实现)、explore(只读调研)、plan(只读出实施方案)、review(只读审查)；explore/plan/review 的写类工具(edit/write)被强制摘除，只出结论。" +
 		"有先后依赖的子任务先记 todo（action=add, blocked_by），完成回灌会自动解锁后继；tasks[] 里只放互相独立的。上下文与主对话隔离。" +
+		"大结果（代码/报告/长章节）优先落盘到文件，回传只给路径+摘要，避免失真与烧 token。" +
 		"隔离实验：先 worktree_create 建独立 git worktree，再把其路径传 working_dir——子代理的 bash/read/write/grep/find/ls 都会锚定到该目录，改动不污染主工作区。" +
+		"批次等待：可传 {\"action\":\"await\",\"batch\":\"batch-N\",\"timeout_seconds\":60} 一次等齐同批子任务（带 batch 字段返回），避免反复轮询。" +
+		"验收闭环：tasks[] 单项可带 {\"verify\":\"shell 命令\",\"verify_retries\":2}，正常收尾后校验产物，不达标自动补派（有上限）。" +
+		"system 精简：默认子代理只继承主 system 的基础身份段（省 token），传 inherit_system=true 可全量继承。" +
 		"续跑：已完成/失败/取消的子代理可以追加一轮——{\"action\":\"continue\",\"id\":\"sub-3\",\"message\":\"把刚改的地方补测试\"}；" +
 		"它会带着上一轮的对话历史继续（沿用原 role/model/working_dir），适用「改完再补测试」「接着排查」这类接续工作。运行中的请改用 steer_subagent。"
 	if types := sm.AgentTypes(); len(types) > 0 {
@@ -1091,6 +1343,9 @@ func DelegateTool(sm *SubagentManager) plugins.Tool {
 				Action  string `json:"action"`
 				ID      string `json:"id"`
 				Message string `json:"message"`
+			}
+			if json.Unmarshal([]byte(args), &cont) == nil && strings.EqualFold(cont.Action, "await") {
+				return sm.awaitBatchJSON(args)
 			}
 			if json.Unmarshal([]byte(args), &cont) == nil && strings.EqualFold(cont.Action, "continue") {
 				if strings.TrimSpace(cont.ID) == "" {
@@ -1168,10 +1423,38 @@ func GetSubagentTool(sm *SubagentManager) plugins.Tool {
 func ListSubagentsTool(sm *SubagentManager) plugins.Tool {
 	return plugins.Tool{
 		Name:        "list_subagents",
-		Description: "列出全部分派过的子代理及其状态/结果（含并行批次）。",
+		Description: "列出全部分派过的子代理及其状态/结果（含并行批次）。Args: {batch?: \"batch-N\"}，带 batch 时只看该批次。",
 		Run: func(args string) (string, error) {
-			_ = args
-			return sm.RenderResults(), nil
+			args = unwrapArgsJSON(args)
+			var p struct {
+				Batch string `json:"batch"`
+			}
+			_ = json.Unmarshal([]byte(args), &p)
+			sm.mu.RLock()
+			defer sm.mu.RUnlock()
+			if len(sm.subs) == 0 {
+				return "（无子代理记录）", nil
+			}
+			var sb strings.Builder
+			count := 0
+			for _, h := range sm.subs {
+				if p.Batch != "" && h.Batch != p.Batch {
+					continue
+				}
+				count++
+				fmt.Fprintf(&sb, "  [%s] %s → %s", h.ID, h.State, truncate(h.Goal, 60))
+				if h.Result != "" {
+					fmt.Fprintf(&sb, "\n       结果：%s", truncate(h.Result, 200))
+				}
+				if h.Error != "" {
+					fmt.Fprintf(&sb, "\n       错误：%s", truncate(h.Error, 200))
+				}
+				sb.WriteString("\n")
+			}
+			if count == 0 {
+				return fmt.Sprintf("（批次 %s 无子代理记录）", p.Batch), nil
+			}
+			return sb.String(), nil
 		},
 	}
 }
@@ -1205,25 +1488,35 @@ func CancelSubagentTool(sm *SubagentManager) plugins.Tool {
 func DelegationGuide() string {
 	return `
 ## 子任务委派策略（delegate_task）
-只有在**确实能并行省时**时才拆，不要为了"看起来专业"而拆。
+子代理的核心价值是**上下文隔离**（独立上下文消化大量检索/日志，只回传结论）与**并行压缩**，不是"看起来专业"。代价是约 15× 普通对话的 token 消耗，且编码任务真正可并行的部分远少于调研任务——只有确实能并行省时或需要隔离脏上下文时才拆。
 
 满足以下全部条件才委派：
 1. 任务能切成 **2 个以上互相独立**的子目标（彼此不依赖对方的中间结果）；
 2. 每个子目标本身有实质工作量（要读多个文件 / 跑多次命令 / 多次检索），不是一两步就能完；
-3. 这些子目标**并行做比顺序做明显更快**。
+3. 这些子目标**并行做比顺序做明显更快**，或会把主对话灌满无关细节。
 
-典型该拆：同时调研 3 个互不相关的技术方案；批量改造 5 个互不依赖的模块。
+**投入规模标尺**（按复杂度选，不为简单任务过度投入）：
+- 简单事实核对 / 单次查找 → 不派，自己做；
+- 中等（2-4 个独立面，如同时调研 3 个方案、审查 2 个模块）→ 2-4 个子代理；
+- 广度优先的大规模调研/批量生产 → 5-10 个子代理分批，批与批之间校验后再继续。
+
 **不该拆**（直接自己做）：
 - 单文件修改、单个问题排查、一次搜索能答的问题；
 - 有强先后依赖的步骤（B 必须等 A 的结果）；
 - 你自己一两步就能完成的小事——拆出去反而多一轮汇总开销。
 
-拆的时候：
-- 用 {"tasks":[{goal,context},{goal,context}]} 一次派多个，让它们真并行；
-- 子任务间若有先后依赖，先 todo add（blocked_by）落依赖，完成回灌会自动解锁后继；tasks[] 里只放互相独立的；
-- 每个 goal 写清"交付什么"，context 补足子代理看不到的背景（它只有你的 messages，没有主对话）；
-- 派完先用 list_subagents 看状态，用 get_subagent 取结果，**汇总后自己写最终答复**——不要把子代理的原始输出直接甩给用户；
+拆的时候要写好**任务契约**（子代理看不到主对话，只收到 goal/context）：
+- goal 写清"交付什么 + 边界（不碰哪些文件/不做哪些事）+ 验收标准"；
+- context 补足它看不到的背景（路径、约定、已完成进度、文风/铁律）；
+- 大结果（代码、报告、长章节）**优先落盘到文件**，回传只给路径 + 结论摘要，避免经主代理传递时失真与烧 token；
+- 用 {"tasks":[{goal,context},{goal,context}]} 一次派多个，让它们真并行；tasks[] 里只放互相独立的，
+  有先后依赖的先 todo add（blocked_by）落依赖，完成回灌会自动解锁后继；
+- 派完可用 list_subagents 看状态；带 batch 的批次可用 await_subagents 一次等齐，避免反复 get_subagent 轮询；
+  汇总后**自己写最终答复**，不要把子代理的原始输出直接甩给用户；
 - 发现某个子代理跑偏，用 steer_subagent 发纠正（不终止），确实没救了再 cancel_subagent。
+
+**超时/预算耗尽时**：子代理会返回「⚠部分产出」——已落盘文件与已得出的结论仍然有效。
+先按磁盘状态盘点已完成部分，只补派缺口，不要整批重跑；可调大 timeout_seconds / max_steps 或调小批次粒度。
 `
 }
 

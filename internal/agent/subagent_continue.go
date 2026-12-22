@@ -135,7 +135,8 @@ func (sm *SubagentManager) Continue(id, message string) (*SubagentHandle, error)
 		req.MaxSteps = sm.maxSteps
 	}
 
-	// 复用原 id（保持可寻址），状态回到 PENDING 再跑
+	// 复用原 id（保持可寻址），状态回到 PENDING 再跑；Continues 计数在锁内递增，
+	// 供自动补派判断本轮是否已到上限（P2-1）。
 	sm.mu.Lock()
 	h2, still := sm.subs[id]
 	if !still {
@@ -144,6 +145,7 @@ func (sm *SubagentManager) Continue(id, message string) (*SubagentHandle, error)
 	}
 	h2.State = SubagentPending
 	h2.Error = ""
+	h2.Partial = false
 	h2.Continues++
 	baseTranscript := append([]Message(nil), h2.Transcript...)
 	sm.mu.Unlock()

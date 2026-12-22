@@ -21,16 +21,21 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 )
 
 // AgentType 一个用户自定义子代理类型。
 type AgentType struct {
-	Name        string   `json:"name"`
-	Description string   `json:"description,omitempty"`
-	Tools       []string `json:"tools,omitempty"` // 工具白名单；空 = 全量共享注册表
-	Model       string   `json:"model,omitempty"` // 类型默认模型；空 = 继承
-	System      string   `json:"system,omitempty"` // 正文：注入子代理任务指令的行为边界
+	Name            string   `json:"name"`
+	Description     string   `json:"description,omitempty"`
+	Tools           []string `json:"tools,omitempty"`           // 工具白名单；空 = 全量共享注册表
+	DisallowedTools []string `json:"disallowedTools,omitempty"` // 工具黑名单（在白名单之后移除）
+	Model           string   `json:"model,omitempty"`           // 类型默认模型；空 = 继承
+	System          string   `json:"system,omitempty"`          // 正文：注入子代理任务指令的行为边界
+	MaxTurns        int      `json:"maxTurns,omitempty"`        // 步数上限；0 = 全局默认
+	Isolation       string   `json:"isolation,omitempty"`       // "worktree" 时强制独立 worktree（缺省由主代理手动指定）
+	Skills          []string `json:"skills,omitempty"`          // 任务书注入时预加载的相关技能名（提示级）
 }
 
 // LoadAgentTypeFiles 加载目录下全部 *.md 类型定义（目录不存在返回 nil, nil——
@@ -100,6 +105,16 @@ func parseAgentTypeMD(src string) (AgentType, error) {
 			at.Model = v
 		case "tools":
 			at.Tools = parseToolsList(v)
+		case "disallowedtools", "disallowed_tools", "disallowed-tools":
+			at.DisallowedTools = parseToolsList(v)
+		case "max_turns", "maxTurns":
+			if n, err := strconv.Atoi(v); err == nil && n > 0 {
+				at.MaxTurns = n
+			}
+		case "isolation":
+			at.Isolation = strings.ToLower(v)
+		case "skills":
+			at.Skills = parseToolsList(v)
 		}
 	}
 	if at.Name == "" {
