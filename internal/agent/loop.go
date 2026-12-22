@@ -928,11 +928,6 @@ func (a *Agent) Run(task string) (reply string, err error) {
 				// 策略层可建议压缩保留 token（只收紧，不放大；单次生效，defer 恢复，
 				// 避免策略一次收紧永久污染后续轮次与会话）。
 				origKeep := a.Compactor.KeepRecentTokens
-				a.fireHookEvent("CompactionBefore", a.PolicyCtxJSON(func() PolicyContext {
-					pc := a.PolicyContext("CompactionBefore", qc.Step)
-					pc.EstTokens = est
-					return pc
-				}()))
 				if hk := a.hookKeep(); hk > 0 && hk < a.Compactor.KeepRecentTokens {
 					a.Compactor.KeepRecentTokens = hk
 					defer func(v int) { a.Compactor.KeepRecentTokens = v }(origKeep)
@@ -1038,11 +1033,6 @@ func (a *Agent) Run(task string) (reply string, err error) {
 		// LLMRequest 挂载点（🔴 严重）
 		q.BeginOperation("llm")
 		llmCtx := &HookContext{RunID: string(qc.QueryID), SessionID: a.ConvID, Step: qc.Step, Task: task, Messages: msgs}
-		a.fireHookEvent("LLMRequest", a.PolicyCtxJSON(func() PolicyContext {
-			pc := a.PolicyContext("LLMRequest", qc.Step)
-			pc.EstTokens = EstimateMessages(msgs)
-			return pc
-		}()))
 		a.Hooks.fireLLMRequest(llmCtx, a.logf)
 		msgs = llmCtx.Messages
 
@@ -1386,11 +1376,6 @@ func (a *Agent) runOneToolCall(c *callRequest, idx, total int, reply string, msg
 	}
 
 	q.BeginOperation("tool:" + c.Tool)
-	a.fireHookEvent("ToolCall", a.PolicyCtxJSON(func() PolicyContext {
-		pc := a.PolicyContext("ToolCall", qc.Step)
-		pc.Tool, pc.Args = c.Tool, c.Args
-		return pc
-	}()))
 	a.Hooks.fireToolCall(&HookContext{RunID: string(qc.QueryID), SessionID: a.ConvID, Step: qc.Step, Task: task, Tool: c.Tool, Args: c.Args, Reason: c.Reason}, a.logf)
 	a.noteStep("step %d: %s(%s)", qc.Step, c.Tool, truncate(c.Args, 60))
 	// 自学习节奏（P2）：技能复盘看「工具调用迭代数」而不是轮数——一次提问里可能连调

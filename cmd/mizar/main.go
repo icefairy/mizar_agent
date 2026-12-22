@@ -2336,7 +2336,16 @@ func main() {
 	})
 	bridgeHook := func(evt string) agent.HookFunc {
 		return func(ctx *agent.HookContext) error {
-			_, errs := pm.FireHook(evt, plugins.MarshalCtx(ctx))
+			// 注入只读遥测指标到 ctxJSON（策略可据此自适应，且不暴露消息历史）。
+			ctxJSON := plugins.MarshalCtx(ctx)
+			var m map[string]any
+			if err := json.Unmarshal([]byte(ctxJSON), &m); err == nil {
+				m["metrics"] = hookBus.MetricsQuery(200)
+				if b, err := json.Marshal(m); err == nil {
+					ctxJSON = string(b)
+				}
+			}
+			_, errs := pm.FireHook(evt, ctxJSON)
 			for _, e := range errs {
 				log.Printf("插件 hook %s: %v", evt, e)
 			}
