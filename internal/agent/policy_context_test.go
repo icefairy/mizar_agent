@@ -13,8 +13,8 @@ func TestPolicyContextRich(t *testing.T) {
 	a := New(nil, plugins.NewManager("", nil))
 	a.Compactor = &Compactor{ContextWindow: 128000, KeepRecentTokens: 20000}
 	a.PolicyMetrics = func() (float64, int, int) { return 1.9, 2, 3 } // avg=0.95, fails=3
-	pc := a.policyContext("LLMRequest", 7)
-	raw := a.policyCtxJSON(pc)
+	pc := a.PolicyContext("LLMRequest", 7)
+	raw := a.PolicyCtxJSON(pc)
 	var m map[string]any
 	if err := json.Unmarshal([]byte(raw), &m); err != nil {
 		t.Fatal(err)

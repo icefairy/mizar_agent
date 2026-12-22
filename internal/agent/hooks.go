@@ -146,6 +146,11 @@ type PolicyDecision struct {
 	Reason           string `json:"reason,omitempty"`
 	Tool             string `json:"tool,omitempty"`
 	Args             string `json:"args,omitempty"`
+	// PreDelegation（策略注入委派提示，追加到 volatile 层；只建议，不替模型做决定）
+	DelegationHint string `json:"delegation_hint,omitempty"`
+	// 策略对子代理步数/超时的「上限收紧」建议（>0 且低于默认时生效，只收紧不放大）
+	MaxSubagentSteps    int `json:"max_subagent_steps,omitempty"`
+	TimeoutSubagentSecs int `json:"timeout_subagent_secs,omitempty"`
 }
 
 // HookFunc 挂载函数。返回 error 时会被收集（记日志），但默认不中断主循环；

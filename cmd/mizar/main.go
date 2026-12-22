@@ -2289,6 +2289,17 @@ func main() {
 		s := policy.ComputeSummary(evs)
 		return s.AvgHitRate * float64(s.Samples), s.Samples, s.CompactFails
 	}
+	// 策略层对子代理步数/超时的「只收紧」上限（PreDelegation 决策点消费）。
+	a.SubAgents.SetPolicyLimits(func() (int, int) {
+		if a.Policy == nil {
+			return 0, 0
+		}
+		pc := a.PolicyContext("PreDelegation", 0)
+		if d, ok := a.Policy.Decide("policy_pre_delegation", a.PolicyCtxJSON(pc)); ok && d != nil {
+			return d.MaxSubagentSteps, d.TimeoutSubagentSecs
+		}
+		return 0, 0
+	})
 	a.Commands.Register(newPolicyCommand(policyMgr, policyTel))
 	if loaded, errs := policyMgr.Reload(); len(loaded) > 0 || len(errs) > 0 {
 		a.Policy = policyMgr

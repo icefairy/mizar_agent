@@ -189,6 +189,16 @@ type SubagentManager struct {
 	queueWait time.Duration
 	// parentSessionID 取主代理当前会话 id（出站 x-session-id 继承用，nil = 不继承）。
 	parentSessionID func() string
+	// policyLimits 策略层对子代理步数/超时的「只收紧」上限（nil = 不启用）。
+	// 返回 (maxSteps, timeoutSecs)，0 表示不收紧；由 main.go 接 PreDelegation 策略。
+	policyLimits func() (int, int)
+}
+
+// SetPolicyLimits 注册策略层对子代理步数/超时的收紧上限（nil = 关闭）。
+func (sm *SubagentManager) SetPolicyLimits(f func() (int, int)) {
+	sm.mu.Lock()
+	sm.policyLimits = f
+	sm.mu.Unlock()
 }
 
 // SetOnProgress 注册进度推送回调（GAP-S3 收尾：推送式可见性）。nil = 关闭。
@@ -446,6 +456,19 @@ func (sm *SubagentManager) launchBatch(reqs []SubagentLaunchRequest, depth int) 
 		}
 		if req.TimeoutSecs <= 0 {
 			req.TimeoutSecs = defaultTimeoutSecs
+		}
+		// PreDelegation 策略只收紧不放大（保住不变量：策略不能把预算放宽到无穷）。
+		sm.mu.RLock()
+		limits := sm.policyLimits
+		sm.mu.RUnlock()
+		if limits != nil {
+			ps, pt := limits()
+			if ps > 0 && req.MaxSteps > ps {
+				req.MaxSteps = ps
+			}
+			if pt > 0 && req.TimeoutSecs > pt {
+				req.TimeoutSecs = pt
+			}
 		}
 		h := &SubagentHandle{
 			ID:         fmt.Sprintf("sub-%d-%d", sm.nextID.Add(1), i+1),

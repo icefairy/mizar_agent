@@ -43,15 +43,23 @@ type Decision struct {
 	Reason   string `json:"reason,omitempty"`
 	Tool     string `json:"tool,omitempty"` // rewrite
 	Args     string `json:"args,omitempty"` // rewrite
+	// PreDelegation
+	DelegationHint      string `json:"delegation_hint,omitempty"`
+	MaxSubagentSteps    int    `json:"max_subagent_steps,omitempty"`
+	TimeoutSubagentSecs int    `json:"timeout_subagent_secs,omitempty"`
 }
 
 const (
 	// 策略层上限：防单条策略把上下文/决策撑爆。
-	maxVolatileExtraChars = 2000
-	maxKeepRecentTokens   = 200000
-	minKeepRecentTokens   = 1000
-	policyCallTimeout     = 100 * time.Millisecond // 策略是每步低频决策，超时即回退默认行为
-	policyFileExt         = ".ts"
+	maxVolatileExtraChars  = 2000
+	maxKeepRecentTokens    = 200000
+	minKeepRecentTokens    = 1000
+	minSubagentSteps       = 1
+	maxSubagentSteps       = 200
+	minSubagentTimeoutSecs = 10
+	maxSubagentTimeoutSecs = 3600
+	policyCallTimeout      = 100 * time.Millisecond // 策略是每步低频决策，超时即回退默认行为
+	policyFileExt          = ".ts"
 )
 
 // Policy 一个已编译的策略脚本（持 goja Runtime，非并发安全，由 Manager 串行调用）。
@@ -254,6 +262,15 @@ func mergeDecision(dst *agent.PolicyDecision, src Decision) {
 		}
 		dst.KeepRecentTokens = n
 	}
+	if src.DelegationHint != "" {
+		dst.DelegationHint = truncateRunes(src.DelegationHint, maxVolatileExtraChars)
+	}
+	if src.MaxSubagentSteps >= minSubagentSteps && src.MaxSubagentSteps <= maxSubagentSteps {
+		dst.MaxSubagentSteps = src.MaxSubagentSteps
+	}
+	if src.TimeoutSubagentSecs >= minSubagentTimeoutSecs && src.TimeoutSubagentSecs <= maxSubagentTimeoutSecs {
+		dst.TimeoutSubagentSecs = src.TimeoutSubagentSecs
+	}
 	switch src.Decision {
 	case "allow", "deny", "rewrite":
 		dst.Decision = src.Decision
@@ -293,6 +310,14 @@ func newPolicyVM(name string) (*goja.Runtime, error) {
 	})
 	_ = vm.Set("time_unix", func() int64 { return time.Now().Unix() })
 	_ = vm.Set("log", func(msg string) { log.Printf("policy %s: %s", name, msg) })
+	// 持久化 KV（按策略名隔离命名空间）：让策略跨轮记住上次注入时间/基线等小状态。
+	state := newPolicyStateWithKey("", name)
+	_ = vm.Set("policy_state_get", func(key string) string {
+		return state.Get(key)
+	})
+	_ = vm.Set("policy_state_set", func(key, value string) bool {
+		return state.Set(key, value)
+	})
 	// 只读遥测指标（最近窗口），供策略基于真实缓存命中率/压缩失败率自演化。
 	_ = vm.Set("metrics_query", func(limit int) string {
 		tel := NewTelemetry("")

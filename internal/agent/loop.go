@@ -515,8 +515,8 @@ func (a *Agent) SystemPrompt() string {
 	return a.admitSystemPrompt()
 }
 
-// policyContext 组装策略决策点的只读上下文（喂饱元信息与实时指标）。
-func (a *Agent) policyContext(event string, step int) PolicyContext {
+// PolicyContext 组装策略决策点的只读上下文（喂饱元信息与实时指标）。
+func (a *Agent) PolicyContext(event string, step int) PolicyContext {
 	pc := PolicyContext{
 		Event:     event,
 		SessionID: a.SessionIDForOutbound(),
@@ -537,8 +537,8 @@ func (a *Agent) policyContext(event string, step int) PolicyContext {
 	return pc
 }
 
-// policyCtxJSON 序列化策略上下文（失败退化为空对象，不阻断主循环）。
-func (a *Agent) policyCtxJSON(pc PolicyContext) string {
+// PolicyCtxJSON 序列化策略上下文（失败退化为空对象，不阻断主循环）。
+func (a *Agent) PolicyCtxJSON(pc PolicyContext) string {
 	b, err := json.Marshal(pc)
 	if err != nil {
 		return "{}"
@@ -657,13 +657,24 @@ func (a *Agent) buildVolatileSection() string {
 	// 策略层动态上下文（policy_llm_request）：同 volatile 层，不动 system/历史前缀。
 	// 策略输出经 schema 校验与长度上限，异常即忽略，零行为变化。
 	if a.Policy != nil {
-		pc := a.policyContext("LLMRequest", 0)
-		if d, ok := a.Policy.Decide("policy_llm_request", a.policyCtxJSON(pc)); ok && d != nil {
+		pc := a.PolicyContext("LLMRequest", 0)
+		if d, ok := a.Policy.Decide("policy_llm_request", a.PolicyCtxJSON(pc)); ok && d != nil {
 			if extra := strings.TrimSpace(d.VolatileExtra); extra != "" {
 				if d.MaxVolatileChars > 0 {
 					extra = truncateRunes(extra, d.MaxVolatileChars)
 				}
 				sb.WriteString("\n" + extra + "\n")
+			}
+		}
+	}
+	// PreDelegation：策略对委派策略的提示（追加到 volatile，不改 system/历史前缀）。
+	if a.Policy != nil {
+		if pd, ok := a.Policy.Decide("policy_pre_delegation", a.PolicyCtxJSON(a.PolicyContext("PreDelegation", 0))); ok && pd != nil {
+			if hint := strings.TrimSpace(pd.DelegationHint); hint != "" {
+				if pd.MaxVolatileChars > 0 {
+					hint = truncateRunes(hint, pd.MaxVolatileChars)
+				}
+				sb.WriteString("\n" + hint + "\n")
 			}
 		}
 	}
@@ -914,9 +925,9 @@ func (a *Agent) Run(task string) (reply string, err error) {
 				// 避免策略一次收紧永久污染后续轮次与会话）。
 				origKeep := a.Compactor.KeepRecentTokens
 				if a.Policy != nil {
-					pc := a.policyContext("CompactionBefore", qc.Step)
+					pc := a.PolicyContext("CompactionBefore", qc.Step)
 					pc.EstTokens = est
-					if d, ok := a.Policy.Decide("policy_compaction_before", a.policyCtxJSON(pc)); ok && d != nil &&
+					if d, ok := a.Policy.Decide("policy_compaction_before", a.PolicyCtxJSON(pc)); ok && d != nil &&
 						d.KeepRecentTokens > 0 && d.KeepRecentTokens < origKeep {
 						a.Compactor.KeepRecentTokens = d.KeepRecentTokens
 						defer func(v int) { a.Compactor.KeepRecentTokens = v }(origKeep)
@@ -1369,9 +1380,9 @@ func (a *Agent) runOneToolCall(c *callRequest, idx, total int, reply string, msg
 	// 策略层工具裁决：与 userhooks 同语义，但放在 userhooks 之前（策略先建议，
 	// 用户本机的 hooks 拥有最终否决权）。返回 deny/rewrite 均走同一套配对结果逻辑。
 	if a.Policy != nil {
-		pc := a.policyContext("ToolCallDecision", qc.Step)
+		pc := a.PolicyContext("ToolCallDecision", qc.Step)
 		pc.Tool, pc.Args = c.Tool, c.Args
-		if pd, ok := a.Policy.Decide("policy_tool_decision", a.policyCtxJSON(pc)); ok && pd != nil {
+		if pd, ok := a.Policy.Decide("policy_tool_decision", a.PolicyCtxJSON(pc)); ok && pd != nil {
 			switch pd.Decision {
 			case "deny":
 				reason := firstNonEmpty(pd.Reason, "被策略拦截（policy_tool_decision deny）")
