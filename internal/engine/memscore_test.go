@@ -6,7 +6,6 @@ import (
 	"strings"
 	"testing"
 
-	"mizar/internal/wasmkern"
 )
 
 // 这些用例的期望值直接照抄 memory.ts 的 tokenize()/similarity() 语义，
@@ -33,29 +32,6 @@ func TestMemTokenizeGo(t *testing.T) {
 		for i := range c.want {
 			if got[i] != c.want[i] {
 				t.Errorf("memTokenizeGo(%q)[%d] = %q, want %q", c.in, i, got[i], c.want[i])
-			}
-		}
-	}
-}
-
-// 内核路径（可用时）必须与 Go 参考逐 token 一致。
-func TestMemTokenizeMatchesKernel(t *testing.T) {
-	inputs := []string{
-		"这是一个关于中文分词和记忆检索的测试内容，包含英文 hello world",
-		"我爱北京天安门",
-		"Go语言与Zig混合ABC中文DEF",
-		"记忆检索的性能测试：count_tokens 与 bigram 内核",
-	}
-	for _, in := range inputs {
-		want := memTokenizeGo(in)
-		got := memTokenize(in)
-		if len(got) != len(want) {
-			t.Errorf("%q: got %d tokens, want %d\ngot=%v\nwant=%v", in, len(got), len(want), got, want)
-			continue
-		}
-		for i := range want {
-			if got[i] != want[i] {
-				t.Errorf("%q[%d]: got %q want %q", in, i, got[i], want[i])
 			}
 		}
 	}
@@ -108,16 +84,6 @@ func TestMemScoresEmpty(t *testing.T) {
 	}
 	if got := memScores("中文", nil); len(got) != 0 {
 		t.Fatalf("空 docs 应返回空，得到 %v", got)
-	}
-}
-
-func TestMemVerifyEnv(t *testing.T) {
-	t.Setenv(envVerify, "1")
-	t.Setenv(wasmkern.EnvBigram, "force")
-	got := memTokenize("我爱北京")
-	want := memTokenizeGo("我爱北京")
-	if len(got) != len(want) {
-		t.Fatalf("verify 模式下结果应一致: %v vs %v", got, want)
 	}
 }
 

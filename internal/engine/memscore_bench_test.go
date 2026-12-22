@@ -91,23 +91,12 @@ func BenchmarkMemScoreGoja(b *testing.B) {
 	}
 }
 
-// BenchmarkMemTokenize 对比分词两条路径（纯 Go vs wasm 内核）。
-// 结论：任何尺寸下 wasm 都更慢（跨边界 + 线性内存来回拷贝），
-// 故 memTokenize 默认走纯 Go，内核仅在 MIZAR_WASM_BIGRAM=force 时用于对照。
+// BenchmarkMemTokenizeGo 纯 Go 分词基线。
 func BenchmarkMemTokenizeGo(b *testing.B) {
 	text := strings.Repeat("这是一个关于中文分词和记忆检索的测试内容，包含英文 hello world ", 20)
 	b.ResetTimer()
 	b.ReportAllocs()
 	for i := 0; i < b.N; i++ {
 		_ = memTokenizeGo(text)
-	}
-}
-
-func BenchmarkMemTokenizeAuto(b *testing.B) {
-	text := strings.Repeat("这是一个关于中文分词和记忆检索的测试内容，包含英文 hello world ", 20)
-	b.ResetTimer()
-	b.ReportAllocs()
-	for i := 0; i < b.N; i++ {
-		_ = memTokenize(text)
 	}
 }

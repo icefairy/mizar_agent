@@ -36,7 +36,7 @@ var (
 	pluginsSubArgs = []string{"list", "info", "enable", "disable", "reload"}
 	skillsSubArgs  = []string{"list", "stats", "enable", "disable"}
 	mcpSubArgs     = []string{"list", "add", "scan", "import", "auth", "unauth", "remove", "test", "verify", "reload"}
-	zigSubArgs     = []string{"init", "path", "clean", "new-mcp", "new-wasm"}
+	zigSubArgs     = []string{"init", "path", "clean", "new-mcp"}
 	sessionSubArgs = []string{"new", "current"}
 	memorySubArgs  = []string{"add", "rm", "clear", "list"}
 	optBoolArgs    = []string{"on", "off", "default"} // 可选布尔型配置项取值（default=清除）

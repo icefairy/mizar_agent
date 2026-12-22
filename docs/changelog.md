@@ -1,3 +1,11 @@
+## [未发布] — 2026-12-22
+
+- **移除 Zig→wasm 计算内核（internal/wasmkern + wazero 依赖）**：实测 `count_tokens` / `bigram`
+  两种算法的纯 Go 实现在所有尺寸下都快于 wasm，宿主函数默认路径早已全部回退纯 Go，
+  内核长期处于「仅 MIZAR_WASM_*=force 时用于对照」的闲置状态。移除后减少 2.6MB 二进制增量、
+  一个直接依赖（`wazero`）与约 2.3k 行代码/测试；`/zig new-wasm`、`wasm_invoke*` 宿主函数、
+  `extensions/wasm_demo.ts` 一并移除。内嵌 Zig 工具链（`internal/zigboot`）与 MCP server 形态保留。
+
 ## [v0.8.31] — 2026-12-21 修复 edit 工具对 Windows CRLF/BOM 文件的兼容
 
 ### 🐛 修复

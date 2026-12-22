@@ -17,10 +17,10 @@
 | 定位 | **云端常驻、多平台消息机器人** + 自进化研究代理 | **离线/内网单文件编码 Agent** |
 | 部署 | Python 3.2G（venv + node_modules），需装依赖 | 一个静态 Go 二进制，拷过去就跑 |
 | 扩展 | Python 插件 + TS 前端 + MCP | TS/JS 插件热重载 + SKILL.md + MCP |
-| 强项 | 消息网关 22 平台、学习闭环、会话全文搜索、多模态全家桶、终端后端 6 种、多凭据池 | 零依赖单文件、内嵌 Zig 工具链、Zig→wasm 内核、简洁可控、离线 |
+| 强项 | 消息网关 22 平台、学习闭环、会话全文搜索、多模态全家桶、终端后端 6 种、多凭据池 | 零依赖单文件、内嵌 Zig 工具链、简洁可控、离线 |
 | 代码量 | 191k 行 Python | 76k 行 Go |
 
-**Mizar 在「自举/离线/极简」这条路上更彻底**（内嵌 Zig 编译器、wasm 内核是 hermes 没有的）；
+**Mizar 在「自举/离线/极简」这条路上更彻底**（内嵌 Zig 编译器是 hermes 没有的）；
 **Hermes 在「生态广度」上完全是另一个量级**（22 个消息平台、18 个 TTS 文件、18 个 computer_use 文件、346 人的系统化工程）。
 
 下面逐项列出**真实的差距**（不是营销话术），并标注哪些值得 Mizar 借鉴。
@@ -33,7 +33,6 @@
 |---|---|---|---|
 | 单文件部署 | Python 解释器 + venv + node_modules | 静态 Go 二进制（内嵌 Zig 归档仍 ~74MB） | **Mizar 胜**（唯一能拷一个文件到内网跑的） |
 | 内嵌编译器 | 无 | `/zig init` 释放 Zig 工具链，现场编 C/Zig | **Mizar 独有** |
-| WASM 计算内核 | 无 | `internal/wasmkern`，wazero 纯 Go 跑 Zig wasm | **Mizar 独有** |
 | 插件热重载 | Python 插件需重启（除 hook） | TS/JS 写盘即热重载（esbuild + goja） | **Mizar 胜** |
 | 权限门禁 | `approval.py` 8 文件（多层：detection/floors/smart guardian/human wait） | `PermissionGate` 四模式单文件（~300 行） | 各自取舍：hermes 更细，mizar 更简 |
 | 子代理委派 | `delegate_tool` 10+ 文件，含 live log/output schema/toolset 配置 | `subagent.go` 单文件，含进度/落盘/嵌套/steer | **Mizar 更紧凑**（功能相当） |

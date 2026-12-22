@@ -38,24 +38,9 @@ LDFLAGS := -s -w
 TRIM    := -trimpath
 GOENV   := CGO_ENABLED=0 GOAMD64=v1
 
-.PHONY: all build debug dynamic test build-zig release release-tgz release-amd64 release-arm64 release-windows release-windows-win7 release-windows-both release-xz release-xz-amd64 release-xz-arm64 release-xz-windows upx clean zig-kernels zig-fetch zig-embed zig-select zig-clean
+.PHONY: all build debug dynamic test build-zig release release-tgz release-amd64 release-arm64 release-windows release-windows-win7 release-windows-both release-xz release-xz-amd64 release-xz-arm64 release-xz-windows upx clean zig-fetch zig-embed zig-select zig-clean
 
 all: build
-
-# 重新编译 Zig→wasm 计算内核（产物 *.wasm 已内嵌进二进制并纳入版本管理）。
-# 只有改动 internal/wasmkern/*.zig 时才需要跑；没有 zig 也能正常构建/发布，
-# 因为 .wasm 产物是提交到仓库的。CI 与发布流程不依赖 zig。
-# 安装 zig：https://ziglang.org/download/ （单个 55MB 包即可，无需其它工具链）
-ZIG ?= zig
-zig-kernels:
-	@command -v $(ZIG) >/dev/null 2>&1 || { echo "zig 未安装，跳过内核重编（使用已提交的 .wasm）"; exit 0; }
-	@for src in internal/wasmkern/*.zig; do \
-		name=$$(basename $$src .zig); \
-		echo "  zig: $$name"; \
-		$(ZIG) build-exe $$src -target wasm32-freestanding -OReleaseFast \
-			--name $$name -fno-entry -rdynamic -femit-bin=internal/wasmkern/$$name.wasm; \
-	done
-	@ls -l internal/wasmkern/*.wasm | awk '{print "  "$$5, $$9}'
 
 build:
 	@scripts/zigdist-select.sh none >/dev/null 2>&1 || true

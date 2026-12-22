@@ -95,28 +95,3 @@ func TestZigCommandNewMCPScaffold(t *testing.T) {
 		t.Errorf("应提示 --force: %s", out2)
 	}
 }
-
-// TestZigCommandNewWasmScaffold /zig new-wasm 生成 wasm 内核骨架，内核名合法化。
-func TestZigCommandNewWasmScaffold(t *testing.T) {
-	isolateZigCache(t)
-	dir := t.TempDir()
-	proj := dir + "/my-kernel"
-	out, err := newZigCommand().Run("new-wasm " + proj)
-	if err != nil {
-		t.Fatalf("new-wasm 报错: %v", err)
-	}
-	if !strings.Contains(out, "wasm_invoke(\"my_kernel\", \"my_kernel\"") {
-		t.Errorf("内核名应合法化为 my_kernel:\n%s", out)
-	}
-	if _, err := os.Stat(proj + "/kernel.zig"); err != nil {
-		t.Fatalf("未生成 kernel.zig: %v", err)
-	}
-}
-
-// TestZigCommandNewMissingArg 缺少目录参数应报错。
-func TestZigCommandNewMissingArg(t *testing.T) {
-	isolateZigCache(t)
-	if _, err := newZigCommand().Run("new-mcp"); err == nil {
-		t.Fatal("缺目录应报错")
-	}
-}

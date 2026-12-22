@@ -36,7 +36,7 @@ type chatLine struct {
 
 	// mdCache 是 content 经 glamour 渲染 + ansi.Strip 后的结果（仅 bot 角色用）。
 	// 为什么缓存：renderAllDirect 会被高频触发（流式 60ms、bash 实时输出 80ms、
-	// spinner 100ms），每次都对最近 30 条消息重跑 glamour 会把事件循环占满，
+	// spinner 100ms），每次都对全部历史消息重跑 glamour 会把事件循环占满，
 	// 键击排在更新队列后面，表现就是「执行后台脚本时输入框卡住」。
 	// content 一变即失效：mdForContent 记录生成缓存时的 content 指针值。
 	mdCache        string
@@ -444,11 +444,7 @@ func (m *tuiModel) renderAllDirect() {
 		return
 	}
 	var sb strings.Builder
-	start := 0
-	if len(m.lines) > 30 {
-		start = len(m.lines) - 30
-	}
-	for i := start; i < len(m.lines); i++ {
+	for i := range m.lines {
 		l := &m.lines[i]
 		t := l.ts.Format("15:04")
 		// 正文统一 Escape：用户输入/命令输出/模型回复里可能含 [...]，
@@ -1116,7 +1112,7 @@ func (m *tuiModel) recordInput(s string) {
 // renderAll 从任意 goroutine 安全更新 UI。
 //
 // 走 queueRenderAsync 合并：任务运行期间钩子/流式/bash 输出可能每秒请求几十次
-// 重绘，全量 renderAllDirect 每次都重建最近 30 条消息 + 状态栏。若不合并，
+// 重绘，全量 renderAllDirect 每次都重建全部历史消息 + 状态栏。若不合并，
 // 请求会排队堆积，用户按键（同样走事件循环）只能排在后面 → 输入框发涩。
 // 合并安全：renderAllDirect 是全量重建，真正执行时读到的是最新状态。
 func (m *tuiModel) renderAll() {

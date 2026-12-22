@@ -1,12 +1,6 @@
 package engine
 
-import (
-	"log"
-	"os"
-	"strings"
-
-	"mizar/internal/wasmkern"
-)
+import "strings"
 
 // 本文件实现记忆检索的批量打分宿主函数。
 //
@@ -17,9 +11,7 @@ import (
 //	goja 逐条打分   173 ms   786k allocs
 //	宿主函数批量     33 ms    32k allocs   ← 5.2×，且只有一次跨边界
 //
-// 注意：真正的收益来源是「把循环搬进 Go」，而不是 wasm。wasm 内核每次调用有
-// ~5µs 固定开销，逐条调用反而是负收益（见 bench_test.go 的 BigramWasm2000
-// vs BigramGo2000）。所以这里只有「分词」这一步可能走内核，打分纯 Go。
+// 注意：真正的收益来源是「把循环搬进 Go」，宿主函数批量打分只需一次跨边界。
 
 // memStopwords 与 memory.ts 的 STOPWORDS、bigram.zig 的 STOP 完全一致。
 // 三处必须同步：内核分词路径与 Go 回退路径若不同步，切换开关就会改变检索结果。
@@ -36,7 +28,7 @@ func memIsCJK(r rune) bool {
 	return (r >= 0x4E00 && r <= 0x9FFF) || (r >= 0x3400 && r <= 0x4DBF)
 }
 
-// memTokenizeGo 是 memory.ts tokenize() 的纯 Go 参考实现（内核不可用时的回退）。
+// memTokenizeGo 是 memory.ts tokenize() 的纯 Go 实现。
 // 语义：先整体小写；CJK 输出 unigram，紧邻 CJK 再输出 bigram；
 // 连续 ASCII 字母/数字长度>=2 输出整词，长度 1 且是 [a-z0-9] 也输出；
 // 最后去停用词、去重（保留首次出现顺序）。
@@ -83,57 +75,9 @@ func memTokenizeGo(text string) []string {
 	return out
 }
 
-// memTokenize 是分词入口，默认走纯 Go（memTokenizeGo）。
-//
-// 为什么默认不走 wasm 内核——实测（i7-10700，bench_test.go / memscore_bench_test.go）：
-//
-//	输入 1 段  纯 Go 9.5µs   内核 37.6µs
-//	输入 3 段  纯 Go 28µs    内核 69µs
-//	输入 10 段 纯 Go 79µs    内核 127µs
-//
-// 任何尺寸下内核都更慢：要把整段输入写进线性内存、再读回 (offset,len) 对，
-// 这两次拷贝的开销远超纯 Go `for range string` 的切分。所以内核只在
-// MIZAR_WASM_BIGRAM=force 时用于对照验证，不参与默认路径。
-//
-// 设置 MIZAR_WASM_VERIFY=1 时，即便走内核也会与 Go 参考逐 token 比对，
-// 不一致就回退并记一次日志——防止内核语义漂移静默污染检索质量。
+// memTokenize 是分词入口（纯 Go 实现，与 memory.ts tokenize() 同口径）。
 func memTokenize(text string) []string {
-	if !memUseKernel() {
-		return memTokenizeGo(text)
-	}
-	got, ok := wasmkern.BigramTokenize(text)
-	if !ok {
-		return memTokenizeGo(text)
-	}
-	if os.Getenv(envVerify) == "1" {
-		if want := memTokenizeGo(text); !equalTokens(got, want) {
-			log.Printf("mems core: bigram 内核与 Go 参考不一致，已回退。text=%q kernel=%v go=%v", text, got, want)
-			return want
-		}
-	}
-	return got
-}
-
-// memUseKernel 报告是否启用 wasm 内核做分词。
-// 直接复用 wasmkern 的开关语义（默认关，MIZAR_WASM_BIGRAM=force/1/on 开），
-// 这样宿主与插件层只有一个真相来源，不会出现「宿主以为开了、内核自己关了」。
-func memUseKernel() bool {
-	return wasmkern.BigramAvailable()
-}
-
-// envVerify 开启内核结果的交叉校验（排障用）。
-const envVerify = "MIZAR_WASM_VERIFY"
-
-func equalTokens(a, b []string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i] != b[i] {
-			return false
-		}
-	}
-	return true
+	return memTokenizeGo(text)
 }
 
 // memSimilarity 是 memory.ts similarity() 的等价实现。

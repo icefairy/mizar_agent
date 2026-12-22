@@ -496,16 +496,14 @@ Unix 有 bracketed paste，粘贴本来就是整段处理，不受影响。
 
 ## v0.7.0 亮点：把「计算」和「编译」都装进一个文件
 
-这一版只有两件事，但都指向同一个目标——**内网离线机器上，除了拷一个二进制，什么都别装**。
+内嵌 Zig 工具链指向同一个目标——**内网离线机器上，除了拷一个二进制，什么都别装**。
 
 | 能力 | 形态 | 解决什么 |
 |---|---|---|
-| **Zig→wasm 计算内核** | 进程内 wasm（wazero 纯 Go 运行时） | 需要一段可跨平台分发的「计算字节码」，且绝不能引入 cgo |
 | **内嵌 Zig 工具链** | 官方归档 `go:embed`，`/zig init` 释放 | 目标机没有编译器/编译器太老，却要**现场编 C/Zig 并 exec 运行** |
 
-两条路径都不破坏 `CGO_ENABLED=0`、纯静态单文件、跨发行版（CentOS 7 / glibc 2.17）部署：
+内嵌 Zig 工具链不破坏 `CGO_ENABLED=0`、纯静态单文件、跨发行版（CentOS 7 / glibc 2.17）部署：
 
-- **wasm 内核**：`internal/wasmkern/`，`.wasm` 用 `go:embed` 随二进制走，惰性编译 + `CompilationCache` + `sync.Pool` 实例池，二进制增量约 2.6 MB。已落地 `count_tokens`（token 估算）与 `bigram`（分词）两个内核。**但实测纯 Go 更快，所以默认仍走 Go**——内核的价值是沙箱与字节码分发，不是性能（详见 [docs/zig-wasm-eval.md](docs/zig-wasm-eval.md)）。
 - **内嵌 Zig 工具链**：`zig cc` 本身就是完整的 C 编译器，单包自带各版本 glibc stub，`-target x86_64-linux-gnu.2.17` 直接产出能在 CentOS 7 上跑的产物。产物是**独立二进制**，Mizar 只通过 `bash`/`exec` 调用，进程边界通信（stdin/stdout/exit code），与 cgo 完全无关。
 - **一包一架构**：`go:embed all:zigdist` 是目录级的，没法按 `GOARCH` 排除。所以发版前用 `scripts/zigdist-select.sh` 重排目录，**每个发布二进制只带自己那份归档**（linux/amd64→x86_64、linux/arm64→aarch64、windows/amd64→x86_64-windows），不多背 50 MB。
 - **不污染系统**：只释放到 `~/.cache/mizar/zig/<平台>/`，绝不写 `/usr/local/bin`、不建系统级软链接。
@@ -1136,8 +1134,7 @@ chmod +x mizar
   # /zig                           查看内嵌 Zig 工具链状态（版本/是否内嵌/是否已释放）
   # /zig init                      释放内嵌 Zig 到 ~/.cache/mizar/zig/，之后可现场编 C/Zig
   # /zig path                      打印 zig 可执行文件路径
-  # /zig new-mcp ./myserver        生成 Zig MCP server 骨架（形态B：独立二进制子进程）
-  # /zig new-wasm ./mykernel       生成 Zig wasm 内核骨架（形态A：内嵌计算内核）
+  # /zig new-mcp ./myserver        生成 Zig MCP server 骨架（独立二进制子进程）
 
 # 也可通过命令行 flag 一次性指定（跳过交互配置）
 ./mizar -base-url http://127.0.0.1:3002/v1 -api-key sk-xxxx -model deepseek-flash
@@ -1214,15 +1211,11 @@ mizar/
 │   ├── skills/             # SKILL.md 加载器（解析 frontmatter → 注入上下文）
 │   ├── trust/              # 项目信任（project_trust.json，首次进入询问）
 │   ├── utils/              # 通用工具函数
-│   ├── wasmkern/           # Zig→wasm 计算内核（wazero 纯 Go 运行时，无 cgo）
-│   │   ├── *.zig           # 内核源码
-│   │   ├── *.wasm          # 编译产物（已提交，构建不依赖 zig）
-│   │   └── wasmkern.go     # 加载/实例池/两段式调用 API
 │   ├── worktree/           # git worktree 隔离（worktree_create/leave/list）
 │   └── zigboot/            # 内嵌 Zig 工具链（/zig 释放到本地缓存，供内网现场编译）
 │       ├── zigboot.go      # 内嵌归档的定位/原子解压/状态
-│       ├── templates.go    # /zig new-mcp、/zig new-wasm 的脚手架生成
-│       ├── templates/      # 内嵌骨架（zig-mcp/server.zig、zig-wasm/kernel.zig）
+│       ├── templates.go    # /zig new-mcp 的脚手架生成
+│       ├── templates/      # 内嵌骨架（zig-mcp/server.zig）
 │       └── zigdist/        # 归档目录（默认空，.gitignore 忽略，--embed 生成）
 ├── extensions/             # 插件目录（Agent 自写的 .ts 文件）
 ├── skills/                 # 技能目录（SKILL.md）
@@ -1232,10 +1225,6 @@ mizar/
 ```
 
 详细设计见 [docs/architecture.md](docs/architecture.md)。
-
-> 🧪 **Zig→wasm 内核的实测开销**（单次调用、内存、GC 尖刺、可调试性）见
-> [docs/zig-wasm-eval.md](docs/zig-wasm-eval.md)：wasm 的收益是**沙箱与跨平台
-> 字节码**，不是性能——性能上它是净损失，因此内核默认走纯 Go。
 
 ---
 
@@ -1301,25 +1290,6 @@ make release
 ./mizar --help
 ```
 
-**可选：重编 wasm 计算内核**（仅当修改 `internal/wasmkern/*.zig` 时需要）
-
-```bash
-make zig-kernels     # 需要 zig；未安装则跳过，仍用仓库里已提交的 .wasm
-```
-
-内核产物已提交到仓库，因此**正常构建与发布不依赖 zig**。
-wazero 是纯 Go 实现的 wasm 运行时，所以 `CGO_ENABLED=0`、纯静态、
-Windows 交叉编译等前提完全不受影响（实测二进制增量约 2.6 MB / +3.9%）。
-
-内核开关（默认全部走纯 Go）：
-- `MIZAR_WASM_KERNEL=force` 强制 `count_tokens` 走 wasm，`=0` 全部禁用
-- `MIZAR_WASM_BIGRAM=force` 让 bigram 分词走 wasm（默认关，实测纯 Go 更快）
-- `MIZAR_WASM_VERIFY=1` 内核结果与 Go 参考逐 token 交叉校验
-
-> 实测结论：这两种算法的**纯 Go 实现都比 wasm 内核快**（详见
-> `internal/engine/memscore_bench_test.go`）。内核保留为可复用基础设施与
-> 对照基准，默认不接管热路径——诚实的默认值比「看起来用了黑科技」更重要。
-
 真正带来数量级收益的是**把循环搬出 goja**：记忆检索的 2000 条打分从
 goja 逐条的 102 ms / 372k 分配，改为宿主函数 `mem_score` 批量计算后
 10.8 ms / 4.2k 分配（**9.4×**）。
@@ -1333,21 +1303,15 @@ goja 逐条的 102 ms / 372k 分配，改为宿主函数 `mem_score` 批量计�
 产物是独立可执行文件，再由 `bash` 工具以 `exec` 方式运行——**不涉及 cgo，
 不破坏「纯静态单文件」的部署模型**。
 
-### 两种「用 Zig 扩展 Mizar」的形态
+### 用 Zig 扩展 Mizar：MCP server 子进程
 
-| | 形态 A：wasm 计算内核 | 形态 B：MCP server 子进程 |
-|---|---|---|
-| 产物 | `.wasm`，编译期 `go:embed` 进 Mizar | 独立静态二进制，由 Mizar `exec` 拉起 |
-| 插件里怎么用 | `wasm_invoke(kernel, fn, "文本")` | `mcp_call(server, tool, args)` |
-| 能力边界 | 纯计算、沙箱、无系统调用 | 全部系统能力（IO/网络/多线程） |
-| 改代码后 | 重新构建 Mizar | 重新 `zig build-exe` + `/mcp reload`（无需重启 Mizar） |
+独立静态二进制，由 Mizar `exec` 拉起，插件里用 `mcp_call(server, tool, args)` 调用；具备全部系统能力（IO/网络/多线程），改代码后重新 `zig build-exe` + `/mcp reload` 即可（无需重启 Mizar）。
 
 一条命令生成可编译的骨架：
 
 ```bash
 # 出现提示符后
-/zig new-wasm ./mykernel     # 形态A：kernel.zig（通用 ABI：in_ptr/in_len → 响应头）
-/zig new-mcp  ./myserver     # 形态B：server.zig（JSON-RPC 2.0 按行协议，含 echo/hostname 示例）
+/zig new-mcp  ./myserver     # server.zig（JSON-RPC 2.0 按行协议，含 echo/hostname 示例）
 ```
 
 Zig 二进制本身**不能**像 .ts 插件那样在进程内热替换（Linux 上运行中的可执行文件被覆盖，
@@ -1542,7 +1506,6 @@ Mizar 参考了 [Pi Agent](https://github.com/mariozechner/pi) 的设计理念�
 | 定位 | 云端常驻 / 多平台消息 / 研究代理 | 离线内网 CLI 编码 Agent |
 | 部署 | Python + venv + node_modules（3.2G） | 静态 Go 二进制，零依赖 |
 | 内嵌编译器 | — | ✅ Zig 工具链（`/zig init` 现场编 C/Zig） |
-| WASM 计算内核 | — | ✅ Zig→wasm（wazero 纯 Go） |
 | 插件 | Python + manifest | TS/JS 单文件热重载 |
 | 消息平台网关 | ✅ 22 个（telegram/discord/slack/whatsapp/…） | ❌ 定位外（可用 MCP/插件外挂） |
 | 会话全文搜索 | ✅ SQLite FTS5（4 种模式） | ✅ FTS5 增量索引 + 四模式（H-1） |
@@ -1554,7 +1517,7 @@ Mizar 参考了 [Pi Agent](https://github.com/mariozechner/pi) 的设计理念�
 | 工具按需加载 | ✅ tool_search/describe/call 三桥接 + BM25 | ✅ tool_search（关键词匹配） |
 | 代码量 | 191k 行 Python | 76k 行 Go |
 
-**结论**：Mizar 在「极简 / 离线 / 自举（内嵌编译器 + wasm）」上更彻底；Hermes 在「生态广度（消息平台、多模态、学习闭环）」上是另一个量级。**已落地三项**：会话全文搜索（H-1）、todo 压缩后重注入（H-2）、技能图谱+反思（H-7）；memory 字符预算细分（H-3）经评估收益低，**已决定不做**。
+**结论**：Mizar 在「极简 / 离线 / 自举（内嵌编译器）」上更彻底；Hermes 在「生态广度（消息平台、多模态、学习闭环）」上是另一个量级。**已落地三项**：会话全文搜索（H-1）、todo 压缩后重注入（H-2）、技能图谱+反思（H-7）；memory 字符预算细分（H-3）经评估收益低，**已决定不做**。
 
 完整逐项对比见 [docs/hermes-comparison.md](docs/hermes-comparison.md)。
 
