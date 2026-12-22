@@ -9,6 +9,8 @@
 package policy
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -57,6 +59,8 @@ type Policy struct {
 	Name    string
 	File    string
 	ModTime time.Time
+	Size    int64
+	Sum     string // 内容 sha256（热重载以内容为准，规避 mtime 粒度问题）
 	Version string // 从 @version 标注提取（无则空）
 	vm      *goja.Runtime
 }
@@ -103,10 +107,16 @@ func (m *Manager) Reload() (loaded []string, failed map[string]error) {
 			failed[name] = err
 			continue
 		}
-		if cur, ok := m.policies[name]; ok && cur.ModTime.Equal(info.ModTime()) && cur.File == path {
-			continue // 未变化，保持当前 Runtime（含热加载前的状态）
+		src, err := os.ReadFile(path)
+		if err != nil {
+			failed[name] = err
+			continue
 		}
-		p, err := compilePolicy(name, path, info.ModTime())
+		sum := sha256Hex(src)
+		if cur, ok := m.policies[name]; ok && cur.Sum == sum && cur.File == path {
+			continue // 内容未变，保持当前 Runtime
+		}
+		p, err := compilePolicy(name, path, info.ModTime(), src, sum)
 		if err != nil {
 			failed[name] = err
 			continue
@@ -122,6 +132,40 @@ func (m *Manager) Reload() (loaded []string, failed map[string]error) {
 	sort.Strings(loaded)
 	return loaded, failed
 }
+
+// PolicyInfo 策略的只读元信息（供 /policy 命令展示）。
+type PolicyInfo struct {
+	Name    string
+	Version string
+	Exports []string
+}
+
+func (i PolicyInfo) VersionLabel() string {
+	if i.Version == "" {
+		return "(无 @version)"
+	}
+	return "@version " + i.Version
+}
+
+// Info 返回某策略的元信息（含导出函数名）。
+func (m *Manager) Info(name string) (PolicyInfo, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	p, ok := m.policies[name]
+	if !ok {
+		return PolicyInfo{}, false
+	}
+	var exports []string
+	for _, fn := range []string{"policy_llm_request", "policy_compaction_before", "policy_tool_decision"} {
+		if _, ok := goja.AssertFunction(p.vm.Get(fn)); ok {
+			exports = append(exports, fn)
+		}
+	}
+	return PolicyInfo{Name: p.Name, Version: p.Version, Exports: exports}, true
+}
+
+// Dir 返回策略目录路径。
+func (m *Manager) Dir() string { return m.dir }
 
 // Names 返回当前生效策略名（按名排序）。
 func (m *Manager) Names() []string {
@@ -220,11 +264,7 @@ func mergeDecision(dst *agent.PolicyDecision, src Decision) {
 }
 
 // compilePolicy 编译一个 TS 策略文件，只注入最小宿主子集。
-func compilePolicy(name, path string, modTime time.Time) (*Policy, error) {
-	src, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
+func compilePolicy(name, path string, modTime time.Time, src []byte, sum string) (*Policy, error) {
 	js, err := engine.CompileTS(path, string(src))
 	if err != nil {
 		return nil, fmt.Errorf("编译失败: %w", err)
@@ -252,7 +292,7 @@ func compilePolicy(name, path string, modTime time.Time) (*Policy, error) {
 		return nil, fmt.Errorf("执行失败: %w", err)
 	}
 	return &Policy{
-		Name: name, File: path, ModTime: modTime,
+		Name: name, File: path, ModTime: modTime, Size: int64(len(src)), Sum: sum,
 		Version: parseVersion(string(src)), vm: vm,
 	}, nil
 }
@@ -283,6 +323,11 @@ func callWithTimeout(vm *goja.Runtime, fn goja.Callable, ctxJSON string) (string
 		return "", nil
 	}
 	return res.String(), nil
+}
+
+func sha256Hex(b []byte) string {
+	h := sha256.Sum256(b)
+	return hex.EncodeToString(h[:])
 }
 
 func truncateRunes(s string, max int) string {
