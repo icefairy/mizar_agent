@@ -1,5 +1,7 @@
 # Hermes 本次更新增量分析（2026-11-15）
 
+> ⚠️ **历史快照**：本文分析的是 Hermes 2026-11-15 的更新，当时 Mizar 尚无内置 IM 网关；现已内置飞书长连接网关（`internal/gateway/`），下表中 `gateway` / `feishu` 的相关性标注已过时。**现行能力以 `README.md` 与 `docs/changelog.md` 为准**，相关条目已就地标注。
+
 > 更新区间：`39faafb616`（2026-09-29，上次本地 HEAD）→ `951ec09284`（2026-11-15 01:16，本次 pull 后 HEAD）
 > 提交规模：25,849 个提交（含合并），非合并 25,279 条。版本 `0.21.5+30382.g951ec09`
 > 对比基准：Mizar v0.8.9（本机 `/data/codes/mizar`）
@@ -13,8 +15,8 @@
 
 | scope | 条数 | 与 Mizar 相关性 |
 |---|---|---|
-| `gateway` | 数千 | ❌ 消息网关（22 平台）——定位外 |
-| `telegram` / `slack` / `discord` / `feishu` / `wecom` / `whatsapp` / `matrix` / … | 数千 | ❌ 平台适配 |
+| `gateway` | 数千 | 🟡 当时定位外；现已内置飞书长连接网关（`internal/gateway/`），其余 21 平台仍不做 |
+| `telegram` / `slack` / `discord` / `feishu` / `wecom` / `whatsapp` / `matrix` / … | 数千 | ❌ 平台适配（飞书已单独内置精简版长连接网关） |
 | `desktop` | 数百 | ❌ Electron 桌面端 |
 | `pm` / `move` / `compat` / `catalog` | 数百 | ❌ 包管理/模块迁移/插件目录 |
 | **`agent` / `tools` / `delegate` / `plugins` / `skills` / `memory`** | **约 40 条 feat + 若干 fix** | ✅ **有价值** |

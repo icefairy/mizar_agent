@@ -125,7 +125,7 @@
     <section id="features">
       <h2>核心特性</h2>
       <div class="grid cols-3">
-        <div class="card"><h3>🚀 单个静态二进制</h3><p>内嵌 Zig 工具链，未压缩约 120~170MB，GitHub Release 提供 xz 预编译包；无运行时依赖，无需 npm / Python / Docker，拷一个文件到目标机器即可运行。</p></div>
+        <div class="card"><h3>🚀 单个静态二进制</h3><p>内嵌 Zig 工具链（默认构建不嵌约 71MB，发布版内嵌约 120~170MB），GitHub Release 提供 xz 预编译包；无运行时依赖，无需 npm / Python / Docker，拷一个文件到目标机器即可运行。</p></div>
         <div class="card"><h3>🧩 TS/JS 插件热重载</h3><p>内嵌 esbuild 编译 TS，JS 免编译直跑 goja，修改即生效，无需重启。</p></div>
         <div class="card"><h3>📄 SKILL.md 技能</h3><p>纯文本技能文件，兼容 Anthropic/Hermes 生态；支持分类目录与索引注入，正文按需加载，缓存友好。</p></div>
         <div class="card"><h3>🔌 MCP 协议</h3><p>接入任意语言实现的 MCP 服务器；支持 OAuth 自动授权与原生 <code>mcp_call</code> / <code>mcp_tools</code>，接入一个 server = 改一次 <code>mcp.json</code>。</p></div>
@@ -135,7 +135,7 @@
         <div class="card"><h3>💬 IM 网关（飞书）</h3><p>飞书长连接（WSS），无需公网回调与验签解密；<code>mizar -gw-scan</code> 扫码建应用即用，会话与 CLI 同历史，支持运行中实时纠正。详见 <a href="docs/im-gateway.md">docs/im-gateway.md</a>。</p></div>
         <div class="card"><h3>⚡ v1.0.0 用户现场自演化</h3><p>统一 hook 总线 + TS 策略层：Go 守不变量与执行，TS 出策略与建议；<code>/policy</code> 命令族支持遥测、影子评估、达标 promote 与回滚，强环境相关策略现场改 <code>.ts</code> 即热生效。详见 <a href="docs/ts-branch-capabilities.md">docs/ts-branch-capabilities.md</a>。</p></div>
         <div class="card"><h3>📦 内置插件与技能</h3><p>常用插件（数据库、浏览器自动化、图片识别、技能市场、时间感知）与技能（交接、记忆、数据库、mizar-config）随二进制发布，首次运行自动释放到 <code>~/.mizar</code>，只补缺不覆盖。</p></div>
-        <div class="card"><h3>⏱️ 时间感知</h3><p>会话消息自带时间戳；每轮注入当前实时时间，隔超 1 小时再续接时显式提示「已过去多久」，模型不再把隔天对话当成刚聊完，自动重新核实文件/进程状态。</p></div>
+        <div class="card"><h3>⏱️ 时间感知</h3><p>会话消息自带毫秒时间戳；默认由上游璇玑网关（<code>InjectTimeLine</code>）注入当前时间与隔天续接提示（客户端为保护前缀缓存不再逐轮注入）。另有可选内置插件 <code>time_context.ts</code>（默认禁用，<code>/plugins enable time_context</code> 开启）定期往 volatile 层注入时间。</p></div>
         <div class="card"><h3>🛡️ 上下文压缩与自愈</h3><p>接近窗口上限时自动压缩为结构化摘要并落盘；撞上超限后按模型专属窗口逐级强制压缩 → 硬截断 → 递进裁剪，优先剔除超大工具结果、<code>system</code> 与最新消息永远保留，结果落盘不重撞。</p></div>
         <div class="card"><h3>💬 直连对话 <code>/chat</code></h3><p>不注入任何提示词——系统提示、工具、技能、会话历史全部跳过，只把一句话直接发给当前模型（沿用当前思考等级）。纯旁路不落盘，适合临时问答与对照「无提示词」下的原始回答。</p></div>
         <div class="card"><h3>⌨️ 本地命令 <code>!</code> 与 <code>mizar -tool</code></h3><p>输入框以 <code>!</code> 开头直接执行 shell，命令与输出纳入会话历史；<code>mizar -tool</code> 可在命令行单次调用内置工具，stdout 只有结果本身，可写进 bash 循环把 N 轮工具往返折叠成一轮。</p></div>

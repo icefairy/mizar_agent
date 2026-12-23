@@ -7,7 +7,9 @@
 >
 > ⚠️ 本文档是**特定时点的对比快照**，反映的是 Pi v0.84.1 与当时 Mizar 的状态。
 > 后续已按 Pi CHANGELOG 0.85→1.4.0 继续移植（摘要预算解耦、tools glob、压缩持久化、
-> 上下文自愈、`/chat`、`/checkupdate` 等），最新差异请以 README 与 `docs/changelog.md` 为准。
+> 上下文自愈、`/chat`、`/checkupdate` 等），且已交付 tview TUI、OAuth 授权、图片读取、
+> 扩展事件拦截、HTML 导出、项目信任、`/fork` 分支、30+ 内置工具等。
+> **最新差异请以 `README.md` 与 `docs/changelog.md` 为准**；文中已就地标注后续变更。
 
 ---
 
@@ -74,11 +76,11 @@
 1. 核心 Agent 循环：文本 JSON 协议、20 步上限、压缩检查、steer 纠正、abort/Reset
 2. Hooks 系统：10 挂载点 + 三级安全分级（🔴Severe/🟡Medium/🟢Safe）
 3. 斜杠命令：CommandRegistry + 插件 `command_*` + `/help`
-4. 内置工具：bash/grep/find/read/write/edit/ls/skill_manage（8 个）
+4. 内置工具：bash/grep/find/read/write/edit/ls/skill_manage（8 个；**现已扩展至 30+ 个**，含 todo/session_search/skill_search/tool_search/memory/worktree_*/mcp_call 等，见 `README.md`）
 5. 插件系统：TS→goja+esbuild、`tool_*/command_*/rpc_*`、热重载、禁用工具（缓存友好）、宿主函数（含 `browser_*` 浏览器驱动）
 6. 技能：SKILL.md、索引注入（缓存友好）、skill_manage 自动沉淀、统计+周报+禁用
 7. Server 模式：`/v1/models`、`/v1/chat/completions`、`/rpc`、`/ws`、admin 端点、Bearer 认证
-8. 会话 JSONL：Append/Load/List/Delete/续接（缺分支树）
+8. 会话 JSONL：Append/Load/List/Delete/续接（`/fork` 简化版分支已补，完整 `/tree` 未做）
 9. MCP 客户端：stdio/HTTP transport（Pi 无）
 10. 配置：wizard、AGENTS.md、config.json
 11. Compactor：token 估算/切点/摘要 + 缓存友好摘要前缀
@@ -87,7 +89,7 @@
 
 ---
 
-## 三、Mizar 缺口清单（12 项，含引入分级）
+## 三、Mizar 缺口清单（含引入分级；以下多项已交付，见「状态」列）
 
 ### 🟢 值得引入（低代码高价值）
 
@@ -95,8 +97,8 @@
 |---|---|---|---|---|---|
 | 1 | **Prompt templates** | 参数 `$1 ${1:-default} ${@:N}`，`/templatename` 展开 | `~/.mizar/prompts/*.md` + 参数展开引擎，复用 CommandRegistry | ~80 行 | ✅ 已移植（2026-08-27） |
 | 2 | **缓存命中率统计** | footer CH/R/W + cache-stats.js | `systemPromptCache` 加 hit/miss 计数，启动打印 | ~20 行 | ✅ 已移植（2026-08-27） |
-| 3 | **thinking level** | off/minimal/low/medium/high/xhigh/max | config `thinking` 扩展为枚举，透传 OpenAI 参数 | ~40 行 | ⚠️ 部分实现（auto/off/low/medium/high） |
-| 4 | **扩展事件系统升级** | 32+ 事件，tool_call 可 deny/rewrite/intercept/allow | Hooks 加 `OnToolCallDecision` 回调，Decision 枚举 | ~30 行 | ❌ 未移植 |
+| 3 | **thinking level** | off/minimal/low/medium/high/xhigh/max | config `thinking` 扩展为枚举，透传 OpenAI 参数 | ~40 行 | ✅ 已交付（auto/off/low/medium/high/xhigh/max/cycle） |
+| 4 | **扩展事件系统升级** | 32+ 事件，tool_call 可 deny/rewrite/intercept/allow | Hooks 加 `OnToolCallDecision` 回调，Decision 枚举 | ~30 行 | ✅ 已交付（P-1 ToolCallDecision + 统一 hook 总线 / TS 策略层） |
 | 5 | **read 双限截断 + 续读提示** | 2000 行/50KB + `[Showing X-Y of N. Use offset=Z]` | read 工具加 maxLines/maxBytes + 续读指令 | ~15 行 | ✅ 已移植 |
 | 6 | **bash 输出截断 + 详细警告** | 50KB/2000行双限 + truncateHead 保留头部 + 详细原因 | 头部截断 + `truncated (lines/bytes): showing X/Y lines` | ~45 行 | ✅ 已移植（2026-08-27） |
 | 7 | **edit 模糊匹配** | NFKC + 智能引号/破折号/全角空格归一化 | 归一化后先精确后模糊匹配，成功时提示 | ~80 行 | ✅ 已移植（2026-08-27） |
@@ -106,11 +108,11 @@
 | # | 功能 | Pi 实现要点 | 引入评估 |
 |---|---|---|---|
 | 8 | **模型轮换/多 provider** | Ctrl+P + `/scoped-models` + models.json | Mizar 走配置内 provider 列表 + `/model` 命令，不做 UI 级 Ctrl+P |
-| 9 | **分支树会话** | `/tree /fork /clone` 交互回溯 | 简化为 session 派生新 ID（`--session` 续接已支持） |
-| 10 | **Project Trust** | `.pi` 资源加载确认 + trust.json | 简化为"首次加载项目级 config 时确认"，不做 trust.json 全套 |
-| 11 | **工具终止（terminate）** | tool_call 事件可终止整批 | Hooks 加 terminate 返回，Agent 循环响应 |
+| 9 | **分支树会话** | `/tree /fork /clone` 交互回溯 | ✅ `/fork` 简化版已交付，完整 `/tree` 未做 |
+| 10 | **Project Trust** | `.pi` 资源加载确认 + trust.json | ✅ 已交付（P-5：`internal/trust` + `project_trust.json` + `/trust`，首次进入含 AGENTS.md 等目录询问一次） |
+| 11 | **工具终止（terminate）** | tool_call 事件可终止整批 | 统一 hook 总线 + `/stop` 已覆盖主要场景 |
 | 12 | **同文件写串行队列** | file-mutation-queue 按 realpath 串行 | write/edit 加互斥锁，防并发竞态 |
-| 13 | **export HTML** | `--export` + highlight.js | 归档场景，可后置 |
+| 13 | **export HTML** | `--export` + highlight.js | ✅ 已交付（P-6：`mizar -export` / `/export` 单文件自包含 HTML） |
 | 14 | **bash 进程树击杀** | killProcessTree 杀整组 | `SysProcAttr{Setpgid:true}` + kill -pid |
 | 15 | **edit 行尾/BOM 保真** | BOM 剥离 + LF/CRLF 检测还原 | 写回时保留原始行尾 |
 | 16 | **edit 多编辑倒序应用** | 从后往前应用防 offset 偏移 | 收集替换位置降序应用 |
@@ -119,10 +121,10 @@
 
 | # | 功能 | 原因 |
 |---|---|---|
-| 17 | **交互 TUI** | Mizar 是嵌入型 agent（Server/JSON-RPC/WS），轻量 readline 已满足"命令行直接干活"；Pi 的 50+ 组件 TUI 是另一套工程 |
+| 17 | **交互 TUI** | ✅ **已推翻此决策**：现用 tview 构建完整 TUI（鼠标拖选即复制、状态栏、流式输出、队列/打断），`interactive.go` 仅作经典模式保留 |
 | 18 | **容器化沙箱**（Gondolin） | 重工程，v0.3 规划 |
 | 19 | **pi 包管理** | Mizar 走 Git（gitea/github），不走 npm 包分发 |
-| 20 | **认证管理**（/login OAuth） | Mizar 经璇玑网关统一鉴权，不需要 OAuth 流 |
+| 20 | **认证管理**（/login OAuth） | ✅ **已推翻此决策**：MCP OAuth 自动授权（`/mcp auth`）+ `open_url` 把授权地址交用户本人 |
 | 21 | **/share GitHub gist** | 分享场景，非核心 |
 | 22 | **单二进制 bun 编译** | Mizar 已是 Go 原生单二进制 |
 | 23 | **Prompt 模板 UI 选择器** | TUI 附属能力 |
@@ -146,7 +148,7 @@
 |---|---|---|---|
 | 截断 | 2000 行/50KB 双限 + 续读提示 | ✅ 双限截断 + 续读提示 | 完成 |
 | 文件预检 | >10MB 拒绝 | ✅ 已实现 | 完成 |
-| 图片 | MIME 检测转 image 附件 | 无 | 编程模式非必须 |
+| 图片 | MIME 检测转 image 附件 | ✅ 已交付（P-7：`image_read: true` 时 `read` 转视觉附件，单轮上限 8 张） |
 | macOS 容错 | NFD 规范化/弯引号 | 无 | 低优先 |
 
 ### edit 工具
@@ -177,7 +179,7 @@
 | 🔴 P0 | bash 进程树击杀 | ~5 行 | 子进程孤儿化资源泄漏 |
 | 🟡 P1 | read 双限截断 + 续读提示 | ~15 行 | 防大文件撑爆内存 |
 | 🟡 P1 | bash 输出截断 + 落盘 | ~20 行 | 防超大输出撑爆内存 |
-| 🟢 P2 | 扩展工具拦截（deny/rewrite/intercept/allow） | ~30 行 | Pi 生态最核心可扩展性 |
+| 🟢 P2 | ~~扩展工具拦截（deny/rewrite/intercept/allow）~~ | ✅ 已交付（P-1 + hook 总线 / TS 策略层） | Pi 生态最核心可扩展性 |
 | 🟢 P2 | edit 模糊匹配 | ~25 行 | 减少 oldText 未匹配报错 |
 | 🟢 P2 | prompt templates | ~30 行 | 复用提示省 token |
 | 🟢 P2 | 缓存命中率统计 | ~30 行 | 可观测 |
@@ -186,9 +188,9 @@
 | 🔵 P3 | edit 行尾/BOM 保真 | ~20 行 | 跨平台兼容 |
 | 🔵 P3 | 工具 terminate | ~20 行 | 可控性增强 |
 | 🔵 P3 | 模型轮换/多 provider | 中 | 多模型切换 |
-| 🔵 P3 | export HTML | 中 | 归档 |
-| 🔵 P3 | Project Trust 简化版 | 中 | 安全 |
-| 🔵 P3 | 分支会话派生 | 中 | 回溯 |
+| 🔵 P3 | ~~export HTML~~ | ✅ 已交付（P-6） | 归档 |
+| 🔵 P3 | ~~Project Trust 简化版~~ | ✅ 已交付（P-5） | 安全 |
+| 🔵 P3 | ~~分支会话派生~~ | ✅ 已交付（`/fork`） | 回溯 |
 
 ---
 
@@ -208,15 +210,14 @@
 
 ---
 
-## 七、TUI 决策（2026-08-13 用户确认）
+## 七、TUI 决策（2026-08-13 原决策，后被推翻）
 
-**不引入 Pi 重型 TUI**。理由：
+> ⚠️ **已更新**：2026-08-13 曾决定「不引入 Pi 重型 TUI，沿用 bufio readline」；此后已改用 tview 构建完整交互式 TUI（鼠标滚动与拖选即复制、自适应状态栏、流式输出、等待期间消息排队/打断、`/model` 上下键选择器等），`interactive.go` 仅作经典模式保留。以下为当时的决策记录，不再代表现状。
+
+**当时的理由（已作废）**：
 
 1. Mizar 定位是**嵌入型 agent**（Server 模式 + JSON-RPC + WS + MCP），不是交互式终端工具
 2. 现有 `interactive.go` 的 **bufio readline 模式已满足"命令行一敲直接干活"**——输入任务 → 斜杠命令分发 → Agent.Run → 输出回复
 3. Pi 的 TUI（50+ 组件、Mermaid/LaTeX 渲染、主题系统、编辑器替换协议）是另一个工程量级的完整终端 UI，与 Mizar 核心价值（缓存保护/MCP/WS/技能沉淀）不匹配
 
-**readline 模式的增强方向**（可选，低成本）：
-- 历史命令上下键（github.com/chzyer/readline）
-- `/model` 切换命令（配合多 provider）
-- 启动 banner 显示当前模型/缓存状态
+**现状**：基于 `github.com/rivo/tview` + `tcell/v2` 的自研轻量 TUI 已交付，未照搬 Pi 的 50+ 组件，但交互能力远超当年 readline。

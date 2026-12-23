@@ -9,7 +9,7 @@
 
 **开阳 (Mizar)** 是一个极简、零依赖、单文件、可自举的 AI Agent 框架。
 
-- **核心**：单个静态 Go 二进制（内嵌 Zig 工具链，未压缩约 120~170MB，GitHub Release 提供 xz 预编译包；无运行时依赖，无需 npm / Python / Docker）
+- **核心**：单个静态 Go 二进制（可内嵌 Zig 工具链，不嵌约 71MB、内嵌约 120~170MB，GitHub Release 提供 xz 预编译包；无运行时依赖，无需 npm / Python / Docker）
 - **插件**：TypeScript / JavaScript 文件 —— 内嵌 esbuild 编译 TS，JS 免编译直跑 goja，支持热重载
 - **技能**：纯文本 SKILL.md 文件（兼容 Anthropic/Hermes 第三方技能生态）
 - **工具**：MCP 协议 —— 接入任意语言实现的 MCP 服务器
@@ -68,7 +68,7 @@
 | `open_url` | 用默认浏览器打开 OAuth/登录 URL，交给用户本人授权 |
 | `mcp_call` / `mcp_tools` | 直连已配置的 MCP server，无需 per-server 插件 |
 
-其它：文件模糊搜索、大文件有界分段读取、PDF/DOCX/XLSX 解析、图片读取（多模态网关，`image_read`）、原生 OpenAI function calling。
+其它：大文件有界分段读取、PDF/DOCX/XLSX 解析、图片读取（多模态网关，`image_read`）、原生 OpenAI function calling。
 
 ### 3. 宿主函数（Host Functions）
 通过 Go 暴露给插件使用的内置能力：文件系统（`fs_read_range`）、数据库（`db_query` / `db_exec_batch`，SQLite/MySQL/PostgreSQL）、网络（TCP/FTP/WebSocket）、HTTP（`http_request`）、浏览器（CDP 直连客户机已有的 Chrome/Chromium/Edge/Brave，不下载内核）、中文分词、纯函数（time/uuid/base64/sha256/path/url）、`count_tokens`、`mcp_call`。
@@ -103,7 +103,7 @@ Mizar 也可作为 MCP 服务端：`--serve --token` 后 `POST /mcp` 把工具�
 /enable_plugin memory_hmem.ts
 ```
 
-HMEM 连接配置：环境变量 `MIZAR_HMEM_API_URL` / `MIZAR_HMEM_API_KEY` / `MIZAR_HMEM_NAMESPACE`，或 `/mem config set apiUrl http://localhost:8000`。
+HMEM 连接配置：环境变量 `MIZAR_HMEM_API_URL` / `MIZAR_HMEM_API_KEY` / `MIZAR_HMEM_NAMESPACE`，或 `/mem config set apiUrl <实际服务地址>`（插件默认 `http://localhost:8000` 仅作占位，请按你的 HMEM 实例填写，如真机 8091）。
 
 ### 5. 技能系统
 SKILL.md 纯文本技能，支持索引注入（缓存友好）、分类目录、使用统计与 `skill_manage` 自动沉淀。
@@ -112,7 +112,7 @@ SKILL.md 纯文本技能，支持索引注入（缓存友好）、分类目录�
 - **分类目录**：`~/.mizar/skills/<category>/<name>/SKILL.md`，分类取父目录名；创建时传 `category`，读写支持简写
 - **内置技能 `mizar-config`**：`~/.mizar/` 配置地图与字段表、命令行开关、斜杠命令、环境变量与迁移配方，随启动释放。功能有较大变动时需同步更新该技能，`skill_config_drift_test.go` 会校验字段一致性
 
-### 6. Server 模式（持久运行 + 三种接入协议）
+### 6. Server 模式（持久运行 + 多种接入方式）
 ```bash
 ./mizar --serve --addr :3003 --token your-token \
   --base-url http://127.0.0.1:3002/v1 --model deepseek-flash
@@ -146,7 +146,7 @@ mizar -gw-probe    # 自检：凭据 / 机器人身份 / 长连接
 ### 7. 会话记忆
 - 按工作目录自动恢复/创建会话（path-scoped），JSONL 持久化，每条消息带毫秒时间戳
 - 退出时记账到 `~/.mizar/sessions/last-session.json`，`mizar -c` 续接全局最后一次会话
-- **时间感知**：每轮注入准确当前时间；距上一条消息超过 1 小时时插入时间提示，避免把隔天续接当成连续对话
+- **时间感知**：会话消息自带毫秒时间戳；默认由上游璇玑网关（`InjectTimeLine`）注入当前时间与隔天续接提示（客户端为保护前缀缓存不再逐轮注入）。另有可选内置插件 `time_context.ts`（默认禁用，`/plugins enable time_context` 开启）定期往 volatile 层注入时间
 - **会话压缩与自愈**：接近窗口上限时自动压缩为结构化摘要并落盘（原始对话不丢）；上下文超限时按模型专属窗口逐级强制压缩 → 硬截断 → 递进裁剪，结果落盘
 - **直连对话 `/chat`**：零注入（无 system/工具/技能/历史）直接问模型，纯旁路
 - **本地命令 `!`**：输入以 `!` 开头直接执行 shell 命令，命令与输出纳入会话历史
@@ -182,7 +182,7 @@ chmod +x mizar
 # 启动后常用命令
   # /provider add <名> <url> [key] [model]  收藏供应商；/provider use <名> 切换
   # /model <name>                   切换模型（自动列出可用模型）
-  # /think <level>                  思考等级（auto/off/low/medium/high）
+  # /think <level>                  思考等级（auto/off/low/medium/high/xhigh/max/cycle）
   # /config                         查看配置（max_steps / context_window / user_agent）
   # /mcp list|add|scan|import|test|reload    MCP server 管理
   # /templates / /template           prompt 模板列表与展开
@@ -273,9 +273,10 @@ mizar/
 | `Makefile` 的 `VERSION`（发布包命名） | `sed` 从 `main.go` 解析 | ❌ 自动 |
 | `/web/api/version`、`/web/api/me` | `server.cfg.Version` | ❌ 自动 |
 | 本 README 顶部版本与徽章 | — | ✅ 需手改 |
+| `index.html` 顶部版本号与快速开始下载链接 | — | ✅ 需手改 |
 | `docs/changelog.md` 版本标题 | — | ✅ 需手改 |
 
-> ⚠️ 发版三步：① 改 `main.go` ② `docs/changelog.md` 顶部新增版本段 ③ 同步本 README 顶部两行。
+> ⚠️ 发版四步：① 改 `main.go` ② `docs/changelog.md` 顶部新增版本段 ③ 同步本 README 顶部两行 ④ 同步 `index.html` 顶部版本号与下载链接。
 
 ### 发版：推一个 tag 就出包（GitHub Actions 自动编译）
 ```bash

@@ -1,5 +1,7 @@
 # Mizar 能力差距分析：vs Pi Agent / CodeBuddy
 
+> ⚠️ **历史快照（2026-11-14 ~ 11-15）**：本文为当时的能力审计记录，部分结论已被后续版本推翻（如 per-subagent token 计量、权限门禁延伸到子任务、飞书 IM 网关、会话全文搜索、技能图谱等）。**现行能力以 `README.md` 与 `docs/changelog.md` 为准**，文中相关条目已就地标注更新。
+
 > 撰写日期：2026-11-14（同日更新：并入 v0.8.7/v0.8.8 子任务机制改动后的现状核对）
 > 2026-11-15 晚更新：交付 C-7/C-8/C-9/P-5/P-6/P-7（结构化记忆、worktree 隔离、延迟工具加载、项目信任、HTML 导出、图片读取）
 > 2026-11-15 晚更新：交付 C-7 结构化记忆（internal/memory 四分类 MEMORY.md 自动注入 + memory 工具/`/memory` 命令）
@@ -17,9 +19,9 @@ Mizar 的子任务机制骨架完整、架构选择正确（子 agent = 独立 `
 
 当前欠缺集中在三个层面：
 
-1. **子任务治理层**：运行中进度流式上报与权限门禁已补齐；剩 per-subagent token/成本计量与 WebUI 前端渲染收尾——CodeBuddy 成熟、Mizar 接近补完
-2. **对 Pi**：分支树会话未移植（扩展事件拦截已补）
-3. **零碎**：per-subagent token/成本计量缺失
+1. **子任务治理层**：运行中进度流式上报、权限门禁、per-subagent token/成本计量均已补齐（见下文 GAP-S2 / GAP-S5）；WebUI 前端渲染细节仍可完善
+2. **对 Pi**：分支树会话未移植（扩展事件拦截与 `/fork` 简化版已补）
+3. **零碎**：per-subagent token/成本计量已交付（见 GAP-S5，此条旧述仅作历史记录）
 
 > 2026-11-14 晚补充：并发实测暴露并已修复两类问题——模型把工具参数包一层 `{"args":...}` 导致 `get_subagent: id required`（四个委派工具已加宽容剥壳，`unwrapArgsJSON`）；win32api 插件 sleep 走 powershell.exe 在 Linux 上 exit 127（根因是 `host.Sleep` 从未赋值，原生 `sleep(ms)` 宿主函数一直没注册，已补上）。同日交付：todo 依赖（blocked_by + 自动解锁，C-2）、`/subagents` 内部命令。
 
@@ -59,13 +61,9 @@ v0.8.8 已让 `role` 生效（行为边界注入，见 1.1）；只读角色工�
 - **派发入口**：delegate_task 描述自动追加「可用自定义子代理类型」清单（启动加载后构建）；未知 role 仍归 leaf
 - 句柄新增 `Role` 字段（get_subagent / /subagents「角色:」行可见）
 
-#### 🟡 GAP-S2：权限门禁不延伸到子任务（~80 行）
+#### ✅ GAP-S2：权限门禁（已实现，PermissionMode；含子任务）
 
-主循环有 plan 审批、`ask_user_question` 确认、goal gate；但子 agent 拿到全量工具（bash/edit/write）**不带任何审批**——`delegate_task` 描述里只对 explore/review 摘除了写类工具，leaf/implement 与 bash 侧仍是直通。
-
-**引入方案**：`SubagentConfig` 增加 `PermissionFn func(tool, args string) bool`，由 main.go 注入与主循环一致的审批逻辑；GAP-S1 的工具白名单本身也是一层软权限，两者叠加。
-
-#### ✅ GAP-S2：权限门禁（已实现，PermissionMode）
+> 旧方案段落「GAP-S2：权限门禁不延伸到子任务 / `PermissionFn`」已作废，保留下方实现记录为唯一事实源。
 
 对齐 Claude Code PermissionMode，主代理与子代理共用同一 `PermissionGate` 实例（internal/agent/permission.go）：
 
@@ -192,7 +190,7 @@ model: 主模型    # 可省略，继承父级
 照抄技能渐进披露（SkillInjectMode: index）思路，`internal/agent/tool_index.go`（2026-11-15）：
 
 - **开关**：`config.json tool_inject_mode`（默认 index；显式 `full` 才全量注入）。
-- **index 模式**：`ActiveTools()` 发给 LLM 的 tools 清单只含**核心工具**（bash/read/write/edit/grep/find/ls/respond/todo/ask_user_question/skill/委派系列/tool_search）+ **本会话已通过 tool_search 加载的工具**；被推迟的工具在系统提示里只列名称+一句话描述（静态索引，缓存友好）。
+- **index 模式**：`ActiveTools()` 发给 LLM 的 tools 清单只含**核心工具**（bash/read/write/edit/grep/find/ls/respond/todo/ask_user_question/skill/skill_search/委派系列/tool_search）+ **本会话已通过 tool_search 加载的工具**；被推迟的工具在系统提示里只列名称+一句话描述（静态索引，缓存友好）。
 - **tool_search 工具**：按 `names`（精确）或 `query` 加载；query 走 **BM25**（`tool_bm25.go`：tf 饱和 + 长度归一化 + IDF，CJK unigram+bigram / ASCII 整词，名称 token 3 倍 tf），一个都没命中才回退旧的子串打分。加载后本会话保持可用，下一轮即可调用。
 - **索引段隐藏 0 次使用的工具**（2026-12-17）：`a.ToolUses`（main.go 接 `stats.UsesSnapshot`，即 skill_stats.json 的累计次数）里从没被调过的长尾工具不进索引段，只留一行「另有 N 个未列出，用 tool_search 一样能搜到」。实测 51/86 个延迟工具属此列 → 索引段 11512 → 9061 字节（省 73%）。隐藏集合**首次渲染时冻结**（字节稳定，不逐轮抖），统计表为空时不隐藏。
 - **per-session 已加载集合**：`toolIndex` 随 Agent 实例隔离（Clone 继承注入模式但不继承加载集合），Web 多会话互不串台。
@@ -203,7 +201,7 @@ model: 主模型    # 可省略，继承父级
 内网/私有化不等于免审批：bash 的 `rm -rf`、edit 生产配置仍需要闸门。方案：
 
 - `PermissionMode`: default（危险工具需确认）/ acceptEdits（edit/write 放行）/ plan（只读工具放行）/ auto
-- 落点在 `plugins.Manager.Call` 前 + Agent 循环 tool 执行前，一次实现主/子代理同时受益（子代理经 GAP-S2 的 PermissionFn 继承）
+- 落点在 `plugins.Manager.Call` 前 + Agent 循环 tool 执行前，一次实现主/子代理同时受益（子代理经 GAP-S2 与主代理共享同一 `PermissionGate` 实例，非旧方案的 PermissionFn）
 
 ---
 
@@ -229,7 +227,7 @@ Hermes Agent（Nous Research，191k 行 Python，22 个消息平台）与 Mizar 
 | H-3 | ~~memory 字符预算分类型~~ ⛔ 已放弃 | hermes MEMORY.md 2200 字符 / USER.md 1375 字符硬上限 + 冻结快照；Mizar 现有 8000 字节/200 条上限已够用，按类型细分预算收益低而复杂度上升（多组阈值+超限策略）。**2026-11-15 决定不做**，如未来记忆条目真的膨胀到影响上下文再重评估 | 不做 |
 | H-7 | ~~技能图谱 + 反思~~ ✅ 已交付 | `internal/learninggraph`（技能/记忆节点 + related_skills 边 + 词法重叠边 + 密度统计）+ `internal/reflect`（孤岛技能/高频工具/记忆脱节/低使用率 四类洞察）+ `/learn graph｜reflect｜json` | 已完成 |
 
-**明确不学**：消息平台网关（22 平台 = 22 份维护）、**自研浏览器内核**/TTS/ASR/computer_use（用 MCP 或复用客户机既有浏览器）、serverless 后端（modal/daytona，与离线定位冲突）。
+**明确不学**：其余 21 个消息平台网关（22 平台 = 22 份维护；已单独内置飞书长连接网关 `internal/gateway`）、**自研浏览器内核**/TTS/ASR/computer_use（用 MCP 或复用客户机既有浏览器）、serverless 后端（modal/daytona，与离线定位冲突）。
 
 > 2026-11-30 注：浏览器能力已以「零依赖 CDP 复用本机浏览器」形式交付（`browser_use` 插件），
 > 仍未自研内核/渲染引擎，故不违背上述原则；TTS/ASR/computer_use 仍走 MCP 外挂。
