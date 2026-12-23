@@ -324,7 +324,7 @@ func (m *Manager) RenderIndex() string {
 		return ""
 	}
 	var sb strings.Builder
-	sb.WriteString("\n## 可用技能\n下面列出的技能提供特定任务的专业指令。任务匹配其描述时，用 read 工具读取路径对应的文件来加载完整指令。\n")
+	sb.WriteString("\n## 可用技能\n下面列出的技能提供特定任务的专业指令。任务匹配其描述时，用 `skill {\"name\": \"技能名\"}` 按名加载完整指令（或 read 路径对应的文件）。\n")
 	for _, s := range all {
 		sb.WriteString("- ")
 		if s.Category != "" {

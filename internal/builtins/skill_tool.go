@@ -1,6 +1,7 @@
 package builtins
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -41,9 +42,24 @@ func skillIsDisabled(name string) bool {
 func toolSkill(dir string) plugins.Tool {
 	return plugins.Tool{
 		Name:        "skill",
-		Description: "Load the full body of a registered skill by name. Use this when you need the detailed instructions of a skill rather than just its summary. Skills are discovered automatically from skills/ directories and injected into system prompt as catalog entries.",
+		Description: "Load the full body of a registered skill by name. Use this when you need the detailed instructions of a skill rather than just its summary. Skills are discovered automatically from skills/ directories and injected into system prompt as catalog entries. Args: {name: string 技能名，如 project-feihe}",
 		Run: func(args string) (string, error) {
+			// 原生 function calling 传的是 JSON 对象 {"name":"..."}；文本协议与
+			// `mizar -tool` 仍可能传裸技能名，两种形态都要兼容。
 			name := strings.TrimSpace(args)
+			if strings.HasPrefix(name, "{") {
+				var p struct {
+					Name  string `json:"name"`
+					Skill string `json:"skill"`
+				}
+				if err := json.Unmarshal([]byte(name), &p); err != nil {
+					return "", fmt.Errorf("skill: 参数解析失败: %w", err)
+				}
+				name = strings.TrimSpace(p.Name)
+				if name == "" {
+					name = strings.TrimSpace(p.Skill)
+				}
+			}
 			if name == "" {
 				return "", fmt.Errorf("skill: name required")
 			}
@@ -55,7 +71,7 @@ func toolSkill(dir string) plugins.Tool {
 			// 从技能目录查找：先找精确匹配，再忽略大小写
 			file := findSkillFile(dir, name)
 			if file == "" {
-				return "", fmt.Errorf("skill %q not found in %s (check /reload to refresh)", name, dir)
+				return "", fmt.Errorf("skill %q not found in %s (check /reload to refresh; 用法: skill {\"name\": \"project-feihe\"})", name, dir)
 			}
 			body, err := os.ReadFile(filepath.Join(dir, file))
 			if err != nil {

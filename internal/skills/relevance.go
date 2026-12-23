@@ -349,7 +349,7 @@ func (m *Manager) RenderRelevant(task string, opt RelevanceOptions) string {
 	}
 	var sb strings.Builder
 	sb.WriteString("\n## 可用技能\n")
-	sb.WriteString("下面是与当前任务最相关的技能。任务匹配其描述时，用 read 工具读取路径对应的文件加载完整指令；")
+	sb.WriteString("下面是与当前任务最相关的技能。任务匹配其描述时，用 `skill {\"name\": \"技能名\"}` 按名加载完整指令（或 read 路径对应的文件）；")
 	sb.WriteString("需要其它技能时用 `skill_search {\"query\": \"关键词\"}` 检索（全部技能：`/skills`）。\n")
 	for _, sk := range picked {
 		sb.WriteString("- ")
