@@ -1390,6 +1390,7 @@ func extractAssistantText(reply string) string {
 func DelegateTool(sm *SubagentManager) plugins.Tool {
 	desc := "分派子代理并行处理子任务。复杂任务可一次派多个：{\"tasks\":[{\"goal\":\"子任务1\",\"context\":\"背景\"},{\"goal\":\"子任务2\"}]}；" +
 		"单个用 {\"goal\":\"...\",\"context\":\"...\",\"max_steps\":30}。异步返回句柄 id，用 get_subagent 查结果，list_subagents 看全部，运行中可用 steer_subagent 纠偏。" +
+		"Args: {goal?: string 单任务目标, tasks?: array 批量任务数组(直接传数组，不要序列化成字符串), action?: string await|continue, id?: string, message?: string 续跑指令}。" +
 		"role 五选一：leaf(默认，独立执行)、implement(动手实现)、explore(只读调研)、plan(只读出实施方案)、review(只读审查)；explore/plan/review 的写类工具(edit/write)被强制摘除，只出结论。" +
 		"有先后依赖的子任务先记 todo（action=add, blocked_by），完成回灌会自动解锁后继；tasks[] 里只放互相独立的。上下文与主对话隔离。" +
 		"大结果（代码/报告/长章节）优先落盘到文件，回传只给路径+摘要，避免失真与烧 token。" +
@@ -1443,6 +1444,67 @@ func DelegateTool(sm *SubagentManager) plugins.Tool {
 					return fmt.Sprintf(`{"error": %q}`, err.Error()), err
 				}
 				return marshalHandles(sm, handles), nil
+			}
+			// 模型常把 tasks 数组序列化成 JSON 字符串（{"tasks":"[{...}]"}），
+			// 或把 goal 写成单个对象的 JSON 字符串。解一次再走正常分支，
+			// 避免整轮报 "{goal} or {tasks:[]} required" 后原样重试。
+			if strings.HasPrefix(trimmed, "{") {
+				var raw map[string]json.RawMessage
+				if json.Unmarshal([]byte(args), &raw) == nil {
+					var fixed bool
+					if t, ok := raw["tasks"]; ok && len(t) > 0 && (t[0] == '"' || t[0] == '{') {
+						var s string
+						if t[0] == '"' && json.Unmarshal(t, &s) == nil {
+							var tasks []SubagentLaunchRequest
+							if json.Unmarshal([]byte(s), &tasks) == nil && len(tasks) > 0 {
+								batch.Tasks = tasks
+								fixed = true
+							} else {
+								var one SubagentLaunchRequest
+								if json.Unmarshal([]byte(s), &one) == nil && one.Goal != "" {
+									batch.Tasks = []SubagentLaunchRequest{one}
+									fixed = true
+								}
+							}
+						} else {
+							var one SubagentLaunchRequest
+							if json.Unmarshal(t, &one) == nil && one.Goal != "" {
+								batch.Tasks = []SubagentLaunchRequest{one}
+								fixed = true
+							} else {
+								var tasks []SubagentLaunchRequest
+								if json.Unmarshal(t, &tasks) == nil && len(tasks) > 0 {
+									batch.Tasks = tasks
+									fixed = true
+								}
+							}
+						}
+						if fixed {
+							handles, err := sm.LaunchBatch(batch.Tasks, 1)
+							if err != nil {
+								return fmt.Sprintf(`{"error": %q}`, err.Error()), err
+							}
+							return marshalHandles(sm, handles), nil
+						}
+					}
+					if g, ok := raw["goal"]; ok && len(g) > 0 && g[0] == '"' {
+						var s string
+						if json.Unmarshal(g, &s) == nil && strings.HasPrefix(strings.TrimSpace(s), "{") {
+							var inner SubagentLaunchRequest
+							if json.Unmarshal([]byte(s), &inner) == nil && inner.Goal != "" {
+								single = inner
+								fixed = true
+							}
+						}
+					}
+					if fixed && single.Goal != "" {
+						h, err := sm.Launch(single)
+						if err != nil {
+							return fmt.Sprintf(`{"error": %q}`, err.Error()), err
+						}
+						return marshalHandles(sm, []*SubagentHandle{h}), nil
+					}
+				}
 			}
 			if err := json.Unmarshal([]byte(args), &single); err != nil || single.Goal == "" {
 				return `{"error": "goal required (or tasks[])"}`, fmt.Errorf("delegate_task: {goal} or {tasks:[]} required")

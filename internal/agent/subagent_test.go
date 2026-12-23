@@ -730,6 +730,30 @@ func TestDelegateTool_UnwrapArgsShell(t *testing.T) {
 	}
 }
 
+// 实测模型有时把 tasks 数组序列化成 JSON 字符串，或把 goal 写成内层 JSON 字符串。
+// 工具应宽容解一层，而不是报 "{goal} or {tasks:[]} required"。
+func TestDelegateTool_StringifiedTasksAndGoal(t *testing.T) {
+	llm := &scriptedLLM{script: []string{`{"action":"reply","text":"ok"}`}}
+	sm := newTestManager(llm, nil)
+	tool := DelegateTool(sm)
+
+	cases := []struct {
+		name string
+		args string
+		want string
+	}{
+		{"tasks string", `{"tasks":"[{\"goal\":\"字符串数组里的任务A\"},{\"goal\":\"字符串数组里的任务B\"}]"}`, "字符串数组里的任务A"},
+		{"tasks object string", `{"tasks":"{\"goal\":\"字符串对象里的任务\"}"}`, "字符串对象里的任务"},
+		{"goal string", `{"goal":"{\"goal\":\"字符串目标里的任务\"}"}`, "字符串目标里的任务"},
+	}
+	for _, c := range cases {
+		out, err := tool.Run(c.args)
+		if err != nil || !strings.Contains(out, c.want) {
+			t.Fatalf("%s: 期望含 %q，out=%q err=%v", c.name, c.want, out, err)
+		}
+	}
+}
+
 // ============================================================================
 // GAP-S3：运行中进度上报（OnStep → 句柄 Progress → get_subagent //subagents）
 // ============================================================================
