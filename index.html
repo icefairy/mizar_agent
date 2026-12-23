@@ -110,7 +110,7 @@
 <body>
   <div class="container">
     <header>
-      <div class="badge">AGPL v3</div><div class="badge">v0.8.31</div>
+      <div class="badge">AGPL v3</div><div class="badge">v1.0.0</div>
       <h1>开阳 <span>Mizar</span></h1>
       <div class="tagline">北斗第六星 · 双星系统 —— 主星与辅星，互为陪伴，缺一不可。</div>
       <div class="stars">⭐ 极简 · 零依赖 · 单文件 · 可自举 AI Agent 框架</div>
@@ -127,31 +127,26 @@
       <div class="grid cols-3">
         <div class="card"><h3>🚀 单个静态二进制</h3><p>内嵌 Zig 工具链，未压缩约 120~170MB，GitHub Release 提供 xz 预编译包；无运行时依赖，无需 npm / Python / Docker，拷一个文件到目标机器即可运行。</p></div>
         <div class="card"><h3>🧩 TS/JS 插件热重载</h3><p>内嵌 esbuild 编译 TS，JS 免编译直跑 goja，修改即生效，无需重启。</p></div>
-        <div class="card"><h3>📄 SKILL.md 技能</h3><p>纯文本技能文件，兼容 Anthropic/Hermes 生态；支持子目录布局 <code>&lt;name&gt;/SKILL.md</code>（可携带 references/ 等附属文件），frontmatter 解析后按需注入上下文。</p></div>
-        <div class="card"><h3>🔌 MCP 协议</h3><p>接入任意语言实现的 MCP 服务器，工具生态不再受限。</p></div>
-        <div class="card"><h3>🖥️ 交互式 TUI</h3><p>基于 tview，支持鼠标滚动、多行编辑、Tab 补全、流式输出与等待进度指示。</p></div>
-        <div class="card"><h3>🌐 Server 模式</h3><p>持久运行，提供 OpenAI 兼容 / JSON-RPC 2.0 / WebSocket 三种接入方式，另含浏览器 Web UI 与管理接口。API 详见 <a href="docs/api.md">docs/api.md</a>。</p></div>
-        <div class="card"><h3>🖥️ Web UI</h3><p>内嵌式浏览器界面：多会话管理、模型/参数设置、流式输出、暗黑主题、完整 Markdown 渲染（表格/代码块/任务列表）；Agent 过程默认折叠分组，回复一目了然。</p></div>
-        <div class="card"><h3>📦 内置插件与技能</h3><p>常用插件（数据库增删改查、图片识别）与技能（交接、记忆、数据库）随二进制发布，首次运行自动释放到 <code>~/.mizar</code>，只补缺不覆盖。</p></div>
+        <div class="card"><h3>📄 SKILL.md 技能</h3><p>纯文本技能文件，兼容 Anthropic/Hermes 生态；支持分类目录与索引注入，正文按需加载，缓存友好。</p></div>
+        <div class="card"><h3>🔌 MCP 协议</h3><p>接入任意语言实现的 MCP 服务器；支持 OAuth 自动授权与原生 <code>mcp_call</code> / <code>mcp_tools</code>，接入一个 server = 改一次 <code>mcp.json</code>。</p></div>
+        <div class="card"><h3>🖥️ 交互式 TUI</h3><p>基于 tview，支持鼠标滚动与拖选即复制、状态栏（项目/git/会话/模型/上下文/缓存命中）、多行编辑与 Tab 补全、流式输出、中断/排队消息与跨平台 shell 自适应。</p></div>
+        <div class="card"><h3>🌐 Server 模式</h3><p>持久运行，提供 OpenAI 兼容 / JSON-RPC 2.0 / WebSocket / 插件 REST 与浏览器 Web UI。API 详见 <a href="docs/api.md">docs/api.md</a>。</p></div>
+        <div class="card"><h3>🖥️ Web UI</h3><p>内嵌式浏览器界面：多会话管理、模型/参数设置、流式输出、暗黑主题、完整 Markdown 渲染；<code>ask_user_question</code> 弹窗作答、等待期间消息可见、<code>/stop</code> 一键停止。</p></div>
+        <div class="card"><h3>💬 IM 网关（飞书）</h3><p>飞书长连接（WSS），无需公网回调与验签解密；<code>mizar -gw-scan</code> 扫码建应用即用，会话与 CLI 同历史，支持运行中实时纠正。详见 <a href="docs/im-gateway.md">docs/im-gateway.md</a>。</p></div>
+        <div class="card"><h3>⚡ v1.0.0 用户现场自演化</h3><p>统一 hook 总线 + TS 策略层：Go 守不变量与执行，TS 出策略与建议；<code>/policy</code> 命令族支持遥测、影子评估、达标 promote 与回滚，强环境相关策略现场改 <code>.ts</code> 即热生效。详见 <a href="docs/ts-branch-capabilities.md">docs/ts-branch-capabilities.md</a>。</p></div>
+        <div class="card"><h3>📦 内置插件与技能</h3><p>常用插件（数据库、浏览器自动化、图片识别、技能市场、时间感知）与技能（交接、记忆、数据库、mizar-config）随二进制发布，首次运行自动释放到 <code>~/.mizar</code>，只补缺不覆盖。</p></div>
         <div class="card"><h3>⏱️ 时间感知</h3><p>会话消息自带时间戳；每轮注入当前实时时间，隔超 1 小时再续接时显式提示「已过去多久」，模型不再把隔天对话当成刚聊完，自动重新核实文件/进程状态。</p></div>
-        <div class="card"><h3>🛡️ 上下文自愈</h3><p>窗口配大了不必删会话：撞上 400 超限后按 <strong>10% → 20% → 40% → 60%</strong> 递进裁剪并自动重试，优先剔除超大工具结果、再从最老的消息开始丢，<code>system</code> 与最新消息永远保留；裁剪结果<strong>落盘</strong>，退出再进不会重撞。</p></div>
-        <div class="card"><h3>🔄 版本检查 <code>/checkupdate</code></h3><p>一条命令读取主页最新版本与更新内容，与当前版本比对：发现新版、已是最新、本地版更新，三种情况都给出明确结论。<strong>只提醒不自动更新</strong>，升级与否由你决定；网络不通也只会友好提示，不打扰使用。</p></div>
+        <div class="card"><h3>🛡️ 上下文压缩与自愈</h3><p>接近窗口上限时自动压缩为结构化摘要并落盘；撞上超限后按模型专属窗口逐级强制压缩 → 硬截断 → 递进裁剪，优先剔除超大工具结果、<code>system</code> 与最新消息永远保留，结果落盘不重撞。</p></div>
         <div class="card"><h3>💬 直连对话 <code>/chat</code></h3><p>不注入任何提示词——系统提示、工具、技能、会话历史全部跳过，只把一句话直接发给当前模型（沿用当前思考等级）。纯旁路不落盘，适合临时问答与对照「无提示词」下的原始回答。</p></div>
-        <div class="card"><h3>⚙️ 配置热改 <code>/config</code></h3><p>不重启、不改文件：<code>max_steps</code> / <code>context_window</code> / <code>user_agent</code> 一条命令立即生效并持久化到 <code>~/.mizar/config.json</code>。User-Agent 可自定义（支持含空格），全路径覆盖所有出站请求，便于网关/厂商侧识别客户端。</p></div>
-        <div class="card"><h3>🔍 诊断日志</h3><p>关键事件落盘 <code>~/.mizar/logs</code>（TUI/Agent/LLM/panic），三步定位「任务莫名中止/卡死」：看 RUN 边界、ESC 取消、finish_reason。</p></div>
-        <div class="card"><h3>🛠️ 内嵌 Zig 工具链 <code>/zig</code></h3><p>官方 Zig 归档 <code>go:embed</code> 内嵌，<code>/zig init</code> 释放到 <code>~/.cache/mizar/zig/&lt;平台&gt;/</code>。<strong>目标机没有编译器也能现场编 C/Zig</strong>（<code>zig cc</code> 就是 C 编译器，自带各版本 glibc stub），产物是独立二进制，由 <code>bash</code> 以 <code>exec</code> 运行——<strong>不涉及 cgo，纯静态单文件部署模型不变</strong>。每个发布二进制<strong>只嵌自己那份架构</strong>（amd64 / arm64 / windows），不多背 50MB；只释放到用户缓存，<strong>绝不写 <code>/usr/local/bin</code>、不建系统软链接</strong>。</p></div>
-        <div class="card"><h3>🧠 结构化长期记忆 <code>/memory</code></h3><p>对齐 CodeBuddy 的 MEMORY.md：<code>~/.mizar/memory/MEMORY.md</code> 四分类（user / feedback / project / reference），一行一条事实，<strong>每会话自动注入系统提示</strong>。用 <code>memory</code> 工具或 <code>/memory</code> 命令写入后当轮即生效（上限 200 条 / 8000 字节，超限截断）。与记忆插件（HMEM 语义检索）分工互补——这里面是「小而精、必见」的偏好与约定。</p></div>
-        <div class="card"><h3>🌿 git worktree 隔离</h3><p><code>worktree_create</code> / <code>worktree_leave</code> / <code>worktree_list</code> 三工具，全走 git 官方命令：为实验性改动建独立工作树，失败可整体丢弃、<strong>不污染主工作区、不自动 merge</strong>。配 <code>delegate_task</code> 的 <code>working_dir</code> <strong>真正锚定</strong>子代理的 bash/read/write/grep/find/ls（此前只写提示锚点、隔离形同虚设）。</p></div>
-        <div class="card"><h3>🪶 延迟工具加载 <code>tool_search</code></h3><p><code>tool_inject_mode=index</code> 时，系统提示与 tools 清单只含核心工具，其余只列「名称 + 一句话描述」的静态索引（缓存友好）；模型需要时 <code>tool_search {"names":[...]}</code> 或 <code>{"query":"..."}</code> 按需加载，会话内保持可用。几十个长尾工具不再每次请求都占满上下文。</p></div>
-        <div class="card"><h3>🔐 项目信任 <code>/trust</code></h3><p>克隆仓库可借 <code>AGENTS.md</code> / <code>.cursorrules</code> / <code>USER.md</code> / <code>.mizar/prompts</code> 注入任意指令。首次进入含项目级资源的目录<strong>询问一次</strong>是否信任（记录在 <code>project_trust.json</code>，非交互环境按拒绝处理不阻塞）；未信任直接跳过注入，全局 <code>~/.mizar</code> 文件始终可信。</p></div>
-        <div class="card"><h3>📤 会话导出 HTML <code>-export</code></h3><p>把整段会话导出成<strong>单文件自包含 HTML</strong>：内联 CSS、无外部 JS/CDN（内网离线可看），用户/助手/工具/摘要分区，工具调用与结果折叠为 <code>&lt;details&gt;</code>，代码块极简关键字高亮，全部文本 HTML 转义防 XSS。<code>mizar -export -session &lt;id&gt;</code> / <code>-export -c</code> / <code>/export</code>。</p></div>
-        <div class="card"><h3>🖼️ 图片读取（多模态）</h3><p><code>config image_read=true</code> 时，<code>read</code> 遇图片文件（png/jpg/jpeg/gif/webp/bmp，≤8MB）不再走文本，而是作为<strong>视觉附件</strong>随下一条消息发送（LLM 编码为 OpenAI 多模态 <code>content</code> 数组，<code>data:</code> URI）。默认关闭，需多模态网关；单轮上限 8 张。</p></div>
-        <div class="card"><h3>🛡️ 权限门禁四模式</h3><p>对齐 Claude Code PermissionMode：<code>auto</code>（出厂默认，零破坏）/ <code>default</code>（只读放行，写类+bash 危险命令确认）/ <code>acceptEdits</code>（写类放行，仅危险命令确认）/ <code>plan</code>（只读放行，写类拒绝）。bash 走命令级危险匹配（rm -rf、mkfs、curl|sh 等），主代理与子代理共用同一门禁；<code>/permission</code> 切换并持久化。</p></div>
-        <div class="card"><h3>🧵 子任务治理</h3><p>子代理并行委派 + 运行中进度推送（TUI 状态栏 + WebUI <code>/ws</code>）、句柄随会话<strong>落盘回放</strong>（跨重启可查结论）、per-subagent token 计量、只读角色工具层强制摘写、用户自定义子代理类型（<code>~/.mizar/agents/*.md</code>）、<code>/fork</code> 会话分支与用户级 hooks（<code>config.json hooks</code>）。</p></div>
-        <div class="card"><h3>🧭 学习闭环：技能图谱 + 反思 <code>/learn</code></h3><p>把「学到的东西」变成看得见的图谱（对齐 Hermes learning graph）：技能为节点（带使用次数/分类/创建者）、<code>related_skills</code> 为显式边、结构化记忆为记忆节点，记忆↔技能用<strong>中英混合 2-gram 词法重叠</strong>连边（阈值 ≥2 分，滤单字噪声）。<code>/learn reflect</code> 给出可执行洞察：孤岛技能 / 高频工具该沉淀 / 记忆与技能脱节 / 大量技能从未使用。还有 <code>/learn json</code> 供前端消费。</p></div>
-        <div class="card"><h3>🔎 会话全文搜索 <code>session_search</code></h3><p>跨全部历史会话按内容检索（此前只能 <code>/sessions</code> 看列表再手 grep 文件）。<strong>SQLite FTS5 增量索引</strong>（<code>tokenize=trigram</code>，中文英文子串都能命中），按文件字节偏移只索引新增行、删除会话自动清索引；短词（&lt;3 字符）自动退化 LIKE。四模式：<code>{query}</code> 搜索 / <code>{session_id,seq}</code> 上下文 / <code>{session_id}</code> 整段 / <code>{}</code> 列表。<code>/search</code> 命令同源。</p></div>
-        <div class="card"><h3>📚 项目技能沉淀</h3><p>和某个项目聊过之后，后台复盘会把<strong>该项目相关内容</strong>沉淀成一条技能（写进全局技能库 <code>~/.mizar/skills/project-&lt;名&gt;/</code>，不写项目目录）。下次同项目开工，这条技能一加载即恢复相关记忆。<strong>增量更新</strong>：复盘先读该技能现有内容再合并（已存在走 update_skill 不丢旧内容），用户手写内容绝不被覆盖；只记项目用途/结构/构建命令/约定/踩过的坑，不记流水账。写入后自动重载索引，当轮即生效。</p></div>
-        <div class="card"><h3>📌 待办压缩后重注入</h3><p>上下文压缩会把 <code>todo</code> 历史结果摘要掉，模型随即「忘记」还有多少事没做完（表现为说「已完成」或重复开工）。现在压缩成功后立刻把<strong>未完成待办</strong>重新注入消息流（只注 pending，完成项不注以免重做），对齐 Hermes 的 <code>format_for_injection</code>。</p></div>
+        <div class="card"><h3>⌨️ 本地命令 <code>!</code> 与 <code>mizar -tool</code></h3><p>输入框以 <code>!</code> 开头直接执行 shell，命令与输出纳入会话历史；<code>mizar -tool</code> 可在命令行单次调用内置工具，stdout 只有结果本身，可写进 bash 循环把 N 轮工具往返折叠成一轮。</p></div>
+        <div class="card"><h3>🛠️ 内嵌 Zig 工具链 <code>/zig</code></h3><p>官方 Zig 归档 <code>go:embed</code> 内嵌，<code>/zig init</code> 释放到 <code>~/.cache/mizar/zig/&lt;平台&gt;/</code>。<strong>目标机没有编译器也能现场编 C/Zig</strong>，产物是独立二进制由 <code>bash</code> 以 <code>exec</code> 运行——不涉及 cgo，纯静态单文件部署模型不变；每个发布二进制只嵌自己那份架构，不写 <code>/usr/local/bin</code>。</p></div>
+        <div class="card"><h3>🧠 结构化长期记忆 <code>/memory</code></h3><p><code>~/.mizar/memory/MEMORY.md</code> 四分类（user / feedback / project / reference）事实清单，一行一条，<strong>每会话自动注入系统提示</strong>，写入即生效；另有本地 SQLite / HMEM 服务端两种记忆插件二选一。</p></div>
+        <div class="card"><h3>🌿 git worktree 隔离</h3><p><code>worktree_create</code> / <code>worktree_leave</code> / <code>worktree_list</code> 全走 git 官方命令：为实验性改动建独立工作树，失败可整体丢弃、不自动 merge；<code>delegate_task.working_dir</code> 真正锚定子代理工具路径。</p></div>
+        <div class="card"><h3>🪶 延迟工具加载 <code>tool_search</code></h3><p><code>tool_inject_mode=index</code>（默认）时，系统提示与 tools 清单只含核心工具，其余按需用 BM25 检索加载；几十个长尾工具不再每次请求都占满上下文。</p></div>
+        <div class="card"><h3>🛡️ 权限门禁与项目信任</h3><p><code>/permission</code> 四模式（auto/default/acceptEdits/plan）控制写类与危险命令；首次进入含项目级 <code>AGENTS.md</code> 等资源的目录询问一次是否信任（<code>/trust</code>），防克隆仓库提示注入。</p></div>
+        <div class="card"><h3>🔎 会话全文搜索与导出</h3><p><code>session_search</code> / <code>/search</code> 基于 SQLite FTS5 增量索引跨全部历史会话检索；<code>mizar -export</code> / <code>/export</code> 导出单文件自包含 HTML（内联 CSS、无 CDN、工具折叠、XSS 转义），内网离线可看。</p></div>
+        <div class="card"><h3>📚 学习闭环与项目技能沉淀</h3><p><code>/learn graph</code> 技能图谱、<code>/learn reflect</code> 可执行洞察；后台复盘把聊过的项目自动总结成 <code>project-&lt;目录名&gt;</code> 技能，增量更新不覆盖手写内容，下次同项目开工即恢复相关记忆。</p></div>
+        <div class="card"><h3>🧵 子任务治理与多实例</h3><p><code>delegate_task</code> 并行委派（角色隔离 / 进度推送 / 落盘回放 / per-subagent 计量）、<code>/plan</code> 计划模式与 <code>/grill</code> 拷问模式、目标与定时提醒；<code>-profile</code> 同构多实例，各自的模型、飞书机器人、技能与记忆互不干扰。</p></div>
       </div>
     </section>
 
@@ -159,180 +154,29 @@
       <h2>最新动态</h2>
       <div class="grid cols-2">
         <div class="card">
-          <h3>v0.8.31 · edit 工具兼容 Windows CRLF/BOM 文件</h3>
-          <p><strong>对 Windows 文件「读到什么、原样写回」</strong>：模型从 <code>read</code> 复制来的 <code>oldText</code>（LF）此前与 CRLF 文件逐字节匹配不中，<code>edit</code> 报 not found，直接改还会把 BOM/行尾弄坏。现在读取时先记录行尾/BOM 风格并统一为 LF，<code>oldText</code>/<code>newText</code> 同步归一对齐，匹配成功写回时原样还原 CRLF/BOM（不再产生 <code>\r\r\n</code>），精确与模糊（NFKC 归一）两条路径都覆盖。</p>
+          <h3>v1.0.0 · 用户现场自演化（统一 hook 总线 + TS 策略层）</h3>
+          <p>在插件体系之上新增第二条扩展轴线：<strong>Go 守不变量与执行，TS 出策略与建议</strong>。缓存命中率自适应、压缩有效性调优、工具护栏、委派预算等强环境相关策略，可在用户现场改 <code>.ts</code> 热生效，无需发版。</p>
+          <p><code>~/.mizar/extensions/*.ts</code> 里 <code>hook_on(event, cb)</code> 返回值升级为「受控动作 JSON」，经 Go schema 校验后在主循环生效；<code>~/.mizar/policies/*.ts</code> 提供 4 个决策点，<code>/policy metrics</code> 汇总遥测、<code>/policy eval</code> 影子评估、<code>/policy promote</code> 达标才生效、<code>/policy rollback</code> 一键回滚。</p>
         </div>
         <div class="card">
-          <h3>v0.8.28 · profiles 多实例 · 任务书全链路（脚本模式/启用禁用/兜底） · 网关命令与渲染对齐 CLI</h3>
-          <p><strong>多 profile 多实例</strong>：<code>~/.mizar/profiles/&lt;name&gt;/</code> 是与 <code>~/.mizar</code> <strong>同构的一整套</strong>（config / gateway / skills / extensions / memory / sessions / taskbooks / AGENTS.md / SOUL.md），用 <code>-profile &lt;name&gt;</code> 或 <code>MIZAR_PROFILE</code> 选择。同一个二进制跑成多个互不干扰的实例——各自的模型、各自的飞书机器人、各自的技能与记忆；任务书注册到 crontab 时自动带 <code>MIZAR_PROFILE</code>。</p>
-          <p><strong>任务书不再「必须依赖 AI」</strong>：<code>script:</code> 脚本模式（对齐 Hermes cron 的 <code>no_agent</code>，一个 token 都不花；stdout 非空才推、空=静默、非 0 推错误）；<code>fallback_script:</code> 兜底（AI 挂了立刻改跑脚本并告知原因）；启用/禁用开关 <code>-taskbook-enable / -taskbook-disable</code>（一步做完「改 frontmatter + 同步系统调度器」）；<code>notify:</code> 跑完推飞书（不依赖常驻 <code>-gateway</code>）。</p>
-          <p><strong>网关斜杠命令与 CLI 对齐</strong>：<code>/model</code> <code>/think</code> <code>/permission</code> <code>/skills</code> <code>/tasks</code> <code>/memory</code> <code>/search</code> <code>/mcp</code> <code>/config</code> <code>/plan</code> <code>/todos</code> … 原样转交 <code>template.Commands</code>（与 TUI 同一个注册表），新增 <code>/queue</code> <code>/compact</code>；只有破坏网关不变量的（<code>/quit</code> <code>/session</code> <code>/fork</code> <code>/handoff</code> <code>/export</code>…）被拦下并给替代说明。</p>
-          <p><strong>飞书渲染与流式</strong>：Markdown 走 <code>post</code> + <code>md</code> 元素（围栏代码块独立成 row）；段落级流式原地编辑同一条消息（1.2s / 400 字节流、<code>▍</code> 游标、自动补围栏、每条 8 次编辑预算）；「正在处理」表情（Typing → 删除 / 失败 CrossMark）。</p>
-          <p><strong>LLM 流式补洞</strong>：模型用原生 tool_calls 调 <code>respond</code> 作答时正文不在 <code>delta.content</code> 里 → UI/网关收不到增量、整段一次性弹出。新增 <code>respond_stream.go</code> 把 arguments 增量转成协议回复增量，TUI / WebUI / Server / IM 网关全部受益。</p>
-          <p><strong>技能目录递归加载 + 插件版本号</strong>：支持多级分类（<code>mlops/cloud/modal/SKILL.md</code>）、跳过 <code>.archive</code>/<code>node_modules</code>/<code>references</code> 等、跟随目录软链（实测 Hermes dev profile 的 144 个技能全加载）；插件源码前 40 行写 <code>// @version x.y.z</code>，<code>/plugins</code> 显示。</p>
-        </div>
-        <div class="card">
-          <h3>v0.8.27 · IM 网关接飞书 · WebUI 长会话 400 根治 · 摘要请求前缀对齐 · 内置技能 mizar-config</h3>
-          <p><strong>IM 网关</strong>：<code>internal/gateway/</code> 用飞书<strong>长连接</strong>（WSS，不要公网回调、不用验签解密），<code>mizar -gw-scan</code> 扫码建应用并自动自检（<code>-gw-probe</code>）；会话与 CLI 同历史（<code>mizar -session &lt;id&gt;</code> 接着聊）、忙时 steer 不丢消息。</p>
-          <p><strong>WebUI 长会话「发消息没反应」根治</strong>：溢出兜底里的压缩/裁剪只改了本次 Run 的局部 msgs，webStore 历史一字未变 → 下一条又按原样历史重建请求 → 每发一次撞一次 400。新增 <code>Agent.HistoryTrimmed()</code> + <code>persistTrimmedHistory</code> 把裁剪成果回写；并识别上游「模板文案假超限」（<code>100001 tokens &gt; 100000 maximum</code>，N 恒等于 M+1）先原样重试一次。</p>
-          <p><strong>摘要请求前缀对齐</strong>：<code>/compact</code> 一次 54 万 token 的摘要请求 <code>cache_hit=0</code>（0.548 元）而同会话普通请求命中 99%（0.017 元）——摘要请求缺 tools 段 / system / reasoning_effort。三者全对齐后 <strong>0% → 99%</strong>；摘要预算 1500 → 8000，<code>finish_reason=length</code> 改 fail closed。</p>
-          <p><strong>内置技能 <code>mizar-config</code></strong>：把 <code>~/.mizar/</code> 配置地图与 <code>config.json</code> / <code>gateway.json</code> / <code>mcp.json</code> 字段表写成可照抄的手册，agent 不看源码也能配 Mizar 自己；配套 drift 测试保证技能与结构体不脱节。</p>
-        </div>
-        <div class="card">
-          <h3>v0.8.26 · 上游通信支持 OpenAI Responses API（<code>api_mode</code>）</h3>
-          <p><strong>新增 <code>api_mode</code> 配置</strong>：<code>chat</code>（默认）| <code>responses</code> 两种上游通信模式。命令行 <code>-api-mode responses</code>、<code>config.json</code> 的 <code>"api_mode"</code> 字段、交互中 <code>/config api_mode responses</code> 三种设置方式；默认仍走 Chat Completions，行为零变化。</p>
-          <p><strong>全路径覆盖</strong>：<code>internal/llm/responses.go</code> 完成 <code>chatReq</code> ↔ Responses API 的请求/响应/SSE 事件双向转换（<code>instructions</code> / input items / <code>function_call</code>(_output) / tools 扁平声明 / <code>reasoning.effort</code> / usage），覆盖 ChatWithTools、ChatStream、Chat、AIChat、Summarize 全部调用路径（含流式）。</p>
-          <p><strong>首次登录密码直达</strong>：<code>-serve</code> 首次生成的 Web UI 随机登录密码直接打印在启动横幅与日志（<code>登录密码: xxxxxxxx</code>），无需再去 <code>config.json</code> 里翻 <code>web.password</code>。</p>
-        </div>
-        <div class="card">
-          <h3>v0.8.25 · 缓存命中率再上一台阶（模式段挪出 system、工具声明 append-only、system 段准入）</h3>
-          <p><strong>模式段挪出 system</strong>：<code>/plan</code>、<code>/grill</code> 一开关就会重建 <code>SystemPrompt()</code> → <code>messages[0]</code> 变了 → system + 全部历史 + turn 的前缀一起作废。现在模式段拼进 volatile（turn 之后的 user 消息），开关只改这一条。</p>
-          <p><strong>index 模式工具声明 append-only</strong>：<code>ActiveTools()</code> 原本按名字排序，<code>tool_search</code> 新加载一个工具会插进数组中间 → <code>req.Tools</code> 顺序重排 → tools 段（在请求最前）字节变 → 前缀缓存整段失效。现在 core 固定在前、已加载按加载顺序追加在尾部。</p>
-          <p><strong>system 段级「准入」</strong>：首次组装的 system 在会话内冻结（<code>messages[0]</code> 不再重写）；之后 <code>/reload</code> 让某段（SOUL / 用户指令 / AGENTS.md…）变化时，只把变化的那几段作为「系统提示更新」追加到 volatile 后缀。</p>
-          <p><strong>命中率下跌有归因</strong>：<code>CacheMissDetector</code> 的提示会附上「可能原因」（上下文压缩 / 工具或技能变更 / tool_search 加载新工具）。</p>
-        </div>
-        <div class="card">
-          <h3>v0.8.24 · MCP 接入从「写插件」变成「改一行配置」</h3>
-          <p><strong>OAuth 自动授权</strong>：<code>mcp.json</code> 里加 <code>"auth": "oauth"</code>，Mizar 自己走完 401 线索 → RFC 9728 资源元数据（<strong>按规范有序 fallback</strong>）→ RFC 8414 授权服务器元数据 → 动态注册 (DCR) → PKCE S256 → 换 token → 落盘 <code>~/.mizar/mcp_oauth/&lt;server&gt;.json</code>。到期前 60s 主动 refresh，401 时刷新一次并重试。</p>
-          <p><strong>授权只由 <code>/mcp auth</code> 触发</strong>，绝不放进 <code>mcp_call</code>——否则一次工具调用要挂着等用户点浏览器。默认起本地回调服务（优先 <code>localhost:14550</code>，占用则随机端口）+ 自动开浏览器，收到 code 即换 token 并顺手 <code>initialize + tools/list</code> 自检报工具数；<code>--manual</code> / <code>--code</code> 两种兜底覆盖「授权页是纯前端 SPA、回调永远等不到」的服务端（如 ONES）。</p>
-          <p><strong>agent 侧原生工具 <code>mcp_call</code> / <code>mcp_tools</code></strong>：配置好的 server 直接以内置工具形式交给 agent。<strong>接入一个 server = 改一次 <code>mcp.json</code>，不再写 per-server 插件</strong>；纯转发插件还会导致 refresh_token 双份刷新互相顶掉。<code>ones_mcp.ts</code> 已按此退役。</p>
-          <p><strong>非交互入口 + 内置技能</strong>：<code>mizar -mcp "list|add|auth|verify|...)"</code> 与 REPL 的 <code>/mcp</code> 共用同一实现；<code>mcp-connect</code> 技能内嵌进二进制，随启动释放到 <code>~/.mizar/skills/</code>，换机器开箱可用。</p>
-          <p><strong>实测</strong>：ONES（68 个工具）从「插件硬编码 token」迁到原生通路，<code>mcp_call</code> 直调 <code>who_am_i</code> 正常返回。</p>
-        </div>
-        <div class="card">
-          <h3>v0.8.23 · 缓存命中率从 45% 拉回 99%（复盘时机 + 会话亲和 + 提示分层）</h3>
-          <p><strong>三个独立原因叠加</strong>：一条 22 万 token 的长会话，命中率在 <strong>99% ↔ 45%</strong> 之间锯齿，单次成本差 20 倍（0.003 元 ↔ 0.064 元）。</p>
-          <p><strong>① 复盘不抢跑</strong>：判定原本挂在「工具步尾部」，而它第一件事是 <code>turnsSinceLastReview++</code> —— 轮次计数器被当成步数用，几步就攒满阈值，于是新一轮刚开跑就弹「已沉淀 技能 xxx」。现在整段搬到 <code>Run</code> 的 <code>defer</code>：每轮恰好判定一次、只在一轮真正收尾后动手。</p>
-          <p><strong>② 会话粘性（x-session-id）</strong>：上游 prompt 前缀缓存<strong>按实例隔离</strong>，同一会话的连续请求一旦落到不同实例就全部 miss。现在 mizar 出站请求带本地会话 id（走 <code>ctx</code> 传递，WebUI 多会话共享同一个 <code>*llm.OpenAI</code> 也不串台；<code>SessionIDFn</code> 保证 <code>/session</code> 切换与 <code>/fork</code> 后跟着变；子代理继承同一 id）。</p>
-          <p style="margin-left:1.2em"><strong>网关侧（璇玑）也做了配套</strong>：<code>selectCandidates</code> 末尾原本会对「同 tier + 同权重 + 同折扣」的一组上游随机打乱（为避免流量倾斜），正是它让同一会话的相邻两轮落到不同上游；现在<strong>在随机打乱之后</strong>把上次用过的上游提到「它所在 tier 组的组首」（先打乱后提前，提前插会被同组打乱重新打散），且只在同 tier 内移动以保留 <code>subscription &lt; free &lt; payg</code> 的成本护栏。会话→上游映射为 LRU 20000 + TTL 30min，失败/冷却/欠费自动解绑漂移。</p>
-          <p><strong>③ 提示分层</strong>：工具清单/技能索引/插件说明原本拼在 <strong>system</strong> 里，一变（插件热加载、<code>tool_search</code> 加载工具、技能沉淀）就把整条 system 连同其后<strong>全部历史</strong>的前缀作废。现在拆成 <code>VolatilePrompt()</code>，作为一条 <strong>user</strong> 消息追加在本轮 turn 之后 —— 刻意不用 system 角色，因为网关为兼容「system 只能出现一次」的严格上游会把所有 system 合并回首位。实测 system 从 26685 字符降到 <strong>7524（-72%）</strong>。</p>
-          <p><strong>压缩超限自愈</strong>：自动压缩不再裸发全量——撞 400 时从上游错误体解析<strong>真实上下文上限</strong>（<code>&gt; N maximum</code>），按「上限 × 80%」一次截断重试，与本地虚高的 <code>context_window</code> 彻底解耦。本地标 1M、网关实际 100k 也能压成功。</p>
-          <p><strong>WebUI 流式节流</strong>：此前每个 stream token 都把整段文本重跑 <code>md()</code> + 重建 DOM，成本 O(n²)，长回复标签页 CPU 飙到 50%+。<code>innerHTML</code> 赋值 <strong>401 → 6 次（-98.5%）</strong>，64K 字解析 823ms → 92ms，后端零改动。</p>
-          <p><strong>历史 tool_call 自愈</strong>：被截断的非法 <code>arguments</code> 在编码层自愈（孤儿工具结果降级为文本），续接不再被上游 <code>must be valid JSON</code> 拒成 400；裸字符串参数放行，不误杀插件工具。</p>
-          <p><strong>会话历史分页</strong>（v0.8.18）：<code>/web/api/conversation</code> 支持 <code>limit/offset/before</code>，刷新只拉最近 50 条，滚到顶自动续载。</p>
-          <p><strong>文件工具无边界</strong>（v0.8.17）：取消 workdir 强制隔离，绝对路径可访问磁盘任意文件；提示层明确「工作目录只是相对路径基准，<strong>不是访问边界</strong>」。</p>
-          <p><strong>预编译资产</strong>：GitHub Release 提供四个平台 xz 包（linux-amd64 / linux-arm64 / windows-amd64.exe / win7.exe）。完整变更见 <a href="docs/changelog.md">docs/changelog.md</a>。</p>
-        </div>
-        <div class="card">
-          <h3>v0.8.9 · 学习闭环三件套（对齐 Hermes）</h3>
-          <p><strong>技能图谱 + 反思（<code>/learn</code>）</strong>：技能/记忆为节点、<code>related_skills</code> 与词法重叠为边，输出密度统计（孤立占比/分类分布）；<code>/learn reflect</code> 纯启发式给出四类可执行洞察（孤岛技能/高频工具该沉淀/记忆脱节/技能从未使用）。技能 frontmatter 新增 <code>related_skills</code> / <code>created_by</code>。</p>
-          <p><strong>会话全文搜索（<code>session_search</code> + <code>/search</code>）</strong>：SQLite FTS5 增量索引（trigram 中英文子串可搜），按文件字节偏移只索引新增行、删除会话自动清索引、短词退化 LIKE；搜索/上下文/整段/列表四模式。实测 105 会话 / 7575 条消息入索引。</p>
-          <p><strong>待办压缩后重注入</strong>：压缩成功后立刻把未完成待办注入消息流（只注 pending，完成项不注以免模型重做），修「压缩后遗忘待办」的真实缺陷。</p>
-          <p style="color:var(--muted);font-size:13px">完整变更见 <a href="docs/changelog.md">docs/changelog.md</a>；与 Hermes 的逐项对比见 <a href="docs/hermes-comparison.md">docs/hermes-comparison.md</a>。</p>
-        </div>
-        <div class="card">
-          <h3>v0.8.8 · 能力对标路线图闭环（C-7 ~ C-9 / P-5 ~ P-7）</h3>
-          <p><strong>结构化长期记忆（C-7）</strong>：<code>~/.mizar/memory/MEMORY.md</code> 四分类事实清单（user/feedback/project/reference），<strong>每会话自动注入系统提示</strong>；<code>memory</code> 工具 / <code>/memory</code> 命令写入后当轮即生效，与 HMEM 语义检索插件分工互补。</p>
-          <p><strong>git worktree 隔离（C-8）</strong>：<code>worktree_create/leave/list</code> 三工具全走 git 官方命令，实验性改动失败可整体丢弃、不自动 merge；<code>delegate_task.working_dir</code> 现在<strong>真正锚定</strong>子代理的 bash/read/write/grep/find/ls（此前只写提示锚点、隔离形同虚设）。</p>
-          <p><strong>延迟工具加载（C-9）</strong>：<code>tool_inject_mode=index</code> 时工具 schema 按需加载，<code>tool_search</code> 一句话捞出，长尾工具不再占满上下文；已加载集合按会话隔离。</p>
-          <p><strong>项目信任（P-5）</strong>：首次进入含项目级 <code>AGENTS.md</code>/<code>.cursorrules</code>/<code>USER.md</code>/<code>.mizar/prompts</code> 的目录询问一次，未信任直接跳过（防克隆仓库提示注入），非交互按拒绝不阻塞；<code>/trust</code> 管理。</p>
-          <p><strong>会话导出 HTML（P-6）</strong>：<code>mizar -export</code> / <code>/export</code> 生成单文件自包含 HTML（无 CDN、代码高亮、工具折叠、XSS 转义），内网离线可看。</p>
-          <p><strong>图片读取（P-7）</strong>：<code>image_read</code> 开启后 <code>read</code> 遇图片文件转视觉附件，LLM 编码为多模态 <code>content</code> 数组，需多模态网关。</p>
-          <p style="color:var(--muted);font-size:13px">同期已交付：权限门禁四模式、子代理进度推送/句柄落盘回放/per-subagent token 计量、用户自定义子代理类型、<code>/fork</code> 会话分支、用户级 hooks。完整变更见 <a href="docs/changelog.md">docs/changelog.md</a>。</p>
-        </div>
-        <div class="card">
-          <h3>v0.7.7 · 停止/排队/提问全闭环 + 跨平台环境自适应</h3>
-          <p><strong><code>/stop</code> 一键停止</strong>（TUI + WebUI，别名 <code>/abort</code>/<code>/停止</code>/<code>/取消</code>）：TUI 与 ESC 同路径但无需两段式确认，同时清空待注入的纠正和排队消息（停止后不再被自动补发）；WebUI 停止后保留已输出内容并标注「⏹ 任务已停止」，不再显示红色错误。新增 <code>Agent.ClearSteer()</code>，修复「停止后残留纠正被下一个任务消费、偷偷换方向」。</p>
-          <p><strong>WebUI 等待期间发的消息看得见</strong>：对话区下方新增待处理消息栏，标注「已注入」（已作为纠正进入当前循环）或「排队」（本轮结束后发送），每条可单独取消；steer 消息同步落盘，刷新不丢。</p>
-          <p><strong>ask_user_question 在 WebUI 弹窗选（无超时）</strong>：单选/多选/自由输入，刷新或断线重连后未答弹窗自动恢复，<code>exit_plan_mode</code> 计划审批同样走弹窗；离开多久再回来选都不会过期（唯一退出是作答或停止任务）。</p>
-          <p><strong>跨平台环境自适应</strong>：Android / Termux / root / 精简容器下 <code>su -c</code> 常重置 PATH，导致 <code>/system/bin/sh</code> 探测不到「命令全挂」。新增 <code>internal/caps</code>：shell 按绝对路径兜底（含 Magisk/KernelSU/Termux，有 busybox 则 <code>busybox sh -c</code>）、探测实际可用的用户态工具与可写临时目录，并把限制写进系统提示。</p>
-          <p><strong>WebUI 内容区去掉横向滚动条</strong>：Markdown 长代码行/宽表格/超长单词不再撑出横向条，一律折行，只保留纵向滚动。</p>
-        </div>
-        <div class="card">
-          <h3>v0.7.6 · 多供应商收藏夹 + WebUI 对齐 TUI + 多会话串台修复</h3>
-          <p><strong>多供应商收藏夹（TUI + WebUI 通用）</strong>：以前只能配一个 provider，家里直连和外面走隧道代理只能反复粘贴 URL/Key。现在配置里记住多个供应商（<code>providers[]</code> + <code>active_provider</code>），TUI 用 <code>/provider list | add &lt;名&gt; &lt;url&gt; [key] [model] | use &lt;名&gt; | del &lt;名&gt;</code>，WebUI 设置面板同样的下拉与表单，两端共用 <code>~/.mizar/config.json</code>。运行时切换通过 <code>llm.OpenAI.SetEndpoint</code> 同时换 baseURL+apiKey，<code>/model</code> 会把模型名同步进当前收藏项。</p>
-          <p><strong>配置自动升级（向后兼容）</strong>：首次用新版读取旧配置（只有单个 <code>base_url</code>）时自动登记为收藏夹第一条并设为 active，原地写回且备份为 <code>config.json.bak</code>；旧版读新文件只是忽略新增字段，随时可回退。</p>
-          <p><strong>WebUI 对齐 TUI</strong>：① 标题栏与登录页显示版本号（新增免鉴权 <code>/web/api/version</code>）；② 输入框上方新增<strong>状态栏</strong>（<code>tokens(in/out) | 上下文% | 缓存命中% | tok/s | 模型 | 思考</code>，来自 <code>/web/api/status</code>，运行中加快刷新）；③ 发送按钮上方新增<strong>打断/排队开关</strong>（默认打断=等待期间发送注入当前循环纠偏，取消=排队到本轮结束）。</p>
-          <p><strong>多会话串台修复</strong>：WS 事件（stream / tool_call / tool_result）现在带 <code>conversation_id</code>，前端只渲染与当前打开会话匹配的事件；忙碌状态与排队队列都按会话归属；服务端 <code>/web/api/steer</code> 校验归属，跨会话纠正返回 <code>running:false</code> 改作新任务，A 会话的纠正不会串进 B 会话的循环。</p>
-        </div>
-        <div class="card">
-          <h3>v0.7.5 · 动手前先问清楚 + 拖选即复制 + 状态栏自适应</h3>
-          <p><strong>拷问模式 <code>/grill</code></strong>：与 <code>/plan</code>（解决「怎么做」）互补、可叠加——先复述理解，再用 <code>ask_user_question</code> 逐层追问（每轮 ≤3 问、每题带编号选项，点编号即答），只问能改变结论的问题（<strong>目标/验收 &gt; 非目标 &gt; 约束 &gt; 失败回滚 &gt; 权限</strong>），措辞命名类禁止问；<strong>拷问期间禁止改代码</strong>；收敛条件是「能写出可验证的完成定义 / 用户说够了 / 3 轮关键提问」，收敛后输出「确认清单 + 风险与默认假设 + 下一步」并停下等指令。模式开关现在会让 system prompt 缓存失效（<code>PlanMode</code>/<code>GrillMode</code> 带版本号），退出后不再按老提示运行；<code>IsModeExitArg</code> 统一收口 <code>exit/off/stop/quit/end/close/退出/关闭/结束/取消</code>，不会「又进入一次」。</p>
-          <p><strong>鼠标拖选即复制</strong>：左键拖动即选中、松开自动进剪贴板，双击选整行、Esc 只清选区、拖出边界自动滚动。<strong>选区按屏幕坐标记录并按屏幕单元格取字</strong>（tview 的 uniseg 折行 + CJK 双宽自己再算必然差一列），高亮用 <code>AfterDrawFunc</code> 反色叠加（流式 60ms 全量重绘冲不掉），滚动时按 <code>GetScrollOffset</code> 差值补偿；<code>Shift+拖拽</code> 一律放行给终端原生选择。修掉两处真实缺陷：<code>MouseCapture</code> 内调 <code>QueueUpdateDraw</code> 会「自己等自己」死锁（改返回 consumed 交给 tview 重画），外部剪贴板工具在无显示服务时可能永久挂住事件循环（<strong>2s 超时 + <code>cmd.WaitDelay</code></strong>，后者是关键——子进程持有 stdin 管道时光 kill 主进程仍会挂）。</p>
-          <p><strong>状态栏自适应</strong>：不再写死两行——<code>measureRows</code> 借 tview 自己的排版结果量行数，<code>syncBarHeight</code> 仅在行数变化时 <code>ResizeItem</code>；终端缩放由 <code>SetBeforeDrawFunc</code> 检测重算，单条上限 3 行且 ≤ 屏高 1/6。第一行新增<strong>常驻模式指示</strong>（正常 green / 计划 aqua / 拷问 yellow / 叠加 fuchsia——模式会让模型行为整体改变，没有常驻指示只能从话术猜）与 <strong>MCP 统计</strong>（<code>MCP 2/3</code>，已连/配置，连接惰性建立）。另有 <code>/mcp list</code>、<code>/templates</code> 占位符清单、<code>/plan status</code>、<code>/grill status</code>。</p>
-        </div>
-        <div class="card">
-          <h3>v0.7.4 · 工具失败不再拖垮进程 + 读不了就自己造工具</h3>
-          <p><strong>起因</strong>：一份 WPS 导出的中文简历 PDF 读不出来，结果<strong>整个 mizar 进程直接退出</strong>。排查发现不是 PDF 一个点，而是整条工具链缺少崩溃隔离——Go 里有两类错误 <code>recover()</code> 根本救不了：<strong>goroutine 内 panic</strong> 与<strong>栈溢出</strong>。本版把六处无兜底的 goroutine（<code>CallCommand</code>、RPC 调用、<code>jobs</code> 后台任务、MCP <code>readLoop</code>、<code>Hooks.fire</code>、<code>Agent.Run</code>）全部补上 <code>recover</code>，并挖出 PDF 解析里 6 个真·杀手：<code>readArray</code> 把 <code>io.EOF</code> 当普通元素导致<strong>死循环 + 内存无限增长</strong>（未闭合数组 <code>[1 2 3</code> 即可触发，实测卡死 8s 以上）、对象递归无深度限制导致<strong>栈溢出</strong>（fatal，recover 无效）、predictor 用 goroutine + <code>io.Pipe</code> 导致生产者 panic 不可捕获、<code>/Kids</code> 自引用无限递归、未知滤镜直接 panic、<code>/W</code>‧<code>/Size</code>‧<code>/Length</code> 可伪造触发巨量分配。DOCX/XLSX 同步补 recover + zip 炸弹 64MB 上限 + 超大表格输出截断。</p>
-          <p><strong>重写 PDF 解析</strong>：中文乱码的 5 条根因逐条修掉——<code>ToUnicode</code> 是 Stream 却只认 Dict、<code>Identity-H</code> 无解码器、CMap 只解析 bfrange 不解析 <strong>bfchar</strong>、<code>/Contents</code> 流数组按单流读、Form XObject 内的文字完全不解析。现在<strong>双引擎</strong>：外部 <code>tools/pdftext-zig</code>（纯 Zig 单文件，2100 行，<strong>256KB</strong> 静态二进制，0.04s/份，可交叉编译 arm64/windows）优先，失败回退内置 <code>internal/pdftext</code>（1.27s/份，无外部依赖）。4 份中文简历实测 <strong>零乱码、零水印残留</strong>；TeX 英文 PDF 与 <code>pdftotext</code> 逐行一致。</p>
-          <p><strong>能力不足时的阶梯</strong>：系统提示词新增四级降级——① 先看错误修参数；② 换系统里已有的 <code>python3</code> / <code>node</code> / <code>awk</code> / <code>jq</code> / <code>pdftotext</code>；③ 用内置 Zig 工具链<strong>自己造工具</strong>；④ 用 <code>skill_manage</code> 沉淀成技能。硬性要求：<strong>禁止因为某个工具报错就宣称「做不到」</strong>。配套落地 <code>pdf-text-extract</code> 与 <code>build-tool-with-zig</code> 两个技能。回归测试矩阵覆盖 10 类恶意 PDF + 200 份随机变异样本 + 17 组畸形工具参数。</p>
-        </div>
-        <div class="card">
-          <h3>v0.7.3 · ask 三连修 + 状态栏两行化</h3>
-          <p><code>ask_user_question</code> 此前连着踩三个坑，本版一并修掉：（0）<strong>参数形状不符就整轮失败</strong>——Description 没写 <code>Args</code> 段，schema 兜底成 <code>{args:string}</code>，模型只能猜；现补全说明并加 <code>parseQuestions</code> 宽容归一化（裸数组 / 包装 / 字符串化 JSON / 缺 <code>id</code> 都能吃下）。（1）<strong>提问后界面没反应、等一会自己走了</strong>——提问块拼在 <code>SetText()</code> <em>之后</em> 永远不被绘制，且 <code>askViaChat</code> 有 5 分钟固定超时；现移到 <code>SetText()</code> 之前并抽成 <code>renderAskPrompt</code>，<strong>去掉 5 分钟超时</strong>。（2）<strong>回答后 TUI 无响应</strong>：<code>submitInput</code> 运行在 tcell 事件循环线程（InputCapture → Enter → submitInput），而回答分支用了 <code>app.QueueUpdateDraw</code> —— tview 的 <code>QueueUpdate</code> 语义是「投递后<strong>阻塞等待</strong>回调在事件循环里执行完」，事件循环正在这里等自己，于是自死锁。改为事件循环内直接 <code>addChatLine</code> / <code>renderAllDirect</code>；并用 AST 扫描测试把「<code>submitInput</code> 同步路径不得出现 <code>QueueUpdate</code>」锁进 CI。同一死锁模式在 v0.7.2 的 Ctrl+L 上先出现过，本版按「事件循环内同步重绘 / goroutine 投递队列」两个入口显式拆开，根治这一类问题。</p>
-          <p><strong>状态栏新增项目行</strong>：<code>📁 codes/mizar  ⎇ main ✱3  │ 会话 a1b2c3d4  │ 已运行 12m</code>。路径只取末两级、家目录折叠为 <code>~</code>；带 git 分支（detached 显示短 SHA）与未提交改动数；路径超宽时<strong>只对目录段横向滞动</strong>，分支/会话/时长固定，且窗口末端对齐路径末尾并停留，<strong>项目名始终看得全</strong>。git 命令只在启动与任务结束时各跑一次，渲染只读缓存。</p>
-        </div>
-        <div class="card">
-          <h3>v0.7.2 · Windows 交互四连修：滚轮 / 粘贴 / 方向键 / 残留文字</h3>
-          <p>v0.7.1 的两处修复在 Windows 实机上仍能复现，这一版补全根因。（1）<strong>滚轮仍会误取消任务</strong>：ConPTY 把泄漏的鼠标序列<strong>拆成多条输入记录分批 flush</strong>，批次间隔可达几百毫秒，90ms 窗口等不到 <code>[</code> 就当成用户真按了 Esc。现在三层兜底——Windows 确认窗口 90ms→<strong>300ms</strong>；最近 3 秒内见过泄漏序列时放宽到 <strong>1.2s</strong> 且到点仍在泄漏就放弃取消；Windows 上 Esc 改为<strong>两段式</strong>（第一次只提示「再按一次 Esc 取消」，2.5 秒内再按才真正取消），滚轮即使漏判最多出现一行提示，<strong>绝不停任务</strong>（<code>MIZAR_ESC_CONFIRM=0</code> 可关闭）。（2）<strong>粘贴多行文本「一个字一个字地蹦」</strong>：Windows 没有 bracketed paste，每个字符都是独立按键 → <code>replace()</code> → <code>changedFunc</code> 全文扫描 → 一次全屏重绘，几百字就是几百次。现在间隔 &lt;8ms 判定为粘贴并<strong>攒批</strong>，空闲 30ms 后一次性 <code>SetText</code>；攒批期间跳过 <code>root.Draw()</code> 并吞掉屏幕输出，只重画一次，快捷键（Alt+K/J、Ctrl+U/D）到达时先落盘再立即生效。（3）<strong>方向键变成 <code>[D</code></strong>：部分 Windows 终端把原始 VT 序列逐字符送上来（左箭头 = <code>ESC [ D</code>），tview 只认 Key，于是 <code>[D</code> 落进输入框。现在新增 raw-VT 解码层：<code>ESC[A/B/C/D</code>、<code>ESC[1~</code>…<code>ESC[24~</code>、<code>ESC[1;5C</code>（Ctrl+方向）、<code>ESC O A</code>、<code>ESC</code>+单字符→Alt+字符都能正确还原；<strong>认不出或半截超时的序列一律按原文补回输入框，绝不吞用户输入</strong>。（4）<strong>聊天区残留文字擦不掉</strong>：① 标准 <code>log</code>／<code>fmt.Printf</code>／OSC52 序列绕过 tcell 直写终端，tcell 以为那些格子是自己画的，增量重绘永不覆盖；② 窗口调整后 tcell 的 CellBuffer 宽度落后于终端实际宽度，右侧永远保留上一次更宽窗口的内容。现在 TUI 下 log 全部改道诊断日志、定时提醒改走聊天区、OSC52 不再直写；新增<strong>屏幕看门狗</strong>（每 2 秒比对尺寸，变化即整屏强制重画，空闲 5 秒再兜底重画一次），另可用 <strong>Ctrl+L / /redraw</strong> 手动一键清干净。</p>
-        </div>
-        <div class="card">
-          <h3>v0.7.1 · 交互修复：滚轮不再误取消任务 + 长任务输入不再发涩</h3>
-          <p>两处影响日常手感的毛病。（1）<strong>Windows 滚轮不再误取消任务</strong>：ConPTY 会把手部终端泄漏的鼠标事件还原成字符流（<code>ESC[&lt;35;66;61M</code>），tcell 把开头的 <code>ESC</code> 当成真 Esc，于是聊天区滚一下滚轮就显示「任务已取消」。现在 Esc 先挂起 90ms 确认——紧跟坐标序列（含 tcell 合成的 <code>Alt+[</code>）则整段吞掉、任务继续跑，确认没有序列才真正取消；单独的数字（回答选项）永远不被吞。（2）<strong>长任务运行时输入框发涩</strong>：任务运行中聊天区每 60~100ms 全量重绘，Markdown 渲染 <strong>52.7ms/次</strong>、状态栏遍历全部消息重算 token <strong>4.82ms/次</strong>，按键只能排在队尾。现在渲染结果按内容缓存、状态栏按条数缓存、重绘请求合并（队列里最多一个待处理）——稳态重绘降到 <strong>0.49ms</strong>、状态栏 <strong>1.4µs</strong>（3455x），并加了性能回归测试盯住不再复发。顺带修掉模型选择器 <code>j</code>/<code>k</code> 方向反了；<strong>发布资产一律 xz 压缩</strong>（126/119/168MB → 74/68/110MB）。</p>
-        </div>
-        <div class="card">
-          <h3>v0.7.0 · 内嵌 Zig 工具链</h3>
-          <p>两条新路径，同一个目标：<strong>内网离线机器上除了拷一个二进制，什么都别装</strong>。（1）<code>internal/zigboot</code> 把官方 Zig 归档 <code>go:embed</code> 进二进制，<code>/zig init</code> 原子释放到 <code>~/.cache/mizar/zig/&lt;平台&gt;/</code>，目标机即可<strong>现场编译 C/Zig</strong>——<code>zig cc</code> 自带 C 编译器与各版本 glibc stub，<code>-target x86_64-linux-gnu.2.17</code> 产出的东西在 CentOS 7 上直接跑；产物是独立进程、<code>exec</code> 调用，<strong>与 cgo 无关</strong>。</p>
-        </div>
-        <div class="card">
-          <h3>v0.5.7 · 空工具名修复（上游 11133）</h3>
-          <p>模型偶尔会丢 <code>tool</code> 字段，旧实现仍把 <code>ToolCallRef{Name:""}</code> 写进历史，<strong>发出去的 tool_calls 里 <code>function.name</code> 是空串</strong>，workbuddy 回 <code>11133</code>、stepfun/agnes 回 <code>tool_calls.function.name is required</code>，任务直接中断。现在<strong>三层防御</strong>：解析层对无救空名当场报错让模型自纠，循环层不执行不写 tool_calls，编码层再兜底过滤，其结果降级为普通文本不丢信息。顺带修掉 <code>calls[].id</code> 与 <code>callId</code> 字段名不匹配导致原生 id 逐轮丢失、重复合成的问题。</p>
-        </div>
-        <div class="card">
-          <h3>v0.5.6 · <code>/checkupdate</code> 版本检查 + 压缩三修</h3>
-          <p>新增 <code>/checkupdate</code>：读取主页最新版本与更新内容，与当前版本比对，<strong>只提醒不自动更新</strong>。同时修掉压缩的三种「假成功」——切点无效却谎报压缩成功、摘要为空却照写记录（等于静默丢历史）、压缩后 token 反而变大。<strong>现在压缩必须真的变小，否则宁可放弃。</strong></p>
-        </div>
-        <div class="card">
-          <h3>v0.5.5 · <code>/chat</code> 直连对话</h3>
-          <p>新增 <code>/chat &lt;内容&gt;</code>：<strong>不注入系统提示词、工具、技能、会话历史</strong>，只把这句话直接发给当前模型，沿用当前模型与思考等级。纯旁路不落盘，聊完即忘。问它「你知道自己是什么系统吗」，回答的是模型自己的原生身份——<strong>注入确实为零</strong>。</p>
-        </div>
-        <div class="card">
-          <h3>v0.5.4 · 上下文自愈 + 压缩持久化</h3>
-          <p>撞上「最大上下文超限」不再只能删会话：自动按 <strong>10% → 20% → 40% → 60%</strong> 递进裁剪并重试，优先剔除超大工具结果、再从最老消息丢起，裁剪结果落盘，<strong>退出再进不会重撞 400</strong>。同时修复压缩摘要只在内存、每次续接都白压一遍的问题——压缩记录现在追加落盘（对齐 pi 的 <code>CompactionEntry</code>），<strong>原始对话一行不删</strong>，随时可查完整历史。</p>
-        </div>
-        <div class="card">
-          <h3>v0.5.3 · 时间感知 + 消息时间戳</h3>
-          <p>会话文件每条消息带 <code>timestamp</code>；模型现在能知道<strong>两轮对话间隔了多久</strong>——每轮注入当前实时时间，隔超 1 小时再续接时显式提示「已过去 3 天 2 小时」，并提示不要假定上下文连贯、涉及时效先重新核实。<strong>隔天回来接着聊，不再被当成刚才的连续对话。</strong></p>
-        </div>
-        <div class="card">
-          <h3>v0.5.2 · 工具调用配对修复 + /model 选择器回车修复</h3>
-          <p>修复长会话中途上游报 <code>tool calls and tool results do not match</code>（部分上游严格要求每个工具调用都有结果回应）：纠正提示不再被误标为工具调用，编码层只发出<strong>确实会收到结果的调用</strong>，存量会话无需重建即可续接；修复 <code>/model</code> 选择器<strong>按 Enter 无反应、清单不消失</strong>（按键判断排在发送分支之后被吞掉）。</p>
-        </div>
-        <div class="card">
-          <h3>v0.5.1 · /model 上下键选择器 + 渲染修复</h3>
-          <p>TUI 下 <code>/model</code> 直接弹出模型清单，<strong>↑↓ 选择、Enter 确认</strong>，不再手打模型全名；修复 /help 换行被合并、末尾行丢色（含 <code>[</code> 被当颜色标签）、非法色名导致工具行/状态栏一直是默认色。</p>
-        </div>
-        <div class="card">
-          <h3>v0.5.0 · 插件启用/禁用/重载 + 记忆双后端</h3>
-          <p>新增 <code>/list_plugins</code>、<code>/enable_plugin</code>、<code>/disable_plugin</code>、<code>/reload_plugins</code>，可切换插件后端；内置两个记忆插件——本地 SQLite 版开箱即用，<a href="https://github.com/icefairy/hmem_hermes_agent" target="_blank" rel="noopener">HMEM 服务端版</a>（向量检索 / 反思引擎 / 知识图谱）可与其它 agent 共用一套记忆，默认禁用、一键切换。</p>
-        </div>
-        <div class="card">
-          <h3>v0.4.8 · Agent 过程分组折叠</h3>
-          <p>一轮对话组织为「用户提问 → 工作过程（默认折叠）→ 最终答复」；工具调用/结果压缩为单行、去除空气泡；修复用户多行消息被挤成一行。</p>
-        </div>
-        <div class="card">
-          <h3>v0.4.7 · Web UI 体验增强</h3>
-          <p>侧栏锁定常驻、暗黑/明亮主题、快捷参数行、Markdown 渲染与逐条复制、消息左右对齐；设置新增最大历史条数。</p>
-        </div>
-        <div class="card">
-          <h3>v0.4.6 · Web UI + 溢出兜底</h3>
-          <p>内嵌浏览器 Web UI（多会话 / 模型参数 / 流式输出 / 侧栏收起）；上下文溢出时强制压缩兜底，不再因 400 后无法压缩而失败。</p>
+          <h3>更早的版本</h3>
+          <p>历史版本的功能已合并进上方「核心特性」，完整逐版本变动见 <a href="docs/changelog.md">docs/changelog.md</a>；与 Pi、Hermes Agent 的逐项对比见 <a href="docs/pi-comparison.md">docs/pi-comparison.md</a> 与 <a href="docs/hermes-comparison.md">docs/hermes-comparison.md</a>。</p>
         </div>
       </div>
-      <p style="color:var(--muted);font-size:13px;margin-top:10px">完整变更见 <a href="docs/changelog.md">docs/changelog.md</a>。</p>
     </section>
 
     <section id="quickstart">
       <h2>快速开始</h2>
       <div class="code">
 <span class="cm"># 从 GitHub Release 下载 xz 预编译包（选对应平台）</span>
-curl -LO https://github.com/icefairy/mizar_agent/releases/download/v0.8.31/mizar-linux-amd64.xz
+curl -LO https://github.com/icefairy/mizar_agent/releases/download/v1.0.0/mizar-linux-amd64.xz
 xz -d mizar-linux-amd64.xz
 chmod +x mizar-linux-amd64
 ./mizar-linux-amd64
 
 <span class="cm"># 启动后配置（TUI 内执行）</span>
-/provider &lt;baseURL&gt; &lt;apiKey&gt;
+/provider add home http://127.0.0.1:3002/v1 sk-xxx deepseek-flash
+/provider use home
 /model &lt;name&gt;
 /think &lt;level&gt;
 
@@ -353,8 +197,8 @@ worktree_create {"branch":"exp"}
 ./mizar -export -c -export-out last.html
       </div>
       <div class="grid cols-2" style="margin-top:14px">
-        <div class="card"><h3>Server 模式</h3><p>持久运行，提供 OpenAI 兼容 / JSON-RPC 2.0 / WebSocket / 浏览器 Web UI，详见 <a href="docs/api.md">docs/api.md</a>。</p></div>
-        <div class="card"><h3>内置插件与技能</h3><p>首次运行自动释放到 <code>~/.mizar/extensions</code> 与 <code>~/.mizar/skills</code>（只补缺不覆盖，<code>--no-assets</code> 可关闭）。开箱即用数据库操作、图片识别、交接与记忆能力。</p></div>
+        <div class="card"><h3>Server 模式</h3><p>持久运行，提供 OpenAI 兼容 / JSON-RPC 2.0 / WebSocket / 插件 REST / 浏览器 Web UI，详见 <a href="docs/api.md">docs/api.md</a>。</p></div>
+        <div class="card"><h3>内置插件与技能</h3><p>首次运行自动释放到 <code>~/.mizar/extensions</code> 与 <code>~/.mizar/skills</code>（只补缺不覆盖，<code>--no-assets</code> 可关闭）。开箱即用数据库操作、浏览器自动化、图片识别、交接与记忆能力。</p></div>
         <div class="card"><h3>自举示例</h3><p>让它写一个插件：<code>./mizar "写一个插件：每天9点检查磁盘占用，超80%告警"</code></p></div>
       </div>
     </section>
@@ -369,34 +213,39 @@ worktree_create {"branch":"exp"}
               <ul>
                 <li>agent/ <span class="tree-cmt"># Agent 循环 + 压缩自愈</span></li>
                 <li>assets/ <span class="tree-cmt"># 内置插件/技能（go:embed，首运行释放）</span></li>
-                <li>builtins/ <span class="tree-cmt"># 内置工具（文件/搜索/goal/定时/GUI）</span></li>
+                <li>builtins/ <span class="tree-cmt"># 内置工具实现</span></li>
                 <li>config/ <span class="tree-cmt"># 配置加载（~/.mizar/config.json）</span></li>
                 <li>context/ <span class="tree-cmt"># 上下文估算与裁剪</span></li>
                 <li>diag/ <span class="tree-cmt"># 诊断日志（~/.mizar/logs）</span></li>
-                <li>engine/ <span class="tree-cmt"># goja + esbuild 编译管线</span></li>
+                <li>engine/ <span class="tree-cmt"># goja + esbuild 编译管线 + 宿主桥</span></li>
+                <li>exporter/ <span class="tree-cmt"># 会话导出 HTML</span></li>
+                <li>gateway/ <span class="tree-cmt"># IM 网关（飞书长连接）</span></li>
+                <li>hookbus/ <span class="tree-cmt"># 统一 hook 总线</span></li>
                 <li>jobs/ <span class="tree-cmt"># 后台任务</span></li>
+                <li>learninggraph/ <span class="tree-cmt"># 技能图谱</span></li>
                 <li>lifecycle/ <span class="tree-cmt"># 生命周期钩子</span></li>
                 <li>llm/ <span class="tree-cmt"># LLM 客户端</span></li>
                 <li>lsp/ <span class="tree-cmt"># LSP 客户端 + 服务器</span></li>
+                <li>mcp/ <span class="tree-cmt"># MCP 客户端（stdio/HTTP）</span></li>
                 <li>memory/ <span class="tree-cmt"># 结构化长期记忆（四分类 MEMORY.md）</span></li>
-                <li>worktree/ <span class="tree-cmt"># git worktree 隔离</span></li>
-                <li>trust/ <span class="tree-cmt"># 项目信任（project_trust.json）</span></li>
-                <li>exporter/ <span class="tree-cmt"># 会话导出 HTML</span></li>
-                <li>mcp/ <span class="tree-cmt"># MCP 客户端</span></li>
-                <li>needle/ <span class="tree-cmt"># needle 协议支持</span></li>
+                <li>policy/ <span class="tree-cmt"># TS 策略层与遥测</span></li>
                 <li>plugins/ <span class="tree-cmt"># 插件加载器</span></li>
-                <li>prompts/ <span class="tree-cmt"># Prompt 模板加载</span></li>
+                <li>prompts/ <span class="tree-cmt"># Prompt 模板</span></li>
+                <li>reflect/ <span class="tree-cmt"># 反思引擎</span></li>
                 <li>repo/ <span class="tree-cmt"># 仓库地图（repo_map）</span></li>
                 <li>schedule/ <span class="tree-cmt"># 定时提醒</span></li>
                 <li>server/ <span class="tree-cmt"># HTTP/RPC/WebSocket + 内嵌 Web UI</span></li>
                 <li>session/ <span class="tree-cmt"># 会话管理（JSONL + 压缩记录）</span></li>
+                <li>sessionsearch/ <span class="tree-cmt"># 会话全文搜索（FTS5）</span></li>
                 <li>skills/ <span class="tree-cmt"># SKILL.md 加载器</span></li>
+                <li>trust/ <span class="tree-cmt"># 项目信任（project_trust.json）</span></li>
                 <li>utils/ <span class="tree-cmt"># 通用工具函数</span></li>
+                <li>worktree/ <span class="tree-cmt"># git worktree 隔离</span></li>
                 <li>zigboot/ <span class="tree-cmt"># 内嵌 Zig 工具链（/zig 释放到本地缓存）</span></li>
               </ul>
             </li>
-            <li>extensions/ <span class="tree-cmt"># 插件示例</span></li>
-            <li>skills/ <span class="tree-cmt"># 技能示例</span></li>
+            <li>extensions/ <span class="tree-cmt"># 插件目录</span></li>
+            <li>skills/ <span class="tree-cmt"># 技能目录</span></li>
             <li>scenarios/ <span class="tree-cmt"># 验证场景</span></li>
             <li>docs/ <span class="tree-cmt"># 设计文档</span></li>
           </ul>
@@ -417,16 +266,11 @@ worktree_create {"branch":"exp"}
           <tr><td>离线部署</td><td>❌</td><td>✅</td></tr>
           <tr><td>会话记忆</td><td>全局 JSONL</td><td>Path-Scoped JSONL</td></tr>
           <tr><td>循环卫生</td><td>—</td><td>RepeatGuard（渐进提醒）</td></tr>
-          <tr><td>计划模式</td><td>/plan + exit_plan_mode</td><td>/plan + TUI 审批</td></tr>
-          <tr><td>会话目标</td><td>create/get/update_goal</td><td>get/create/update_goal（权限约束）</td></tr>
-          <tr><td>定时提醒</td><td>schedule</td><td>schedule（after/at/every）</td></tr>
+          <tr><td>计划模式</td><td>/plan + exit_plan_mode</td><td>/plan + /grill + TUI 审批</td></tr>
+          <tr><td>会话目标 / 定时提醒</td><td>create/get/update_goal · schedule</td><td>get/create/update_goal · schedule（after/at/every）</td></tr>
           <tr><td>内嵌工具链</td><td>—</td><td>Zig（<code>/zig init</code> 现场编译 C/Zig）</td></tr>
-          <tr><td>结构化记忆</td><td>—</td><td>四分类 MEMORY.md 自动注入（C-7）</td></tr>
-          <tr><td>工作树隔离</td><td>—</td><td>git worktree + working_dir 锚定（C-8）</td></tr>
-          <tr><td>延迟工具加载</td><td>—</td><td><code>tool_search</code> 按需加载（C-9）</td></tr>
-          <tr><td>项目信任</td><td>—</td><td>首次进入询问 + project_trust.json（P-5）</td></tr>
-          <tr><td>会话导出</td><td>—</td><td>单文件自包含 HTML（P-6）</td></tr>
-          <tr><td>图片读取</td><td>—</td><td>read 转视觉附件（P-7，多模态）</td></tr>
+          <tr><td>结构化记忆 / 工作树隔离 / 延迟工具加载</td><td>—</td><td>✅ C-7 / C-8 / C-9</td></tr>
+          <tr><td>项目信任 / 会话导出 / 图片读取</td><td>—</td><td>✅ P-5 / P-6 / P-7</td></tr>
         </table>
       </div>
       <p style="color:var(--muted);font-size:13px;margin-top:8px">完整对比分析见 <a href="docs/pi-comparison.md">docs/pi-comparison.md</a>。</p>
@@ -438,11 +282,11 @@ worktree_create {"branch":"exp"}
       <tr><td>定位</td><td>云端常驻 / 消息机器人 / 研究代理</td><td>离线内网 CLI 编码 Agent</td></tr>
       <tr><td>部署</td><td>Python + venv（3.2G）</td><td>静态 Go 二进制，零依赖</td></tr>
       <tr><td>内嵌编译器</td><td>—</td><td>✅ Zig（现场编 C/Zig）</td></tr>
-      <tr><td>消息平台网关</td><td>✅ 22 个</td><td>❌ 定位外</td></tr>
-      <tr><td>会话全文搜索</td><td>✅ SQLite FTS5</td><td>✅ SQLite FTS5（<code>session_search</code> / <code>/search</code>）</td></tr>
+      <tr><td>插件</td><td>Python + manifest</td><td>TS/JS 单文件热重载</td></tr>
+      <tr><td>消息平台网关</td><td>✅ 22 个</td><td>❌ 定位外（可用 MCP/插件外挂）</td></tr>
+      <tr><td>会话全文搜索 / 学习闭环 / 子代理委派</td><td>✅</td><td>✅</td></tr>
       <tr><td>终端后端</td><td>✅ 6 种（含 docker/ssh/modal）</td><td>🟡 仅本地</td></tr>
-      <tr><td>多模态全家桶</td><td>✅ vision/tts/asr/computer_use</td><td>🟡 图片；其余靠 MCP</td></tr>
-      <tr><td>多凭据池</td><td>✅ 同 provider 多 key + 冷却</td><td>❌ 仅多供应商</td></tr>
+      <tr><td>多模态 / 多凭据池</td><td>✅ 全家桶 / 多 key 轮换</td><td>🟡 图片；其余靠 MCP / 仅多供应商</td></tr>
     </table>
   </div>
   <p style="color:var(--muted);font-size:13px;margin-top:8px">完整逐项对比见 <a href="docs/hermes-comparison.md">docs/hermes-comparison.md</a>。</p>
