@@ -339,7 +339,7 @@ make release    # strip + 多平台发布构建（各内嵌对应 Zig）
 | 部署 | Python + venv + node_modules（3.2G） | 静态 Go 二进制，零依赖 |
 | 内嵌编译器 | — | ✅ Zig 工具链 |
 | 插件 | Python + manifest | TS/JS 单文件热重载 |
-| 消息平台网关 | ✅ 22 个 | ❌ 定位外（可 MCP/插件外挂） |
+| 消息平台网关 | ✅ 22 个 | 🟡 内置飞书长连接网关（[IM 网关](docs/im-gateway.md)），其余平台靠 MCP/插件外挂 |
 | 会话全文搜索 / 学习闭环 / 子代理委派 | ✅ | ✅ |
 | 多模态 / 终端后端 | ✅ 全量 | 🟡 图片识别与读取 / 仅本地 shell |
 
