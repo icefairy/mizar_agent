@@ -20,9 +20,19 @@ import (
 
 // Sender 一次性发送器。
 type Sender struct {
-	ad   Adapter
-	chat string // home_channel（未指定 chat_id 时的默认目标）
+	ad     Adapter
+	chat   string // home_channel（未指定 chat_id 时的默认目标）
+	header string // 可选：每块消息的统一抬头（任务书通知用，长文分块也带任务名）
 }
+
+// SetChat 指定/覆盖本次发送的目标会话（如任务书 notify 的 chat_id）。
+func (s *Sender) SetChat(chatID string) { s.chat = strings.TrimSpace(chatID) }
+
+// Chat 返回当前目标会话（日志/审计用）。
+func (s *Sender) Chat() string { return s.chat }
+
+// SetHeader 设置每块消息的统一抬头（空=不加）。
+func (s *Sender) SetHeader(header string) { s.header = strings.TrimSpace(header) }
 
 // NewSender 按配置文件建发送器；path 为空用 ~/.mizar/gateway.json。
 func NewSender(path string) (*Sender, error) {
@@ -59,8 +69,19 @@ func (s *Sender) Send(chatID, text string) error {
 	if strings.TrimSpace(text) == "" {
 		return errors.New("消息内容为空")
 	}
-	chunks := splitForSend(text, maxChunkRunes)
+	// 预留抬头预算，保证抬头 + 正文不超单块上限。
+	budget := maxChunkRunes - len([]rune(s.header)) - 1
+	if budget < 200 {
+		budget = 200
+	}
+	chunks := chunkText(text, budget)
 	for i, c := range chunks {
+		if len(chunks) > 1 {
+			c = fmt.Sprintf("(%d/%d)\n%s", i+1, len(chunks), c)
+		}
+		if s.header != "" {
+			c = s.header + "\n" + c
+		}
 		if err := s.ad.Send(chatID, c); err != nil {
 			return fmt.Errorf("第 %d/%d 块发送失败: %w", i+1, len(chunks), err)
 		}
