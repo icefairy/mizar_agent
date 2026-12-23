@@ -3,6 +3,10 @@ package agent
 import (
 	"fmt"
 	"sync"
+	"time"
+
+	"mizar/internal/hookbus"
+	"mizar/internal/plugins"
 )
 
 // ============================================================================
@@ -200,6 +204,9 @@ type Hooks struct {
 	HookBus interface {
 		Fire(event, ctxJSON string) (int, []error)
 	}
+
+	// HookChains 事件驱动自愈规则引擎（默认关闭，见 internal/hookchains）。
+	HookChains HookChainEngine
 
 	// HookActionSink 接收 hookbus 受控动作（main.go 注入），让 TS hook_on
 	// 返回的动作在 main loop 关键决策点生效，无需为每种能力改 Go。
@@ -433,6 +440,14 @@ func (h *Hooks) fireToolResult(ctx *HookContext, log func(string)) {
 	hs := append([]HookFunc(nil), h.ToolResult...)
 	h.mu.Unlock()
 	h.fire("ToolResult", hs, ctx, log)
+	if h.HookChains != nil {
+		// 工具失败事件派发给自愈规则（默认关闭；深度/冷却/去重护栏在 Engine 内）。
+		outcome := "success"
+		if ctx.Err != nil {
+			outcome = "failed"
+		}
+		h.dispatchHookChains("ToolResult", outcome, plugins.MarshalCtx(ctx), log)
+	}
 }
 func (h *Hooks) fireCompactionBefore(ctx *HookContext, log func(string)) {
 	h.mu.Lock()
@@ -451,6 +466,71 @@ func (h *Hooks) fireError(ctx *HookContext, log func(string)) {
 	hs := append([]HookFunc(nil), h.Error...)
 	h.mu.Unlock()
 	h.fire("Error", hs, ctx, log)
+	if h.HookChains != nil {
+		h.dispatchHookChains("Error", "failed", plugins.MarshalCtx(ctx), log)
+	}
+}
+
+// HookChainDecision 是单条规则产出的受控动作集合（与 hookchains.Decision 同构）。
+type HookChainDecision struct {
+	RuleID  string
+	Actions []string // 受控动作 JSON，交给 hookbus.ParseActions 校验后执行
+}
+
+// HookChainEngine 是自愈规则引擎的最小接口（由 main.go 注入）。
+type HookChainEngine interface {
+	Evaluate(event, outcome, payloadJSON string, now time.Time) []HookChainDecision
+}
+
+// dispatchHookChains 把事件派发给自愈引擎；产出的动作进入 hookbus 受控队列。
+// 引擎默认关闭、异常只记日志，绝不阻断主循环。
+func (h *Hooks) dispatchHookChains(event, outcome, payloadJSON string, log func(string)) {
+	if h.HookChains == nil || h.HookActionSink == nil {
+		return
+	}
+	decisions := h.HookChains.Evaluate(event, outcome, payloadJSON, time.Now())
+	for _, d := range decisions {
+		_ = d.RuleID
+		for _, raw := range d.Actions {
+			actions, errs := hookbus.ParseActions(raw)
+			for _, err := range errs {
+				if log != nil {
+					log(fmt.Sprintf("hookchains %s 动作被拒: %v", d.RuleID, err))
+				}
+			}
+			for _, a := range actions {
+				if err := h.applyHookChainAction(a); err != nil && log != nil {
+					log(fmt.Sprintf("hookchains %s 动作 %s 失败: %v", d.RuleID, a.Op, err))
+				}
+			}
+		}
+	}
+}
+
+// applyHookChainAction 把自愈动作转成 hookbus.Bus 的受控原语调用。
+func (h *Hooks) applyHookChainAction(a hookbus.Action) error {
+	sink, ok := h.HookActionSink.(interface {
+		VolatileAppend(string)
+		ToolDecision(string, string)
+		CompactionKeep(int)
+		DelegationHint(string)
+	})
+	if !ok {
+		return fmt.Errorf("HookActionSink 不支持自愈动作")
+	}
+	switch a.Op {
+	case hookbus.OpVolatileAppend:
+		sink.VolatileAppend(a.Text)
+	case hookbus.OpToolDecision:
+		sink.ToolDecision(a.Decision, a.Text)
+	case hookbus.OpCompactionKeep:
+		sink.CompactionKeep(a.KeepRecentTokens)
+	case hookbus.OpDelegationHint:
+		sink.DelegationHint(a.Text)
+	default:
+		return fmt.Errorf("不支持的自愈动作 %q", a.Op)
+	}
+	return nil
 }
 
 // HookSpec 挂载点规格（文档生成/插件模板用）。

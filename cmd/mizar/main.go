@@ -37,6 +37,7 @@ import (
 	"mizar/internal/exporter"
 	"mizar/internal/gateway"
 	"mizar/internal/hookbus"
+	"mizar/internal/hookchains"
 	"mizar/internal/jobs"
 	"mizar/internal/learninggraph"
 	"mizar/internal/llm"
@@ -1717,6 +1718,13 @@ func main() {
 	// 的会话同目录（仿 sessions 结构）。跨项目注入 project 条目会让模型误认
 	// 当前项目（2026-11-16 实测），故分文件注入。
 	memStore := memory.NewStore(filepath.Join(config.ConfigDir(), "memory"))
+	// 写入时 80% 预警：推送到对话/日志，避免 MEMORY.md 静默截断。
+	memStore.OnBudgetWarning = func(st memory.BudgetStatus) {
+		log.Printf("⚠ %s", st.Warning)
+		if a.VerboseLog != nil {
+			a.VerboseLog("⚠ " + st.Warning)
+		}
+	}
 	memInject := true
 	if cfgMem, err := config.Load(config.DefaultPath()); err == nil {
 		memInject = cfgMem.MemoryOn()
@@ -2319,6 +2327,10 @@ func main() {
 	pm.SetHookBus(hookBus)
 	// 受控动作经 Hooks.HookActionSink 接入主循环决策点（见 internal/agent/hook_actions.go）。
 	a.Hooks.HookActionSink = hookBus
+	// 事件驱动自愈规则引擎（默认关闭；需 hook-chains.json 且 MIZAR_ENABLE_HOOK_CHAINS=1）。
+	// 产出动作经 hookbus.ParseActions 校验后写入受控队列，不直接执行 shell。
+	chainEngine := hookchains.NewFromFile("")
+	a.Hooks.HookChains = hookChainAdapter{chainEngine}
 	a.SubAgents.SetPolicyLimits(func() (int, int) {
 		ms, ts := hookBus.PendingDelegationLimit()
 		if a.Policy != nil {

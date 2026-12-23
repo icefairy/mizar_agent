@@ -147,6 +147,8 @@ func (m *tuiModel) recordUsage(u *agent.Usage, dur time.Duration) string {
 		// 附在提示后面，别让用户只看到一句「前缀已失效」却不知道是谁干的。
 		if cause := m.agent.RecentPerturbation(); cause != "" {
 			notice += "\n（可能原因：" + cause + "）"
+		} else if vs := m.agent.CacheAffinityViolations(); len(vs) > 0 {
+			notice += "\n（可能原因：缓存亲和违规——" + vs[len(vs)-1].Reason + "）"
 		}
 	}
 	return notice

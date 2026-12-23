@@ -24,10 +24,12 @@ package memory
 
 import (
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"unicode/utf8"
 )
 
 // 四类固定分类（对齐 CodeBuddy）。
@@ -55,9 +57,13 @@ func NormalizeCategory(c string) string {
 }
 
 // 注入上限：防止记忆无限膨胀挤占上下文。
+// 对齐 openclaude memdir：硬上限之外，写入时到 80% 就给反馈，而不是事后静默截断。
 const (
-	MaxInjectEntries = 200  // 最多注入条目数
-	MaxInjectBytes   = 8000 // 最多注入字节数（截断时尾部提示）
+	MaxInjectEntries = 200   // 最多注入条目数
+	MaxInjectBytes   = 8000  // 最多注入字节数（截断时尾部提示）
+	WarnRatio        = 0.8   // 写入时预警水位（80%）
+	MaxFileBytes     = 25000 // 单个 MEMORY.md 文件硬上限（25KB，对齐 openclaude MEMORY.md）
+	MaxFileLines     = 200   // 单文件行数硬上限（200 行）
 )
 
 const (
@@ -66,11 +72,24 @@ const (
 	entryPrefix = "- "
 )
 
+// BudgetStatus 描述当前记忆注入预算的使用情况（用于写入时预警）。
+type BudgetStatus struct {
+	Bytes      int     // 当前注入字节数
+	Entries    int     // 当前注入条目数
+	Ratio      float64 // Bytes / MaxInjectBytes
+	AtWarnings bool    // 是否已越过 80% 预警水位
+	Truncated  bool    // 是否已有条目因预算被截断
+	Warning    string  // 可读性预警文案（未越线时为空）
+}
+
 // Store 结构化记忆存储。
 type Store struct {
 	mu   sync.Mutex
 	dir  string
 	path string
+	// OnBudgetWarning 写入越过预警水位时的回调（由 main.go 接线，把提醒送进对话/日志）。
+	// 回调在锁外调用，避免重入死锁；为 nil 时仅记标准日志。
+	OnBudgetWarning func(status BudgetStatus)
 	// projectOnly 项目记忆模式：文件只承载 project 分类，注入/渲染只含 project 段。
 	// 全局存储（false）的注入则**跳过** project 分类——project 条目按工作路径
 	// 分文件（见 NewStorePath），跨项目注入会让模型误认当前项目
@@ -97,10 +116,10 @@ func NewStore(dir string) *Store {
 // project 分类，注入时只渲染 project 段。
 func NewStorePath(path string, projectOnly bool) *Store {
 	return &Store{
-		dir:        filepath.Dir(path),
-		path:       path,
+		dir:         filepath.Dir(path),
+		path:        path,
 		projectOnly: projectOnly,
-		entries:    make(map[string][]string),
+		entries:     make(map[string][]string),
 	}
 }
 
@@ -195,7 +214,66 @@ func (s *Store) Add(category, text string) error {
 		}
 	}
 	s.entries[cat] = append(s.entries[cat], text)
-	return s.saveLocked()
+	if err := s.saveLocked(); err != nil {
+		return err
+	}
+	// 写入时反馈：在 80% 水位就提醒（而非等 Render 静默截断），
+	// 让模型/用户知道该清理旧记忆了。
+	if st := s.injectBudgetLocked(); st.Warning != "" {
+		cb := s.OnBudgetWarning
+		s.mu.Unlock()
+		if cb != nil {
+			cb(st)
+		} else {
+			log.Printf("memory: %s", st.Warning)
+		}
+		s.mu.Lock()
+	}
+	return nil
+}
+
+// injectBudgetLocked 在持锁状态下计算注入预算占用（与 Render 同口径）。
+func (s *Store) injectBudgetLocked() BudgetStatus {
+	used, emitted := 0, 0
+	truncated := false
+	for _, c := range Categories() {
+		if s.projectOnly != (c == CategoryProject) {
+			continue
+		}
+		for _, item := range s.entries[c] {
+			if emitted >= MaxInjectEntries || used+len(item) > MaxInjectBytes {
+				truncated = true
+				break
+			}
+			used += len(item)
+			emitted++
+		}
+		if truncated {
+			break
+		}
+	}
+	st := BudgetStatus{
+		Bytes: used, Entries: emitted,
+		Ratio:     float64(used) / float64(MaxInjectBytes),
+		Truncated: truncated,
+	}
+	if st.Ratio >= WarnRatio || st.Entries >= int(float64(MaxInjectEntries)*WarnRatio) {
+		st.AtWarnings = true
+		st.Warning = fmt.Sprintf("MEMORY.md 注入预算已用 %d/%d 字节（%.0f%%）、%d/%d 条；"+
+			"请先用 /memory rm 清理过时条目，避免新记忆被截断（文件: %s）",
+			used, MaxInjectBytes, st.Ratio*100, emitted, MaxInjectEntries, s.path)
+	}
+	return st
+}
+
+// BudgetStatus 返回当前注入预算占用（只读，供诊断/测试）。
+func (s *Store) BudgetStatus() BudgetStatus {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.loadLocked(); err != nil {
+		return BudgetStatus{}
+	}
+	return s.injectBudgetLocked()
 }
 
 // Remove 删除分类下第 idx 条（1-based，与 list 输出对齐）。返回是否删除成功。
@@ -232,11 +310,33 @@ func (s *Store) Clear(category string) error {
 }
 
 func (s *Store) saveLocked() error {
+	content := s.renderLocked()
+	// 文件级硬上限（对齐 openclaude MEMORY.md 200 行 / 25KB）：
+	// 超限按行再按字节截断，绝不静默让文件无限膨胀。
+	lines := strings.Split(content, "\n")
+	truncated := false
+	if len(lines) > MaxFileLines {
+		lines = lines[:MaxFileLines]
+		truncated = true
+	}
+	content = strings.Join(lines, "\n")
+	if len(content) > MaxFileBytes {
+		// 按字节截断时回退到最后一个完整 UTF-8 字符边界（不切坏中文）。
+		cut := MaxFileBytes
+		for cut > 0 && !utf8.RuneStart(content[cut]) {
+			cut--
+		}
+		content = content[:cut]
+		truncated = true
+	}
+	if truncated {
+		content += "\n（MEMORY.md 超过 200 行 / 25KB 上限已截断，请清理过时条目）\n"
+	}
 	if err := os.MkdirAll(s.dir, 0o755); err != nil {
 		return fmt.Errorf("memory: mkdir %s: %w", s.dir, err)
 	}
 	tmp := s.path + ".tmp"
-	if err := os.WriteFile(tmp, []byte(s.renderLocked()), 0o644); err != nil {
+	if err := os.WriteFile(tmp, []byte(content), 0o644); err != nil {
 		return fmt.Errorf("memory: write %s: %w", tmp, err)
 	}
 	return os.Rename(tmp, s.path)

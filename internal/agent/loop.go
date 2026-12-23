@@ -247,6 +247,8 @@ type Agent struct {
 	// 首次准入的 system 文本在会话内**冻结**（messages[0] 不变），之后各段若变化，
 	// 只把变化的那几段发到 volatile 的「系统提示更新」里，不重写 messages[0]。
 	sysAdmit *systemAdmission
+	// affinity 缓存亲和守卫：钉住 system 前缀指纹、约束 volatile 预算与易变值。
+	affinity *cacheAffinityGuard
 
 	// cacheStats 系统提示词缓存命中率统计
 	cacheStats *CacheStats
@@ -682,7 +684,15 @@ func (a *Agent) buildVolatileSection() string {
 			}
 		}
 	}
-	return sb.String()
+	// 硬约束：volatile 只追加、不改写已发历史前缀，且总长受预算限制。
+	// 超预算时截断并记违规/归因，不让一份失控的插件动态上下文把每次请求撑爆。
+	out := sb.String()
+	budget := VolatileBudget()
+	if r := []rune(out); len(r) > budget {
+		out = string(r[:budget])
+		a.affinityGuard().violate(fmt.Sprintf("volatile 超出字符预算 %d（已截断；请收敛动态注入）", budget))
+	}
+	return out
 }
 
 // ReloadTools 插件热加载 / 工具或技能集合变化后调用。
@@ -782,8 +792,10 @@ func (a *Agent) Run(task string) (reply string, err error) {
 		AgentName: "mizar",
 	}
 	a.Hooks.fireRunStart(runCtx, a.logf)
+	sysPrompt := a.SystemPrompt()
+	a.affinityGuard().checkSystem(sysPrompt)
 	msgs := []Message{
-		{Role: RoleSystem, Content: a.SystemPrompt()},
+		{Role: RoleSystem, Content: sysPrompt},
 	}
 	// 时间感知：交给上游璇玑网关（InjectTimeLine → 最后一条 user）。
 	// 客户端不再挂「当前实时时间」——它精确到秒、每轮都变，挂在本轮 user（turn）
@@ -823,7 +835,10 @@ func (a *Agent) Run(task string) (reply string, err error) {
 	// 为什么放在 turn 之后而不是之前：放之前会挤掉 turn 在历史里的位置，
 	// 下一轮的前缀在历史末尾就断了；放之后前缀可覆盖到整条 turn。
 	if vol := strings.TrimSpace(a.VolatilePrompt()); vol != "" {
-		msgs = append(msgs, Message{Role: RoleUser, Kind: KindVolatile, Content: vol})
+		vol = a.affinityGuard().checkVolatile(vol, VolatileBudget())
+		if vol != "" {
+			msgs = append(msgs, Message{Role: RoleUser, Kind: KindVolatile, Content: vol})
+		}
 	}
 	if mem := strings.TrimSpace(a.MemoryPrompt); mem != "" {
 		msgs = append(msgs, Message{Role: RoleUser, Kind: KindMemory, Content: mem})

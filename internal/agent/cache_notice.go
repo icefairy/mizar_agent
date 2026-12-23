@@ -142,6 +142,14 @@ func (a *Agent) NotePerturbation(reason string) {
 	}
 	a.perturbMu.Lock()
 	a.perturbations = append(a.perturbations, PrefixPerturbation{Reason: reason, At: time.Now()})
+	if vs := a.affinityGuard().Violations(); len(vs) > 0 {
+		last := vs[len(vs)-1]
+		if time.Since(last.At) <= perturbationWindow {
+			a.perturbations = append(a.perturbations, PrefixPerturbation{
+				Reason: "缓存亲和违规：" + last.Reason, At: last.At,
+			})
+		}
+	}
 	if len(a.perturbations) > 8 {
 		a.perturbations = a.perturbations[len(a.perturbations)-8:]
 	}

@@ -2,12 +2,132 @@ package agent
 
 import (
 	"fmt"
+	"os"
 	"sort"
 	"strings"
+	"time"
 
 	"mizar/internal/context"
+	"mizar/internal/diag"
 	"mizar/internal/shell"
 )
+
+// 缓存亲和硬约束（对齐 openclaude src/query.ts:1120：system prompt 里任何每轮变化
+// 都会作废其后整条前缀缓存）：
+//   - 时间、会话 ID、步数等易变值一律不进 system；动态内容只追加在 turn 之后的 volatile 层；
+//   - 本节用「准入时快照 + 每轮守卫」把这条纪律变成可执行的不变量，违规不静默放行：
+//     测试环境（MIZAR_CACHE_AFFINITY_STRICT=1）直接 panic，生产环境记录诊断日志，
+//     并把违规原因喂给缓存未命中归因（RecentPerturbation）。
+const (
+	cacheAffinityStrictEnv = "MIZAR_CACHE_AFFINITY_STRICT"
+	cacheAffinityMaxEvents = 8
+	volatileBudgetDefault  = 24000 // volatile 单条 user 消息字符上限（~6K token）
+)
+
+// volatileBudgetEnv 是 volatile 预算的独立环境变量。
+const volatileBudgetEnv = "MIZAR_VOLATILE_MAX_CHARS"
+
+// VolatileBudget 返回本次会话 volatile 层的字符上限（可由 MIZAR_VOLATILE_MAX_CHARS 覆盖）。
+func VolatileBudget() int {
+	if n := parseIntEnv(volatileBudgetEnv); n > 0 {
+		return n
+	}
+	return volatileBudgetDefault
+}
+
+func parseIntEnv(key string) int {
+	s := strings.TrimSpace(os.Getenv(key))
+	n := 0
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return 0
+		}
+		n = n*10 + int(r-'0')
+		if n > 1<<20 {
+			return 0
+		}
+	}
+	return n
+}
+
+// CacheAffinityViolation 是一次缓存亲和违规记录。
+type CacheAffinityViolation struct {
+	Reason string
+	At     time.Time
+}
+
+// cacheAffinityGuard 守卫 system 前缀与 volatile 层的不变量。
+type cacheAffinityGuard struct {
+	frozenHash string // 准入时 system 的 FNV-1a 指纹（避免持有全文副本）
+	checked    int
+	violations []CacheAffinityViolation
+}
+
+// affinityHash 计算字符串指纹（FNV-1a 64 位，无外部依赖）。
+func affinityHash(s string) uint64 {
+	var h uint64 = 14695981039346656037
+	for i := 0; i < len(s); i++ {
+		h ^= uint64(s[i])
+		h *= 1099511628211
+	}
+	return h
+}
+
+// freezeSystem 在首次准入 system 时钉住指纹。
+func (g *cacheAffinityGuard) freezeSystem(s string) {
+	g.frozenHash = fmt.Sprintf("%016x", affinityHash(s))
+}
+
+// checkSystem 在每次 Run 组装 messages[0] 时校验：system 必须与准入时逐字节一致。
+func (g *cacheAffinityGuard) checkSystem(s string) {
+	if g == nil || g.frozenHash == "" {
+		return
+	}
+	if fmt.Sprintf("%016x", affinityHash(s)) == g.frozenHash {
+		return
+	}
+	g.violate("system 前缀在会话内发生变化（会作废其后全部历史缓存）")
+}
+
+// checkVolatile 在 volatile 拼装完成后校验：只追加动态内容、且总长受预算约束。
+func (g *cacheAffinityGuard) checkVolatile(s string, budget int) string {
+	if g == nil || strings.TrimSpace(s) == "" {
+		return s
+	}
+	if budget <= 0 {
+		budget = volatileBudgetDefault
+	}
+	if len([]rune(s)) > budget {
+		s = string([]rune(s)[:budget])
+		g.violate(fmt.Sprintf("volatile 超出字符预算 %d（已截断；请收敛动态注入）", budget))
+	}
+	// 易变值守卫：秒级时间戳 / 当前步数 / 会话 ID 若出现在 volatile，
+	// 会让每轮缓存必然失效（对齐 openclaude「system/volatile 中不放每轮变化」）。
+	if strings.Contains(s, "当前实时时间") || strings.Contains(s, "当前时间：") {
+		g.violate("volatile 中出现秒级实时时间（应交给上游网关注入或按间隔刷新）")
+	}
+	return s
+}
+
+func (g *cacheAffinityGuard) violate(reason string) {
+	g.checked++
+	if len(g.violations) >= cacheAffinityMaxEvents {
+		g.violations = g.violations[1:]
+	}
+	g.violations = append(g.violations, CacheAffinityViolation{Reason: reason, At: time.Now()})
+	diag.Logf("cache", "缓存亲和违规: %s", reason)
+	if strings.EqualFold(strings.TrimSpace(os.Getenv(cacheAffinityStrictEnv)), "1") {
+		panic("cache affinity violation: " + reason)
+	}
+}
+
+// Violations 返回最近的缓存亲和违规（诊断/测试用）。
+func (g *cacheAffinityGuard) Violations() []CacheAffinityViolation {
+	if g == nil {
+		return nil
+	}
+	return append([]CacheAffinityViolation(nil), g.violations...)
+}
 
 // systemSection 是 system 提示里的一个命名段（按顺序拼起来就是 messages[0]）。
 //
@@ -132,7 +252,24 @@ func (a *Agent) admitSystemPrompt() string {
 		base[s.name] = s.text
 	}
 	a.sysAdmit = &systemAdmission{frozen: sb.String(), sections: base}
+	if a.affinity == nil {
+		a.affinity = &cacheAffinityGuard{}
+	}
+	a.affinity.freezeSystem(a.sysAdmit.frozen)
 	return a.sysAdmit.frozen
+}
+
+// affinityGuard 返回 Agent 的缓存亲和守卫（未初始化时懒创建，保证 nil-safe）。
+func (a *Agent) affinityGuard() *cacheAffinityGuard {
+	if a.affinity == nil {
+		a.affinity = &cacheAffinityGuard{}
+	}
+	return a.affinity
+}
+
+// CacheAffinityViolations 返回最近的缓存亲和违规（诊断/测试用）。
+func (a *Agent) CacheAffinityViolations() []CacheAffinityViolation {
+	return a.affinityGuard().Violations()
 }
 
 // SystemUpdatePrompt 返回「系统提示更新」文本（无更新时为空）。
