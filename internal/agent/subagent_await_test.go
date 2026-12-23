@@ -98,3 +98,45 @@ func TestDelegateTool_AwaitAction(t *testing.T) {
 		t.Fatalf("delegate await 应返回完成数 1: %s err=%v", out, err)
 	}
 }
+
+// 实测模型在 action=await 时漏传 batch（或把整段参数塞进 args 字符串），
+// 不应整轮报 "await_subagents: batch required"；缺 batch 时按最近批次推断。
+func TestAwaitBatch_TolerantArgs(t *testing.T) {
+	llm := &scriptedLLM{script: []string{`{"action":"reply","text":"done"}`}}
+	sm := newTestManager(llm, nil)
+	hs, err := sm.LaunchBatch([]SubagentLaunchRequest{{Goal: "任务A"}, {Goal: "任务B"}}, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	batch := hs[0].Batch
+	waitState(sm, hs[0].ID, 2*time.Second)
+	waitState(sm, hs[1].ID, 2*time.Second)
+
+	cases := []struct {
+		name string
+		args string
+	}{
+		{"缺 batch", `{"action":"await","timeout_seconds":5}`},
+		{"args 字符串壳且缺 batch", `{"action":"await","args":"{\"timeout_seconds\":5}"}`},
+		{"args 字符串壳带 batch", `{"action":"await","args":"{\"batch\":\"` + batch + `\"}"}`},
+		{"batch_id 别名", `{"action":"await","batch_id":"` + batch + `"}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			out, err := DelegateTool(sm).Run(tc.args)
+			if err != nil {
+				t.Fatalf("应容错成功: %s err=%v", tc.args, err)
+			}
+			var res struct {
+				Batch     string `json:"batch"`
+				Completed int    `json:"completed"`
+			}
+			if err := json.Unmarshal([]byte(out), &res); err != nil {
+				t.Fatalf("返回非 JSON: %s (%v)", out, err)
+			}
+			if res.Batch != batch || res.Completed != 2 {
+				t.Fatalf("await 结果不对: %+v (out=%s)", res, out)
+			}
+		})
+	}
+}

@@ -1411,14 +1411,23 @@ func DelegateTool(sm *SubagentManager) plugins.Tool {
 	return plugins.Tool{
 		Name:        "delegate_task",
 		Description: desc,
-		Run: func(args string) (string, error) {
-			args = unwrapArgsJSON(args)
+		Run: func(raw string) (string, error) {
+			// 模型偶尔把 {"action":"await",...} 再包一层 {"args":"..."}，
+			// 剥壳会丢掉外层 action：先从原参识别 action，再剥壳交给 awaitBatchJSON。
+			var rawAction struct {
+				Action string `json:"action"`
+			}
+			_ = json.Unmarshal([]byte(raw), &rawAction)
+			args := unwrapArgsJSON(raw)
 			// P1 续跑：{"action":"continue","id":"sub-3","message":"..."}
 			// 给已终态的子代理追加一轮，沿用原 role/model/working_dir 与工具白名单。
 			var cont struct {
 				Action  string `json:"action"`
 				ID      string `json:"id"`
 				Message string `json:"message"`
+			}
+			if strings.EqualFold(rawAction.Action, "await") {
+				return sm.awaitBatchJSON(args)
 			}
 			if json.Unmarshal([]byte(args), &cont) == nil && strings.EqualFold(cont.Action, "await") {
 				return sm.awaitBatchJSON(args)

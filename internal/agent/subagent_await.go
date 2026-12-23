@@ -73,18 +73,32 @@ func AwaitSubagentsTool(sm *SubagentManager) plugins.Tool {
 }
 
 func (sm *SubagentManager) awaitBatchJSON(args string) (string, error) {
+	args = unwrapArgsJSON(args)
 	var p struct {
 		Batch          string  `json:"batch"`
+		BatchID        string  `json:"batch_id"`
 		TimeoutSeconds float64 `json:"timeout_seconds"`
 	}
-	if err := json.Unmarshal([]byte(args), &p); err != nil || strings.TrimSpace(p.Batch) == "" {
+	if err := json.Unmarshal([]byte(args), &p); err != nil {
+		return `{"error": "batch required"}`, fmt.Errorf("await_subagents: batch required")
+	}
+	batch := strings.TrimSpace(p.Batch)
+	if batch == "" {
+		batch = strings.TrimSpace(p.BatchID)
+	}
+	if batch == "" {
+		// 模型常漏传 batch（如 {"action":"await","timeout_seconds":60}）：
+		// 按最近创建的批次推断，避免整轮白烧一次 "batch required" 重试。
+		batch = sm.latestBatch()
+	}
+	if batch == "" {
 		return `{"error": "batch required"}`, fmt.Errorf("await_subagents: batch required")
 	}
 	timeout := time.Duration(p.TimeoutSeconds * float64(time.Second))
 	if timeout <= 0 {
 		timeout = 120 * time.Second
 	}
-	hs, timedOut, err := sm.AwaitBatch(p.Batch, timeout)
+	hs, timedOut, err := sm.AwaitBatch(batch, timeout)
 	if err != nil {
 		return fmt.Sprintf(`{"error": %q}`, err.Error()), err
 	}
@@ -96,11 +110,28 @@ func (sm *SubagentManager) awaitBatchJSON(args string) (string, error) {
 		}
 	}
 	b, _ := json.Marshal(map[string]interface{}{
-		"batch":     p.Batch,
+		"batch":     batch,
 		"count":     len(hs),
 		"completed": completed,
 		"timed_out": timedOut,
 		"handles":   hs,
 	})
 	return string(b), nil
+}
+
+// latestBatch 返回 subs 中最近创建且带 batch 的批次 id（无则空）。
+func (sm *SubagentManager) latestBatch() string {
+	sm.mu.RLock()
+	defer sm.mu.RUnlock()
+	var latest string
+	var newest time.Time
+	for _, h := range sm.subs {
+		if h.Batch == "" {
+			continue
+		}
+		if h.CreatedAt.After(newest) || (h.CreatedAt.Equal(newest) && h.Batch > latest) {
+			latest, newest = h.Batch, h.CreatedAt
+		}
+	}
+	return latest
 }
