@@ -15,6 +15,8 @@ package main
 import (
 	"os"
 	"path/filepath"
+
+	"mizar/internal/profile"
 )
 
 // pluginFSWrite 写文件，并自动创建父目录。
@@ -27,11 +29,20 @@ func pluginFSWrite(p, c string) error {
 	return os.WriteFile(p, []byte(c), 0o644)
 }
 
-// pluginEnv 读环境变量；对 HOME 做跨平台兜底。
+// pluginEnv 读环境变量；对 HOME 做跨平台兜底，对 MIZAR_PROFILE 做 profile 注入。
 //
 // 回退顺序：环境变量本身 → USERPROFILE → os.UserHomeDir()。
 // 只对 HOME 生效，其它变量保持原样语义（不发明值），避免插件逻辑受干扰。
+// MIZAR_PROFILE 例外：如果当前进程由 -profile <name> 启动（profile.SetName），
+// 则 env("MIZAR_PROFILE") 返回该名字，让内置插件（skill_market / memory / db /
+// image_vision / time_context / memory_hmem）与 Go 侧 config.ConfigDir() 对齐；
+// 否则沿用进程环境变量（供外部显式覆盖）。
 func pluginEnv(name string) string {
+	if name == profile.EnvName {
+		if n := profile.Name(); n != "" {
+			return n
+		}
+	}
 	if v := os.Getenv(name); v != "" {
 		return v
 	}

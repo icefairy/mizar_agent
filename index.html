@@ -110,7 +110,7 @@
 <body>
   <div class="container">
     <header>
-      <div class="badge">AGPL v3</div><div class="badge">v1.0.0</div>
+      <div class="badge">AGPL v3</div><div class="badge">v1.0.1</div>
       <h1>开阳 <span>Mizar</span></h1>
       <div class="tagline">北斗第六星 · 双星系统 —— 主星与辅星，互为陪伴，缺一不可。</div>
       <div class="stars">⭐ 极简 · 零依赖 · 单文件 · 可自举 AI Agent 框架</div>
@@ -154,9 +154,8 @@
       <h2>最新动态</h2>
       <div class="grid cols-2">
         <div class="card">
-          <h3>v1.0.0 · 用户现场自演化（统一 hook 总线 + TS 策略层）</h3>
-          <p>在插件体系之上新增第二条扩展轴线：<strong>Go 守不变量与执行，TS 出策略与建议</strong>。缓存命中率自适应、压缩有效性调优、工具护栏、委派预算等强环境相关策略，可在用户现场改 <code>.ts</code> 热生效，无需发版。</p>
-          <p><code>~/.mizar/extensions/*.ts</code> 里 <code>hook_on(event, cb)</code> 返回值升级为「受控动作 JSON」，经 Go schema 校验后在主循环生效；<code>~/.mizar/policies/*.ts</code> 提供 4 个决策点，<code>/policy metrics</code> 汇总遥测、<code>/policy eval</code> 影子评估、<code>/policy promote</code> 达标才生效、<code>/policy rollback</code> 一键回滚。</p>
+          <h3>v1.0.1 · 修复 -profile 下内置插件路径隔离</h3>
+          <p>修复 <code>-profile dev</code> 下 <code>/market install</code> 等内置插件仍把文件写到默认 <code>~/.mizar</code> 的问题：宿主 <code>env("MIZAR_PROFILE")</code> 现在跟随当前 profile，<code>skill_market</code> / <code>memory</code> / <code>memory_hmem</code> / <code>db</code> / <code>image_vision</code> / <code>time_context</code> 六个内置插件统一按 <code>~/.mizar/profiles/&lt;name&gt;</code> 落地，多实例互不干扰。</p>
         </div>
         <div class="card">
           <h3>更早的版本</h3>
@@ -169,7 +168,7 @@
       <h2>快速开始</h2>
       <div class="code">
 <span class="cm"># 从 GitHub Release 下载 xz 预编译包（选对应平台）</span>
-curl -LO https://github.com/icefairy/mizar_agent/releases/download/v1.0.0/mizar-linux-amd64.xz
+curl -LO https://github.com/icefairy/mizar_agent/releases/download/v1.0.1/mizar-linux-amd64.xz
 xz -d mizar-linux-amd64.xz
 chmod +x mizar-linux-amd64
 ./mizar-linux-amd64

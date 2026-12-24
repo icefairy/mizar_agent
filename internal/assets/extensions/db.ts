@@ -2,7 +2,7 @@
 // @version 1.0.0
 /**
  * 支持 PostgreSQL / MySQL / SQLite 的常用增删改查。
- * 连接信息由用户或其他技能提供（保存在 ~/.mizar/db_connections.json，或按需直接传 dsn）。
+ * 连接信息由用户或其他技能提供（保存在当前 profile 的 db_connections.json，或按需直接传 dsn）。
  *
  * 工具：
  *   db_conn     管理连接配置（add / list / remove / test）
@@ -21,7 +21,12 @@
 const CONFIG_PATH = (function () {
   let h = "";
   try { h = env("MIZAR_HOME") || env("HOME") || env("USERPROFILE") || ""; } catch (e) {}
-  return (h || ".") + '/.mizar/db_connections.json';
+  let prof = "";
+  try { prof = env("MIZAR_PROFILE") || ""; } catch (e) {}
+  prof = prof.replace(/[^A-Za-z0-9._-]/g, "");
+  const dir = (h || ".").replace(/\/+$/, '') + '/.mizar' +
+    (prof && prof !== '.' && prof !== '..' ? '/profiles/' + prof : '');
+  return dir + '/db_connections.json';
 })();
 
 interface Conn {

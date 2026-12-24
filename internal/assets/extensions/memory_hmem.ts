@@ -44,13 +44,19 @@ interface MemItem {
 
 // ── 路径 / 环境 ───────────────────────────────
 
-function homeDir(): string {
+function mizarDir(): string {
   let h = "";
   try { h = env("MIZAR_HOME") || env("HOME") || env("USERPROFILE") || ""; } catch (e) { /* env 不可用则降级 */ }
-  return h || ".";
+  const home = (h || ".").replace(/\/+$/, "");
+  let prof = "";
+  try { prof = env("MIZAR_PROFILE") || ""; } catch (e) { prof = ""; }
+  prof = prof.replace(/[^A-Za-z0-9._-]/g, "");
+  return prof && prof !== "." && prof !== ".."
+    ? home + "/.mizar/profiles/" + prof
+    : home + "/.mizar";
 }
 function configFile(): string {
-  return homeDir() + "/.mizar/memory/hmem-config.json";
+  return mizarDir() + "/memory/hmem-config.json";
 }
 function getEnv(k: string): string {
   try { return env(k) || ""; } catch (e) { return ""; }

@@ -12,6 +12,8 @@ func TestSteerRejectsForeignConversation(t *testing.T) {
 	srv, ts, cookies := newProviderTestServer(t)
 
 	// 模拟当前运行归属于会话 A
+	srv.markRunning("conv-A", true)
+	defer srv.markRunning("conv-A", false)
 	srv.setRunConv("conv-A")
 	if srv.RunConv() != "conv-A" {
 		t.Fatalf("RunConv=%q want conv-A", srv.RunConv())

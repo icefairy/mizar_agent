@@ -25,13 +25,19 @@ interface TimeState {
 
 // ── 路径 / 配置 ───────────────────────────────
 
-function homeDir(): string {
+function mizarDir(): string {
   let h = "";
   try { h = env("MIZAR_HOME") || env("HOME") || env("USERPROFILE") || ""; } catch (e) { /* env 不可用则降级 */ }
-  return h || ".";
+  const home = (h || ".").replace(/\/+$/, "");
+  let prof = "";
+  try { prof = env("MIZAR_PROFILE") || ""; } catch (e) { prof = ""; }
+  prof = prof.replace(/[^A-Za-z0-9._-]/g, "");
+  return prof && prof !== "." && prof !== ".."
+    ? home + "/.mizar/profiles/" + prof
+    : home + "/.mizar";
 }
 function configFile(): string {
-  return homeDir() + "/.mizar/time-context.json";
+  return mizarDir() + "/time-context.json";
 }
 
 function loadState(): { intervalMinutes: number; lastInjectUnix: number } {

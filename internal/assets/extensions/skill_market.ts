@@ -8,7 +8,8 @@
 //   清单   GET /api/v1/skills/<slug>/files
 //   单文件 GET /api/v1/skills/<slug>/file?path=SKILL.md  （302 跳 COS，http_request 自动跟随）
 //
-// 落地：~/.mizar/skills/<name>/ ，mizar 技能目录自动发现，装完即用。
+// 落地：<profile 目录>/skills/<name>/ （默认 ~/.mizar/skills，profile 为
+// ~/.mizar/profiles/<name>/skills），mizar 技能目录自动发现，装完即用。
 //
 // 网络统一走宿主 http_request（Go 原生 HTTP，自动跟随 302、无 fork 开销）；
 // 文件落地统一走 fs_write（宿主自动建父目录），全程不依赖系统 shell，
@@ -22,15 +23,26 @@ declare const env: (name: string) => string;
 
 const SKILLHUB = "https://api.skillhub.cn";
 
-/** 家目录：优先 MIZAR_HOME/HOME/USERPROFILE，不硬编码 /root。
- *  宿主 env() 已对 HOME 做 USERPROFILE/UserHomeDir 兜底，这里再保一层，
- *  确保 Windows 上不会把 ~/.mizar 解析到 <当前盘>:\root。 */
-function homeDir(): string {
+/** profile 感知的 mizar 配置目录：与 Go 侧 internal/profile.Dir() 对齐。
+ *  1) 宿主 env("MIZAR_PROFILE") 在 -profile 启动时由 pluginEnv 注入；
+ *  2) 若插件被旧宿主加载（env 未注入），仍可回退进程环境变量 MIZAR_PROFILE；
+ *  3) 默认 ~/.mizar（MIZAR_HOME 可为多用户/测试改家目录）。
+ *  绝不硬编码 /root，且 profile 名已由 Go 侧白名单清洗（[A-Za-z0-9._-]）。 */
+function mizarDir(): string {
   let h = "";
   try { h = env("MIZAR_HOME") || env("HOME") || env("USERPROFILE") || ""; } catch (e) { h = ""; }
-  return h || ".";
+  const home = (h || ".").replace(/\/+$/, "");
+  let prof = "";
+  try { prof = env("MIZAR_PROFILE") || ""; } catch (e) { prof = ""; }
+  if (!prof && typeof process !== "undefined" && (process as any).env) {
+    prof = (process as any).env.MIZAR_PROFILE || "";
+  }
+  prof = prof.replace(/[^A-Za-z0-9._-]/g, "");
+  return prof && prof !== "." && prof !== ".."
+    ? home + "/.mizar/profiles/" + prof
+    : home + "/.mizar";
 }
-const MIZAR_DIR = homeDir().replace(/\/+$/, "") + "/.mizar";
+const MIZAR_DIR = mizarDir();
 const SKILLS_DIR = MIZAR_DIR + "/skills";
 const STATE_DIR = MIZAR_DIR + "/skill-market";
 const LAST_SEARCH = STATE_DIR + "/last-search.json";
@@ -196,7 +208,7 @@ export function tool_market_skill_show(args: string): string {
   return lines.join("\n");
 }
 
-/** 安装云技能到 ~/.mizar/skills/<name>/（含 assets/references 等子目录）。参数: {slug, dir?, force?} */
+/** 安装云技能到 <profile 目录>/skills/<name>/（含 assets/references 等子目录）。参数: {slug, dir?, force?} */
 export function tool_market_skill_install(args: string): string {
   const p = parseArgs(args);
   const slug = safeSlug(p.slug);
@@ -306,7 +318,7 @@ export function command_market(args: string): string {
       "  /market <关键词>              搜索技能（结果带编号）",
       "  /market hot                   按下载量列热门",
       "  /market show <编号|slug>      查看详情",
-      "  /market install <目标...>      安装到 ~/.mizar/skills/（装完即被技能系统发现）",
+      "  /market install <目标...>      安装到当前 profile 的 skills/（装完即被技能系统发现）",
       "        目标可多个：/market install 1 2 3  或  /market install 1,2,3",
       "        自定义目录名（仅单个）：/market install 1 --dir my-skill",
       "",

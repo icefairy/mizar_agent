@@ -2,9 +2,9 @@
 
 > 北斗第六星 · 双星系统 —— 主星与辅星，互为陪伴，缺一不可
 
-**当前版本：`v1.0.0`**
+**当前版本：`v1.0.1`**
 
-[![Version](https://img.shields.io/badge/version-v1.0.0-blue.svg)](#版本号从哪来)
+[![Version](https://img.shields.io/badge/version-v1.0.1-blue.svg)](#版本号从哪来)
 [![License](https://img.shields.io/badge/License-AGPL%20v3-blue.svg)](LICENSE)
 
 **开阳 (Mizar)** 是一个极简、零依赖、单文件、可自举的 AI Agent 框架。
@@ -265,7 +265,7 @@ mizar/
 
 ## 版本号从哪来
 
-**唯一真源**：`cmd/mizar/main.go` 的 `var version = "v1.0.0"`。改版本只改这一处，其余或自动派生、或需手改：
+**唯一真源**：`cmd/mizar/main.go` 的 `var version = "v1.0.1"`。改版本只改这一处，其余或自动派生、或需手改：
 
 | 位置 | 如何获取 | 是否手改 |
 |---|---|---|

@@ -5,7 +5,8 @@
  * 何时用：用户给出图片路径并要求描述/分析图片内容时，这是首选工具。
  * 参数: {path: string} 图片绝对路径（支持 jpg/png/gif/webp/bmp）；{prompt?: string} 可选自定义提示词。
  *
- * 配置来源：~/.mizar/config.json 的 base_url / api_key / model（与主程序一致）。
+ * 配置来源：当前 profile 的 config.json（~/.mizar/config.json 或
+ * ~/.mizar/profiles/<name>/config.json，与 Go 侧 config.ConfigDir 一致）。
  */
 export function tool_image_describe(args: string): string {
   const p = JSON.parse(args) as { path: string; prompt?: string };
@@ -57,7 +58,10 @@ function loadConfig(): Config {
   let model = getEnv('MIZAR_MODEL');
   try {
     const home = getEnv('MIZAR_HOME') || getEnv('HOME') || getEnv('USERPROFILE') || '.';
-    const raw = fs_read(home + '/.mizar/config.json');
+    const prof = (getEnv('MIZAR_PROFILE') || '').replace(/[^A-Za-z0-9._-]/g, '');
+    const dir = (home.replace(/\/+$/, '') || '.') + '/.mizar' +
+      (prof && prof !== '.' && prof !== '..' ? '/profiles/' + prof : '');
+    const raw = fs_read(dir + '/config.json');
     if (raw) {
       const cfg = JSON.parse(raw);
       baseUrl = baseUrl || cfg.base_url || '';

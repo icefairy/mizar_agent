@@ -77,10 +77,23 @@ func (l *evtLog) reset(conv string) {
 
 // emit 广播事件；会话相关事件先写入回放日志（带 seq）再广播。
 // 所有需要「切后台/断线后补齐」的事件都必须走这里，而不是直接用 hub.broadcast。
+//
+// 兜底归属：只有事件完全没带 conversation_id 时才按「唯一在跑的会话」补上。
+// 多会话并发时绝不能用 s.RunConv()（全局单值，会被后开始的那一轮覆盖），
+// 否则 A 会话的工具过程会被打上 B 的 id → 前端按 id 过滤时将 A 的过程
+// 渲染进 B 的显示框（用户实测「A 在跑、切到空闲 B，B 的工具框里出现 A 的执行过程」）。
 func (s *Server) emit(ev map[string]any) {
-	if s.evt != nil && ev["type"] == "event" {
+	if ev["type"] == "event" {
+		if conv, ok := ev["conversation_id"].(string); !ok || conv == "" {
+			running := s.runningConvsSnapshot()
+			if len(running) == 1 {
+				ev["conversation_id"] = running[0]
+			}
+		}
 		if conv, ok := ev["conversation_id"].(string); ok && conv != "" {
-			s.evt.append(conv, ev)
+			if s.evt != nil {
+				s.evt.append(conv, ev)
+			}
 		}
 	}
 	s.hub.broadcast(ev)
