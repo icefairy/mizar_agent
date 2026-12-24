@@ -1,3 +1,11 @@
+## [v1.0.1] — 2026-12-24 修复 -profile 下内置插件路径隔离
+
+### 🐛 修复
+- **`-profile` 下搜索/安装技能仍落到默认 `~/.mizar/skills`**：Go 侧 `-profile` 只改了 `config.ConfigDir()`，插件宿主 `pluginEnv` 未注入 `MIZAR_PROFILE`，而内置插件自行用 `HOME + "/.mizar"` 拼路径，导致 dev 等 profile 与默认实例串目录。
+  - `cmd/mizar/pluginfshost.go`：`pluginEnv("MIZAR_PROFILE")` 优先返回 `profile.Name()`（无 profile 时透传环境变量）。
+  - 6 个内置插件（`skill_market` / `memory` / `memory_hmem` / `db` / `image_vision` / `time_context`）统一按 `MIZAR_PROFILE` 拼 `<profile 目录>`，与 `internal/profile.Dir()` 对齐，并对 profile 名做白名单清洗。
+  - 补单测 `TestPluginEnvProfileInjection`、`TestSkillMarketInstallFollowsProfile`、`TestBundledPluginsFollowProfile`。
+
 ## [v1.0.0] — 2026-12-23 用户现场自演化（统一 hook 总线 + TS 策略层）
 
 - **`ts` 分支：用户现场自演化（统一 hook 总线 + TS 策略层）**：Go 守不变量与执行，TS 出策略与建议，不内嵌 Node、保持单二进制 `CGO_ENABLED=0`。
