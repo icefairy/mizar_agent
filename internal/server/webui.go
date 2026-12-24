@@ -1272,7 +1272,7 @@ func (s *Server) handleWebAbort(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
-// handleWebSteer POST /web/api/steer  { "content": "纠正消息", "conversation_id": "<可选>" }
+// handleWebSteer POST /web/api/steer  { "content": "纠正消息", "conversation_id": "<必填>" }
 // 响应 { ok, running }：running=false 表示当前没有活跃循环（或活跃循环属于别的会话），
 // 该消息不会被消费，前端应改作新任务补发（避免用户刚发的纠正被静默丢弃/串到别的会话）。
 func (s *Server) handleWebSteer(w http.ResponseWriter, r *http.Request) {
@@ -1284,26 +1284,26 @@ func (s *Server) handleWebSteer(w http.ResponseWriter, r *http.Request) {
 		errJSON(w, http.StatusBadRequest, "content required")
 		return
 	}
-	// 打断消息也可能带附件（粘贴图片后直接打断当前任务）：同样展开 @file: 引用
-	body.Content = expandFileRefs(body.Content)
-	// 归属判断：多会话并发下按会话查，不再用全局 runConv（并发时会互相覆盖）
-	running := s.runLiveFor(body.ConversationID)
-	if body.ConversationID == "" {
-		// 非 Web 入口：沿用全局判断
-		running = s.runLive()
+	// 纠正消息必须指定会话，且该会话自己真有活跃循环：
+	// 绝不能用全局 runLive() 兜底——A 在跑、用户切到 B 发消息时，若前端误走
+	// /web/api/steer（例如服务端 runningConvs 轮询有延迟），全局判断会让
+	// B 的消息被当成「用户快速纠正」注入 A 的循环，造成跨会话串台。
+	// 注意：非 Web 入口（/v1、/rpc）直接跑模板实例，不存在多会话归属，仍允许空 id。
+	if body.ConversationID != "" && !s.runLiveFor(body.ConversationID) {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "running": false})
+		return
 	}
+	ag := s.agentFor(body.ConversationID)
+	if ag == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "running": false})
+		return
+	}
+	running := ag.Running()
 	if running {
-		ag := s.agentFor(body.ConversationID)
-		if ag == nil {
-			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "running": false})
-			return
-		}
 		ag.Steer(body.Content)
 		// 落盘到会话历史：否则刷新页面后这条纠正消息就不见了（只有内存里被循环消费）。
-		if body.ConversationID != "" {
-			s.web.store.appendMsg(body.ConversationID, convMessage{Role: "user", Content: body.Content,
-				Attachments: attachmentsFromRefs(body.Content)})
-		}
+		s.web.store.appendMsg(body.ConversationID, convMessage{Role: "user", Content: body.Content,
+			Attachments: attachmentsFromRefs(body.Content)})
 		s.logf("web agent.steer: %s", truncateStr(body.Content, 80))
 	} else {
 		s.logf("web agent.steer (no active run, deferred): %s", truncateStr(body.Content, 80))

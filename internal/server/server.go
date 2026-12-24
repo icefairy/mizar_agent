@@ -151,7 +151,9 @@ func (s *Server) runLiveFor(convID string) bool {
 		if a := s.pool.peek(convID); a != nil {
 			return a.Running()
 		}
-		return false
+		// 非 Web 入口（/v1、/rpc）直接跑模板实例，pool 里没有该会话的克隆；
+		// 模板实例确实在跑时允许 steer（单运行，无跨会话串台风险）。
+		return s.agent != nil && s.agent.Running()
 	}
 	return s.runLive()
 }

@@ -44,8 +44,11 @@
   // runningConvs：服务端上报的「正在运行的会话」集合（多会话并发）。
   // 单值 runningConv 已不够用 —— 两个会话同时跑时只记一个会误判。
   let runningConvs = new Set();
-  // isConvRunningHere 该会话此刻是否真的在跑。
-  // 优先看集合（服务端真值），集合为空时退回 busyConv/runningConv 兼容老服务端。
+  // isConvRunningHere 该会话此刻是否真的在跑（仅用于回显缓存事件/中止按钮）。
+  // 注意：**不能**用它决定「是否在别的会话正在跑时把本会话消息 steer 进当前循环」——
+  // 服务端 runningConvs 轮询有延迟，A 的 loop 在最后一个工具返回后到 run_done
+  // 之间可能已从集合消失，但仍在跑最后一步。发消息一律走 runTurn 排队/新任务，
+  // 由服务端按会话独占锁决定能否立即执行，避免跨会话串台。
   function isConvRunningHere(convId) {
     // 本地集合与服务端集合取并集：任意一侧认为在跑就算在跑。
     // 取并集而不是"服务端优先"：服务端轮询有延迟，刚发起的这一轮在服务端还没置位，
@@ -1120,7 +1123,11 @@
   function replayEvtLog(convId) {
     const arr = evtLog[convId];
     if (!arr || !arr.length) return;
+    // 重放期间锁定归属：回调（onToolCall/handleStream）只认当前 DOM 的轮，
+    // 若期间已切走会话，必须立即停手，否则 A 的过程会画进 B 的 steps 框。
+    const cur = convId;
     arr.forEach((e) => {
+      if (curConv !== cur) return;
       if (e.kind === "tool_call") onToolCall(e.tool, e.args);
       else if (e.kind === "tool_result") onToolResult(e.tool, e.result);
       else if (e.kind === "stream") handleStream(e.step, e.delta, e.skind);
@@ -1370,27 +1377,30 @@
   // 处理一条服务端事件（live 与 backfill 共用同一路径，保证渲染完全一致）
   function handleServerEvent(m) {
     const evConv = m.conversation_id == null ? "" : m.conversation_id;
+    // 归属不在当前会话的事件只缓存、不渲染：多会话并发时 WS 是全客户端广播，
+    // 前端必须按会话 id 把 A 的过程挡在 B 的界面之外（切回 A 时再重放）。
+    // 兜底：老服务端个别事件不带 conversation_id 时视作当前会话，保持兼容。
+    if (evConv !== "" && evConv !== curConv) return;
     if (typeof m.seq === "number") setCursor(evConv, m.seq);
-    const forCurrent = (evConv === "" || evConv === curConv);
     if (m.event === "tool_call") {
       pushEvt(evConv, { kind: "tool_call", tool: m.tool, args: m.args, seq: m.seq });
-      if (forCurrent) onToolCall(m.tool, m.args);
+      onToolCall(m.tool, m.args);
     } else if (m.event === "tool_result") {
       pushEvt(evConv, { kind: "tool_result", tool: m.tool, result: m.result, seq: m.seq });
-      if (forCurrent) onToolResult(m.tool, m.result);
+      onToolResult(m.tool, m.result);
     } else if (m.event === "stream") {
       pushEvt(evConv, { kind: "stream", step: m.step, delta: m.delta, skind: m.kind, seq: m.seq });
-      if (forCurrent) handleStream(m.step, m.delta, m.kind);
+      handleStream(m.step, m.delta, m.kind);
     } else if (m.event === "llm_response") {
       // 每步结束的完整回复：作为条目收尾（避免重放后步骤一直显示光标）
-      if (forCurrent && thinkStepEl) { thinkStepEl.classList.remove("cursor"); thinkStepEl = null; }
+      if (thinkStepEl) { thinkStepEl.classList.remove("cursor"); thinkStepEl = null; }
     } else if (m.event === "run_done") {
       // 服务端本轮结束。若本页没有对应的 pending 请求（页面曾在后台被杀/刷新，
       // 或任务由别的标签页发起），就刷新历史把最终答复拉下来。
-      if (forCurrent) onRunDoneRemote(evConv);
+      onRunDoneRemote(evConv);
     } else if (m.event === "notice") {
       // 命令的即时反馈（如「收到压缩指令，正在执行…」）
-      if (forCurrent) addMsg("sys", "系统", m.text);
+      addMsg("sys", "系统", m.text);
     } else if (m.event === "ui_notice") {
       // 后台自学习等轻提示：底部浮现一条 toast，不打断对话、不写入历史。
       showToast(m.text);
@@ -2009,15 +2019,11 @@
     const sentAttach = pendingAttach.slice();
     if (pendingAttach.length) { pendingAttach = []; renderAttachPreview(); }
     const convId = curConv;
-    // 服务端当前正在跑的会话（可能不是本会话，也可能来自别的浏览器标签）。
-    // 注意：busyConv 只是「本页发起的运行」的本地记录，不能代表服务端真实状态——
-    // 本页发起后、服务端还没置 running 时，busyConv 已有值而 runningConv 还是 null；
-    // 反过来服务端跑着别的会话时，busyConv 可能是 null。两者都要看，取非空的。
-    // 多会话并发：服务端每个会话用独立 Agent 实例，B 会话可以直接跑，
-    // 不需要等 A 结束。只有同一个会话正在跑时才需要打断/排队。
-    // runningConvs 是服务端上报的「正在跑的会话集合」；单值 runningConv
-    // 作为兼容兜底（老服务端只返回 running_conv）。
-    if (isConvRunningHere(convId)) {
+    // 打断/排队只在「本标签页确实在本会话发起了运行中一轮」时才允许 steer：
+    // busyConvs 是本地真实发起记录，绝不因为服务端 runningConvs 的延迟/残留
+    // 把别的会话的消息当成 steer 注入当前 loop（A 的循环正在收尾时，B 的
+    // 消息会被当成「用户快速纠正」塞进 A 的任务里执行 → 用户实测串台）。
+    if (busyConvs.has(convId)) {
       // 本会话正在跑一轮。
       // 打断（steer）只在 Agent 模式有意义：steer 的消息由 Agent 循环里的
       // drainSteer() 在下一步消费；普通对话是一次 AIChatStream 调用，没有循环

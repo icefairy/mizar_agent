@@ -305,11 +305,18 @@ func isPingFrame(data []byte) bool {
 // convOfHook 从钩子上下文取本次事件的会话归属。
 //
 // 优先用 HookContext.SessionID（每个会话的 Agent 实例独立持有）；
-// 为空时退回全局 RunConv()——非 Web 入口（/v1、/rpc、TUI）没有会话概念，
+// 为空时退回「当前正在运行的会话集合」里唯一的那一个（多会话并发时进程级
+// RunConv 会被后开始的那一轮覆盖，不能用它兜底——A 在输出时 B 开始跑，
+// A 后续事件就会被贴上 B 的 id，前端把 A 的工具过程渲染进 B 的窗口）。
+// 集合为空时才退回 RunConv()——非 Web 入口（/v1、/rpc、TUI）没有会话概念，
 // 老调用路径也只设 runConv，这条兜底保证它们行为不变。
 func (s *Server) convOfHook(ctx *agent.HookContext) string {
 	if ctx != nil && ctx.SessionID != "" {
 		return ctx.SessionID
+	}
+	running := s.runningConvsSnapshot()
+	if len(running) == 1 {
+		return running[0]
 	}
 	// 退回全局：非 Web 入口（/v1、/rpc、TUI）只有单运行，RunConv 可信。
 	return s.RunConv()

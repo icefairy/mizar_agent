@@ -70,13 +70,18 @@ func TestWebSteerEndpoint(t *testing.T) {
 	}
 
 	// 3) 空内容 → 400
-	empty := postJSON(t, ts.URL+"/web/api/steer", map[string]any{"content": "   "}, login.cookies)
+	empty := postJSON(t, ts.URL+"/web/api/steer", map[string]any{"content": "   ", "conversation_id": "conv-X"}, login.cookies)
 	if empty.code != http.StatusBadRequest {
 		t.Fatalf("empty steer: code=%d want 400 body=%s", empty.code, empty.body)
 	}
+	// 3b) 不带 conversation_id → 无活跃 Run 时不注入（非 Web 入口由 ag.Running() 兜底）
+	noConv := postJSON(t, ts.URL+"/web/api/steer", map[string]any{"content": "换个方向"}, login.cookies)
+	if noConv.code != http.StatusOK || !strings.Contains(noConv.body, `"running":false`) {
+		t.Fatalf("steer without conversation_id: %d %s", noConv.code, noConv.body)
+	}
 
 	// 4) 无活跃 Run 时：不注入（避免消息被静默丢弃），返回 running=false
-	idle := postJSON(t, ts.URL+"/web/api/steer", map[string]any{"content": "换个方向"}, login.cookies)
+	idle := postJSON(t, ts.URL+"/web/api/steer", map[string]any{"content": "换个方向", "conversation_id": "conv-X"}, login.cookies)
 	if idle.code != http.StatusOK {
 		t.Fatalf("steer code=%d want 200 body=%s", idle.code, idle.body)
 	}
@@ -110,27 +115,36 @@ func TestWebSteerInjectsWhileRunning(t *testing.T) {
 	}
 
 	// 后台起一个 Run（会阻塞在 mock LLM 上），确保有活跃循环
+	srv.markRunning("conv-A", true)
+	defer srv.markRunning("conv-A", false)
+	agConv := srv.agentFor("conv-A")
 	done := make(chan struct{})
-	go func() { _, _ = a.Run("长任务"); close(done) }()
+	go func() { _, _ = agConv.Run("长任务"); close(done) }()
 	// 等待 Run 进入活跃状态
 	deadline := time.Now().Add(2 * time.Second)
-	for !a.Running() && time.Now().Before(deadline) {
+	for !agConv.Running() && time.Now().Before(deadline) {
 		time.Sleep(5 * time.Millisecond)
 	}
-	if !a.Running() {
+	if !agConv.Running() {
 		close(release)
 		t.Fatal("Run 未进入活跃状态")
 	}
 
-	ok := postJSON(t, ts.URL+"/web/api/steer", map[string]any{"content": "换个方向"}, login.cookies)
+	// 有活跃 Run 的会话：带上 conversation_id 才能注入
+	ok := postJSON(t, ts.URL+"/web/api/steer", map[string]any{"content": "换个方向", "conversation_id": "conv-A"}, login.cookies)
 	if ok.code != http.StatusOK {
 		t.Fatalf("steer code=%d body=%s", ok.code, ok.body)
 	}
-	if !a.PendingSteer() {
-		t.Fatal("活跃 Run 期间 steer 应被注入")
+	if !agConv.PendingSteer() {
+		t.Fatalf("活跃 Run 期间 steer 应被注入: %s", ok.body)
 	}
 	if !strings.Contains(ok.body, `"running":true`) {
 		t.Fatalf("body should report running=true, got %s", ok.body)
+	}
+	// 别的会话发 steer：绝不能注入 A 的循环（跨会话串台防线）
+	foreign := postJSON(t, ts.URL+"/web/api/steer", map[string]any{"content": "打包arm64", "conversation_id": "conv-B"}, login.cookies)
+	if foreign.code != http.StatusOK || !strings.Contains(foreign.body, `"running":false`) {
+		t.Fatalf("跨会话 steer 应被拒绝: %d %s", foreign.code, foreign.body)
 	}
 	close(release)
 	<-done
@@ -159,29 +173,32 @@ func TestWebAbortClearsPendingSteer(t *testing.T) {
 	}
 
 	// 起一个活跃 Run，并注入一条待消费 steer
+	srv.markRunning("conv-A", true)
+	defer srv.markRunning("conv-A", false)
+	agConv := srv.agentFor("conv-A")
 	done := make(chan struct{})
-	go func() { _, _ = a.Run("长任务"); close(done) }()
+	go func() { _, _ = agConv.Run("长任务"); close(done) }()
 	deadline := time.Now().Add(2 * time.Second)
-	for !a.Running() && time.Now().Before(deadline) {
+	for !agConv.Running() && time.Now().Before(deadline) {
 		time.Sleep(5 * time.Millisecond)
 	}
-	if !a.Running() {
+	if !agConv.Running() {
 		close(release)
 		t.Fatal("Run 未进入活跃状态")
 	}
-	postJSON(t, ts.URL+"/web/api/steer", map[string]any{"content": "换个方向"}, login.cookies)
-	if !a.PendingSteer() {
+	postJSON(t, ts.URL+"/web/api/steer", map[string]any{"content": "换个方向", "conversation_id": "conv-A"}, login.cookies)
+	if !agConv.PendingSteer() {
 		close(release)
 		<-done
 		t.Fatal("steer 未被注入，测试前提不成立")
 	}
 
 	// abort 后 steer 槽位必须被清空
-	jw := postJSON(t, ts.URL+"/web/api/abort", map[string]any{}, login.cookies)
+	jw := postJSON(t, ts.URL+"/web/api/abort", map[string]any{"conversation_id": "conv-A"}, login.cookies)
 	if jw.code != http.StatusOK {
 		t.Fatalf("abort code=%d body=%s", jw.code, jw.body)
 	}
-	if a.PendingSteer() {
+	if agConv.PendingSteer() {
 		t.Fatal("abort 后仍有待消费 steer（会导致停止后新任务被悄悄改方向）")
 	}
 	close(release)
