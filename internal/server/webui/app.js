@@ -1060,6 +1060,7 @@
 
   async function selectConv(id) {
     curConv = id;
+    wsFrameConv = id;   // 让在途 WS 一次性帧（hello/onopen）自动失效
     try { localStorage.setItem("mizar-last-conv", id); } catch (e) {}
     renderConvList();
     collapseOnMobile();
@@ -1141,6 +1142,7 @@
         body: JSON.stringify({ mode: mode }),
       });
       curConv = j.conversation.id;
+      wsFrameConv = curConv;
       renderedStamp[curConv] = j.conversation.updated_at || "";
       await loadConversations(false);
       renderConvList();
@@ -1201,6 +1203,13 @@
       try {
         const q = curConv ? ("?id=" + encodeURIComponent(curConv)) : "";
         const j = await api("/web/api/status" + q);
+        const at = curConv;
+        // 状态栏按「查询时所在会话」渲染：期间切走了就别把旧会话的上下文%
+        // 画进新会话的状态栏（切会话本身会重置状态栏，下一轮 tick 很快补上）。
+        if (at !== curConv) {
+          statusTimer = setTimeout(tick, 700);
+          return;
+        }
         renderStatus(j);
         // 记录服务端当前运行的会话：多会话并发下用集合，单值仅作兼容兜底。
         const rc = (j && j.running) ? (j.running_conv || "") : null;
@@ -1294,6 +1303,13 @@
   }
   function getCursor(conv) { return evtCursor[conv == null ? "" : conv] || 0; }
 
+  // ---------- 一次性 WS 帧游标（hello / pong） ----------
+  // WS 是全标签页共享的，教学式的一帧消息不按会话过滤：
+  // 刚切到 B 时若收到 A 的 hello 触发 backfillEvents(A)，会把 A 的增量渲染进 B。
+  // 给所有一次性帧加「触发时所在会话」快照，回调前核对 curConv 未变才消费。
+  let wsFrameConv = null;
+  function wsFrameMatches(c) { return wsFrameConv === c && curConv === c; }
+
   function connectWS() {
     if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;
     const proto = location.protocol === "https:" ? "wss" : "ws";
@@ -1302,11 +1318,14 @@
     sock.onopen = () => {
       wsReconnectDelay = 500;
       wsEverOpened = true;
+      const opened = curConv;
       startHeartbeat(sock);
       restorePendingAsks();
       // 重连成功：先补齐断线期间的事件，再刷新一次状态/历史
-      backfillEvents(curConv, true);
-      refreshAfterReconnect();
+      if (wsFrameMatches(opened)) {
+        backfillEvents(opened, true);
+        refreshAfterReconnect();
+      }
     };
     sock.onmessage = (ev) => {
       let m;
@@ -1317,8 +1336,9 @@
         // 多会话并发时它可能指向别的会话——不能据此判断「本会话是否在跑」。
         // 一律走 reconcileBusy 的权威路径：按 running_convs 集合校正本地
         // busy/running 状态，再决定补不补齐事件、要不要 drain 排队消息。
+        const at = curConv;
         reconcileBusy();
-        if (m.running && m.running_conv === curConv) backfillEvents(curConv, true);
+        if (wsFrameMatches(at) && m.running && m.running_conv === at) backfillEvents(at, true);
         return;
       }
       if (m.type !== "event") return;
@@ -1420,6 +1440,9 @@
     try {
       const after = getCursor(convId);
       const j = await api("/web/api/events?conversation_id=" + encodeURIComponent(convId) + "&after=" + after);
+      // 请求期间用户可能已切走会话：直接丢弃，否则 handleServerEvent 会把
+      // 旧会话的增量事件画进当前 DOM（async 竞态，切会话最快的那条路径）。
+      if (convId !== curConv) return;
       const list = (j && j.events) || [];
       const serverLive = !!(j && j.running && j.running_conv === convId);
       // after=0 且该会话并未在跑：说明这是「刚打开页面/刚切换会话」，
@@ -1468,7 +1491,8 @@
     if (busyConv === convId) { loadConvQuietly(convId); return; }
     if (convId && convId !== curConv) return;
     runningConv = null;
-    abortBtn.classList.add("hidden");
+    runningConvs.delete(convId);
+    abortBtn.classList.toggle("hidden", !isConvRunningHere(curConv));
     evtLog[convId] = [];
     syncCurrentConv();
     renderQueueBar();
@@ -1502,6 +1526,7 @@
       if (!j || !j.running || j.running_conv !== convId) return;
       if (convId !== curConv) return;
       runningConv = convId;
+      runningConvs.add(convId);
       abortBtn.classList.remove("hidden");
       newTurn();
       await backfillEvents(convId, true);
@@ -1752,7 +1777,7 @@
     if (askState && askState.id === id) return;
     const qs = Array.isArray(questions) ? questions : [];
     if (!qs.length) return;
-    askState = { id: id, questions: qs, picked: {}, free: {} };
+    askState = { id: id, conv: convId || "", questions: qs, picked: {}, free: {} };
     renderAsk();
     askTitle.textContent = qs.length > 1 ? ("需要你的选择（" + qs.length + " 个问题）") : "需要你的选择";
     askMsg.textContent = "";
@@ -1818,6 +1843,13 @@
   }
   async function submitAsk() {
     if (!askState) return;
+    // 弹出后用户可能已切到别的会话：绝不能把 A 的选择提交到 B 的窗口里，
+    // 更不能弹出 B 的题却提交 A 的 id —— 直接关闭并提示回到原会话作答。
+    if (askState.conv && askState.conv !== curConv) {
+      closeAsk();
+      flashQuick("问题属于其他会话，请切回该会话作答");
+      return;
+    }
     const qs = askState.questions;
     const answers = [];
     for (let qi = 0; qi < qs.length; qi++) {

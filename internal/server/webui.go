@@ -1058,7 +1058,7 @@ func (s *Server) handleWebRun(w http.ResponseWriter, r *http.Request) {
 		body.Message = kick
 		atts = nil
 	}
-	s.logf("web agent.run: %s", truncateStr(body.Message, 80))
+	s.logf("web agent.run (conv=%s): %s", body.ConversationID, truncateStr(body.Message, 80))
 
 	// 同一会话串行、不同会话并发：每个会话用自己的 Agent 实例与独占锁。
 	// 忙时返回 409（同一会话重复发才会命中），steer/abort 仍可实时生效。
@@ -1304,9 +1304,9 @@ func (s *Server) handleWebSteer(w http.ResponseWriter, r *http.Request) {
 		// 落盘到会话历史：否则刷新页面后这条纠正消息就不见了（只有内存里被循环消费）。
 		s.web.store.appendMsg(body.ConversationID, convMessage{Role: "user", Content: body.Content,
 			Attachments: attachmentsFromRefs(body.Content)})
-		s.logf("web agent.steer: %s", truncateStr(body.Content, 80))
+		s.logf("web agent.steer (conv=%s): %s", body.ConversationID, truncateStr(body.Content, 80))
 	} else {
-		s.logf("web agent.steer (no active run, deferred): %s", truncateStr(body.Content, 80))
+		s.logf("web agent.steer (conv=%s, no active run, deferred): %s", body.ConversationID, truncateStr(body.Content, 80))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "running": running})
 }

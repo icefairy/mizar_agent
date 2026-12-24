@@ -88,6 +88,10 @@ func TestWebUIStepsFilterCrossConv(t *testing.T) {
 	cases := []struct{ name, want string }{
 		{"handleServerEvent 开头按会话过滤", `if (evConv !== "" && evConv !== curConv) return;`},
 		{"重放时检查会话未切走", `if (curConv !== cur) return;`},
+		{"backfillEvents 请求后检查会话未切走", `if (convId !== curConv) return;`},
+		{"WS 一次性帧会话快照", `function wsFrameMatches(c) { return wsFrameConv === c && curConv === c; }`},
+		{"status 轮询请求后核对会话", `if (at !== curConv) {`},
+		{"ask 提交前核对会话归属", `if (askState.conv && askState.conv !== curConv) {`},
 	}
 	for _, c := range cases {
 		if !strings.Contains(js, c.want) {
