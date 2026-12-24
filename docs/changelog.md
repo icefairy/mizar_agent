@@ -8,6 +8,11 @@
 
 ## [v1.0.0] — 2026-12-23 用户现场自演化（统一 hook 总线 + TS 策略层）
 
+- **移除 ACP 外部 CLI 接入（acp_cli 插件族）**：`extensions/acp_cli.ts`（`acp_chat`/`acp_status`/`/acp_cli`）、
+  `extensions/acp_watchdog(.zig)`、`internal/agent/acp_llm.go` 与 `delegate_task` 的 `model="acp:<cli>"`
+  分支一并移除；对话只走 mizar 自身算力（`~/.mizar/config.json` 的 base_url/api_key）。
+  副带清理 `~/.mizar/config.json` 的 `acp_default_cli` / `acp_clis` 键与 `~/.mizar/acp/` 凭据缓存。
+
 - **`ts` 分支：用户现场自演化（统一 hook 总线 + TS 策略层）**：Go 守不变量与执行，TS 出策略与建议，不内嵌 Node、保持单二进制 `CGO_ENABLED=0`。
   - `internal/hookbus`：统一 hook 内核，学 dsh 分层——`~/.mizar/extensions/*.ts` 用 `hook_on(event, cb)` 返回受控动作 JSON，经 Go schema 校验后在 main loop 生效；白名单 `volatile.append/limit`、`tool.decision/rewrite`、`compaction.keep`、`delegation.hint/limit`、`state.set`、`metrics.query`；未知动作硬拒绝、单事件 ≤16 动作、预算类只收紧不放大且单次消费复原；`ctxJSON.metrics` 注入实时命中率与压缩失败/摘要复述指标。
   - `internal/policy` + `/policy` 命令族：4 个兼容决策点（LLMRequest / CompactionBefore / ToolCallDecision / PreDelegation）、内容 sha256 热重载与回滚、最小只读宿主子集（含 `policy_state_get/set` 持久化状态）；遥测 JSONL（`~/.mizar/logs/policy-telemetry.jsonl`）、`/policy metrics`、影子评估与 `/policy eval|promote` 门禁（命中率跌幅 ≤1%、volatile 无剧烈抖动才准生效）。
