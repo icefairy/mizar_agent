@@ -15,21 +15,24 @@
 
 const DEFAULT_LIMIT = 3;
 
-function homeDir(): string {
-  // env() 是宿主函数（读进程环境变量）；测试/多用户下可定位正确 HOME。
-  // Windows 只有 USERPROFILE，宿主 env() 已对 HOME 兜底，这里再保一层，
-  // 绝不能回退到 "/root"（会变成 <当前盘>:\\root，目录不存在 → db 打不开）。
+function mizarDir(): string {
   let h = "";
   try {
     h = env("MIZAR_HOME") || env("HOME") || env("USERPROFILE") || "";
   } catch (e) { /* env 不可用时降级 */ }
-  return h || ".";
+  const home = (h || ".").replace(/\/+$/, "");
+  let prof = "";
+  try { prof = env("MIZAR_PROFILE") || ""; } catch (e) { prof = ""; }
+  prof = prof.replace(/[^A-Za-z0-9._-]/g, "");
+  return prof && prof !== "." && prof !== ".."
+    ? home + "/.mizar/profiles/" + prof
+    : home + "/.mizar";
 }
 function dbPath(): string {
-  return homeDir() + "/.mizar/memory/mem.db";
+  return mizarDir() + "/memory/mem.db";
 }
 function dbDir(): string {
-  return homeDir() + "/.mizar/memory";
+  return mizarDir() + "/memory";
 }
 function namespace(): string {
   const env = (typeof process !== "undefined" ? (process as any).env : {}) || {};

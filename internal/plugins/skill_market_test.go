@@ -516,3 +516,92 @@ func TestSkillMarketNoRootFallback(t *testing.T) {
 		}
 	}
 }
+
+// -profile dev 下 /market install 必须落到 <profile>/skills，而不是默认 ~/.mizar/skills。
+func TestSkillMarketInstallFollowsProfile(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/api/v1/search"):
+			w.Write([]byte(`{"results":[{"slug":"prof-skill","displayName":"Prof"}]}`))
+		case strings.HasPrefix(r.URL.Path, "/api/skills"):
+			w.Write([]byte(`{"data":{"skills":[{"slug":"prof-skill","displayName":"Prof"}]}}`))
+		case strings.HasSuffix(r.URL.Path, "/files"):
+			w.Write([]byte(`{"files":[{"path":"SKILL.md"}]}`))
+		case strings.HasSuffix(r.URL.Path, "/file"):
+			w.Write([]byte("# prof skill"))
+		}
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	home := t.TempDir()
+	src, _ := os.ReadFile(filepath.Join("..", "assets", "extensions", "skill_market.ts"))
+	patched := strings.ReplaceAll(string(src), `"https://api.skillhub.cn"`, `"`+srv.URL+`"`)
+	os.WriteFile(filepath.Join(dir, "skill_market.ts"), []byte(patched), 0o644)
+
+	host := hostWithHTTP(t, home)
+	host.HTTPRequest = func(method, url, body, headersJSON string) (string, error) {
+		req, _ := http.NewRequest(method, url, strings.NewReader(body))
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			return "", err
+		}
+		defer resp.Body.Close()
+		buf := make([]byte, 0, 4096)
+		tmp := make([]byte, 4096)
+		for {
+			n, rerr := resp.Body.Read(tmp)
+			buf = append(buf, tmp[:n]...)
+			if rerr != nil {
+				break
+			}
+		}
+		return string(buf), nil
+	}
+	host.Env = func(k string) string {
+		if k == "HOME" || k == "MIZAR_HOME" {
+			return home
+		}
+		if k == "MIZAR_PROFILE" {
+			return "dev"
+		}
+		return ""
+	}
+	m := NewManager(dir, host)
+	if _, failed := m.LoadAll(); len(failed) > 0 {
+		t.Fatalf("load failed: %v", failed)
+	}
+	cmd, _ := m.GetCommand("market")
+	if out, err := cmd.Run("搜索测试"); err != nil {
+		t.Fatalf("搜索失败: %v", err)
+	} else if !strings.Contains(out, "Prof") {
+		t.Fatalf("搜索结果不对:\n%s", out)
+	}
+	if out, err := cmd.Run("install 1"); err != nil {
+		t.Fatalf("安装失败: %v", err)
+	} else if !strings.Contains(out, filepath.Join(home, ".mizar", "profiles", "dev", "skills")) {
+		t.Fatalf("未安装到 dev profile 目录:\n%s\n(home=%s)", out, home)
+	}
+	want := filepath.Join(home, ".mizar", "profiles", "dev", "skills", "prof-skill", "SKILL.md")
+	if _, err := os.Stat(want); err != nil {
+		t.Fatalf("dev profile 技能未落地: %v", err)
+	}
+	bad := filepath.Join(home, ".mizar", "skills", "prof-skill", "SKILL.md")
+	if _, err := os.Stat(bad); err == nil {
+		t.Fatal("误装到默认 ~/.mizar/skills")
+	}
+}
+
+// 六个内置插件在 -profile dev 下都必须指向 <profile> 目录，不能串到默认 ~/.mizar。
+func TestBundledPluginsFollowProfile(t *testing.T) {
+	files := []string{"skill_market.ts", "memory.ts", "memory_hmem.ts", "db.ts", "image_vision.ts", "time_context.ts"}
+	for _, f := range files {
+		src, err := os.ReadFile(filepath.Join("..", "assets", "extensions", f))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(src), `env("MIZAR_PROFILE")`) && !strings.Contains(string(src), `getEnv('MIZAR_PROFILE')`) {
+			t.Errorf("%s 未读取 MIZAR_PROFILE，会串到默认 ~/.mizar", f)
+		}
+	}
+}

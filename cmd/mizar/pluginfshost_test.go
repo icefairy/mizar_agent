@@ -4,6 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"mizar/internal/profile"
 )
 
 // fs_write 必须自动创建父目录：Windows 首次运行 ~/.mizar/memory、~/.mizar/skills
@@ -73,5 +75,27 @@ func TestPluginEnvOtherVarsUntouched(t *testing.T) {
 	t.Setenv("MIZAR_TEST_YES", "1")
 	if got := pluginEnv("MIZAR_TEST_YES"); got != "1" {
 		t.Fatalf("普通变量读取错误: %q", got)
+	}
+}
+
+// -profile dev 启动后，插件 env("MIZAR_PROFILE") 必须返回 dev，
+// 否则 skill_market 等插件仍会把文件装到默认 ~/.mizar/skills。
+func TestPluginEnvProfileInjection(t *testing.T) {
+	t.Setenv(profile.EnvName, "")
+	profile.SetName("")
+	defer profile.SetName("")
+
+	if got := pluginEnv(profile.EnvName); got != "" {
+		t.Fatalf("默认 profile 应返回空: %q", got)
+	}
+	profile.SetName("dev")
+	if got := pluginEnv(profile.EnvName); got != "dev" {
+		t.Fatalf("-profile dev 应注入 dev: %q", got)
+	}
+	// 显式环境变量作为兜底（未通过 -profile 设置时）
+	profile.SetName("")
+	t.Setenv(profile.EnvName, "novel")
+	if got := pluginEnv(profile.EnvName); got != "novel" {
+		t.Fatalf("环境变量 profile 应透传: %q", got)
 	}
 }
