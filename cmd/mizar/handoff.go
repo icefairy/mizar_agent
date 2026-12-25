@@ -31,6 +31,9 @@ const handoffHistoryLimit = 40
 // handoffMsgCap 单条消息在文档中的最大字符数（工具输出可能极长）。
 const handoffMsgCap = 600
 
+// handoffRejectedLimit 「已否决的路径」最多列几条（太多说明这条会话本身有问题）。
+const handoffRejectedLimit = 15
+
 // gitOut 跑一条 git 只读命令，失败返回空串（非 git 目录不致命）。
 // 参数分开传不经 shell，避免注入。
 func gitOut(dir string, args ...string) string {
@@ -142,6 +145,10 @@ func writeSessionContext(sb *strings.Builder, a *agent.Agent) {
 		sb.WriteString("\n")
 	}
 
+	// 已否决的路径（文章《边界比能力更早决定 Agent 的成败》：不写「否决了什么」，
+	// 接手方会把已经否决过的方案再试一遍——这是多 Agent 间最大的浪费来源）。
+	writeRejected(sb, a)
+
 	// 最近对话 + 工具轨迹
 	hist := a.Initial
 	if len(hist) == 0 {
@@ -170,6 +177,91 @@ func writeSessionContext(sb *strings.Builder, a *agent.Agent) {
 		}
 	}
 	sb.WriteString("\n")
+}
+
+// writeRejected 写「已否决的路径」段：把本会话被权限门禁拒绝、被用户拒绝、
+// 以及被循环守卫判定为空转的工具调用挑出来，供接手方直接避开。
+//
+// 为什么值得单独一段（而不是让接手方自己去翻「最近对话与工具轨迹」）：
+// 轨迹是一条条平铺的消息，读者看不出哪一条是被否掉的路；而「被否决」这件事
+// 事后翻日志才发现成本很高——复制粘贴回子 Agent 又能烧掉几万 token。
+//
+// 断言边界：这里只做**文本识别**（拒绝文案由 permission.go / guard.go 固定生成），
+// 不做语义推断。识别不到就写「(无)」，不能编。
+func writeRejected(sb *strings.Builder, a *agent.Agent) {
+	if a == nil || len(a.Initial) == 0 {
+		return
+	}
+	type rejected struct {
+		tool   string
+		args   string
+		reason string
+	}
+	var items []rejected
+	// pending 记录最近的工具调用，供后续的工具结果配对。
+	pending := map[string]rejected{}
+	var pendingOrder []string
+	for _, m := range a.Initial {
+		switch m.Kind {
+		case agent.KindToolCall:
+			pending[m.ToolCallID] = rejected{tool: m.ToolName, args: m.ToolArgs}
+			pendingOrder = append(pendingOrder, m.ToolCallID)
+		case agent.KindToolResult:
+			reason := rejectedReason(m.Content)
+			if reason == "" {
+				continue
+			}
+			r := pending[m.ToolCallID]
+			if r.tool == "" {
+				// 结果没有配对的调用（压缩过历史/tool_call_id 丢失）：只留原因，不猜工具名
+				r.tool = "(未知工具)"
+			}
+			r.reason = reason
+			items = append(items, r)
+		}
+	}
+	sb.WriteString("### 已否决的路径\n\n")
+	if len(items) == 0 {
+		sb.WriteString("(无：本会话没有被权限门禁/用户拒绝或被判定空转的调用)\n\n")
+		return
+	}
+	sb.WriteString("（接手方请勿重复以下路径，除非有新证据）\n\n")
+	if len(items) > handoffRejectedLimit {
+		items = items[len(items)-handoffRejectedLimit:]
+	}
+	for _, it := range items {
+		fmt.Fprintf(sb, "- ❌ **%s** `%s` — %s\n",
+			it.tool, oneLine(it.args, 200), oneLine(it.reason, 200))
+	}
+	sb.WriteString("\n")
+}
+
+// rejectedReason 判断一条工具结果是否表示「这条路被否掉」，返回原因摘要（空串 = 不是）。
+// 识别的三类固定文案：
+//   - 权限门禁拒绝（permission.go buildDenyMsg / buildNoAskDenyMsg）
+//   - 用户拒绝（permission.go buildUserDenyMsg）
+//   - 重复调用守卫（guard.go gentleReminder / detailedReminder：空转，说明这条路没有进展）
+func rejectedReason(content string) string {
+	switch {
+	case strings.Contains(content, "权限门禁拒绝"):
+		return firstLineWith(content, "权限门禁拒绝")
+	case strings.Contains(content, "用户拒绝了本次调用"):
+		return firstLineWith(content, "用户拒绝了本次调用")
+	case strings.Contains(content, "重复工具调用检测"),
+		strings.Contains(content, "重复调用同一个工具"):
+		return "循环守卫：同一工具+相同参数连续重复，判定为空转"
+	}
+	return ""
+}
+
+// firstLineWith 返回 content 里含 needle 的第一行（截断到 handoffMsgCap）。
+func firstLineWith(content, needle string) string {
+	for _, ln := range strings.Split(content, "\n") {
+		if strings.Contains(ln, needle) {
+			return oneLine(ln, handoffMsgCap)
+		}
+	}
+	return oneLine(content, handoffMsgCap)
 }
 
 // toolResultSummary 从「工具结果: {...}」里取出便于阅读的摘要。

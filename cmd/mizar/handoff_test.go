@@ -63,6 +63,63 @@ func TestHandoffIncludesToolTrajectory(t *testing.T) {
 	}
 }
 
+// 「已否决的路径」：被权限门禁/用户拒绝、被循环守卫判空转的调用要单独成段。
+// 不写这一段，接手方会把已经否决过的方案再试一遍（多 Agent 间最大的浪费来源）。
+func TestHandoffIncludesRejectedPaths(t *testing.T) {
+	wd := t.TempDir()
+	_, a := newTestAgentForReload(t, t.TempDir())
+	a.SetCurrentTask("改配置")
+	a.Initial = []agent.Message{
+		{Role: agent.RoleAssistant, Kind: agent.KindToolCall, ToolCallID: "c1", ToolName: "bash",
+			ToolArgs: `{"command":"rm -rf /etc/nginx"}`},
+		{Role: agent.RoleUser, Kind: agent.KindToolResult, ToolCallID: "c1",
+			Content: `工具结果: {"tool_name":"bash","output":"权限门禁拒绝（模式: default）：危险命令 bash: \"rm -rf /etc/nginx\" 在计划模式下不允许执行。"}`},
+		{Role: agent.RoleAssistant, Kind: agent.KindToolCall, ToolCallID: "c2", ToolName: "edit",
+			ToolArgs: `{"path":"a.go"}`},
+		{Role: agent.RoleUser, Kind: agent.KindToolResult, ToolCallID: "c2",
+			Content: `工具结果: {"tool_name":"edit","output":"用户拒绝了本次调用（edit(a.go)）。不要原样重试"}`},
+		{Role: agent.RoleAssistant, Kind: agent.KindToolCall, ToolCallID: "c3", ToolName: "bash",
+			ToolArgs: `{"command":"go build ./..."}`},
+		{Role: agent.RoleUser, Kind: agent.KindToolResult, ToolCallID: "c3",
+			Content: `工具结果: {"tool_name":"bash","output":"⚠️ 重复工具调用检测：\n- 工具: bash\n- 连续次数: 5"}`},
+		// 正常成功的调用不应被误判成「已否决」
+		{Role: agent.RoleAssistant, Kind: agent.KindToolCall, ToolCallID: "c4", ToolName: "read",
+			ToolArgs: `{"path":"a.go"}`},
+		{Role: agent.RoleUser, Kind: agent.KindToolResult, ToolCallID: "c4",
+			Content: `工具结果: {"tool_name":"read","output":"package main"}`},
+	}
+	writeHandoff(wd, "", a)
+	b, _ := os.ReadFile(filepath.Join(wd, "handoff.md"))
+	md := string(b)
+	if !strings.Contains(md, "### 已否决的路径") {
+		t.Fatalf("应有「已否决的路径」段:\n%s", md)
+	}
+	seg := md[strings.Index(md, "### 已否决的路径"):]
+	if i := strings.Index(seg, "### 最近对话"); i > 0 {
+		seg = seg[:i]
+	}
+	for _, want := range []string{"rm -rf /etc/nginx", "权限门禁拒绝", "edit", "用户拒绝了本次调用", "循环守卫"} {
+		if !strings.Contains(seg, want) {
+			t.Fatalf("已否决段应含 %q，实际:\n%s", want, seg)
+		}
+	}
+	if strings.Contains(seg, "package main") {
+		t.Fatalf("正常成功的调用不应进入已否决段:\n%s", seg)
+	}
+}
+
+// 没有被否决时也要有这一段（写明「无」），且不能因 nil 历史而 panic。
+func TestHandoffRejectedEmpty(t *testing.T) {
+	wd := t.TempDir()
+	_, a := newTestAgentForReload(t, t.TempDir())
+	a.Initial = []agent.Message{{Role: agent.RoleUser, Content: "你好"}}
+	writeHandoff(wd, "", a)
+	b, _ := os.ReadFile(filepath.Join(wd, "handoff.md"))
+	if !strings.Contains(string(b), "### 已否决的路径") || !strings.Contains(string(b), "(无：") {
+		t.Fatalf("无否决时应写明「(无：…)」:\n%s", string(b))
+	}
+}
+
 // a 为 nil（非会话场景）时不能 panic，仍应产出环境信息。
 func TestHandoffNilAgentStillWorks(t *testing.T) {
 	wd := t.TempDir()
