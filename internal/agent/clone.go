@@ -50,6 +50,9 @@ func (a *Agent) Clone() *Agent {
 		AuxLLM:         a.AuxLLM,
 		AskUser:        a.AskUser,
 
+		RunMetrics:    a.RunMetrics, // 行为指标回调：进程级只读，子会话同样上报
+		MetricsSource: a.MetricsSource,
+
 		// ---- 运行态：全新，不继承父实例 ----
 		Initial: nil,
 		// ConvID 由调用方（server.agentPool）在克隆后立即赋值；

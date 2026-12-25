@@ -44,6 +44,7 @@ import (
 	"mizar/internal/lsp"
 	"mizar/internal/mcp"
 	"mizar/internal/memory"
+	"mizar/internal/metrics"
 	"mizar/internal/plugins"
 	"mizar/internal/policy"
 	"mizar/internal/profile"
@@ -1867,6 +1868,13 @@ func main() {
 		// 子代理的出站请求沿用主会话 id（x-session-id）：网关按会话做账号亲和，
 		// 子代理与主代理共享前缀，换号同样命中率断崖。
 		ParentSessionID: func() string { return a.SessionIDForOutbound() },
+		// 行为指标：子代理也上报（source=subagent）。用闭包而非直接传
+		// a.RunMetrics——后者在这段代码之后才赋值（见下方 stats 区）。
+		RunMetrics: func(r metrics.RunRecord) {
+			if a.RunMetrics != nil {
+				a.RunMetrics(r)
+			}
+		},
 		// 并发槽数：config.json max_subagent_concurrent（0=默认 4），
 		// 配合 MaxConcurrentRuns 一起控制对上游 LLM 的冲击。
 		MaxConcurrent: func() int {
@@ -1959,6 +1967,14 @@ func main() {
 	}
 	// StatsData
 	a.StatsData = &agent.StatsDataRef{}
+	// 行为指标（run-metrics.jsonl）：每次 Run 一条，供 /metrics 跨任务看
+	// 步数分布 / 重试率 / 同动作重复率 / 成本离群——这是唯一能发现
+	// 「进程活着、日志全绿、但一直在错误方向上空转」的信号。
+	runMetrics := metrics.NewLog(filepath.Join(config.ConfigDir(), "logs", "run-metrics.jsonl"))
+	if runMetrics != nil {
+		a.RunMetrics = runMetrics.Append
+		a.MetricsSource = "cli"
+	}
 	// 注册后台任务工具（与 a.Jobs 同一 registry 实例，保证跨工具一致性）
 	for _, t := range builtins.JobTools(a.Jobs) {
 		pm.RegisterBuiltin(t)
@@ -2317,6 +2333,7 @@ func main() {
 		},
 	})
 	a.Commands.Register(newPolicyCommand(policyMgr, policyTel))
+	a.Commands.Register(newMetricsCommand())
 	if loaded, errs := policyMgr.Reload(); len(loaded) > 0 || len(errs) > 0 {
 		a.Policy = policyMgr
 		log.Printf("策略层已加载 %d 个脚本（%s）", len(loaded), policyMgr.Names())

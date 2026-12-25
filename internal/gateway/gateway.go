@@ -457,6 +457,7 @@ func (s *chatSession) ensureAgent() *agent.Agent {
 	if ag == nil {
 		return nil
 	}
+	ag.MetricsSource = "gateway"
 	ag.ConvID = s.convID
 	ag.SessionUUID = s.convID
 	// 注意：不给 ag.AskUser 赋值——那个字段没有任何代码读取，
