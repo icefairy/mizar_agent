@@ -22,6 +22,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"mizar/internal/metrics"
 	"mizar/internal/plugins"
 	"mizar/internal/worktree"
 )
@@ -47,6 +48,12 @@ type SubagentLaunchRequest struct {
 	Role         string   `json:"role,omitempty"`
 	Model        string   `json:"model,omitempty"`
 	BlockedTools []string `json:"blocked_tools,omitempty"`
+	// AllowedTools 本次任务授权的工具白名单（文章「三交集」的第三项：
+	// 用人的人此刻能做的 ∩ Agent 本身被允许做的 ∩ **本次任务被授权的**）。
+	// 空 = 不额外收窄（沿用现行为）。非空时它是**硬白名单**：
+	// 不在清单里的工具不会注册进子代理，模型不守约也调不到。
+	// 嵌套派发时逐跳**只收窄不放宽**（见 narrowAllowedTools）。
+	AllowedTools []string `json:"allowed_tools,omitempty"`
 	WorkingDir   string   `json:"working_dir,omitempty"`
 	TimeoutSecs  int      `json:"timeout_seconds,omitempty"`
 	MaxSteps     int      `json:"max_steps,omitempty"`
@@ -189,6 +196,8 @@ type SubagentManager struct {
 	queueWait time.Duration
 	// parentSessionID 取主代理当前会话 id（出站 x-session-id 继承用，nil = 不继承）。
 	parentSessionID func() string
+	// runMetrics 行为指标回调（nil = 不采集）。
+	runMetrics func(metrics.RunRecord)
 	// policyLimits 策略层对子代理步数/超时的「只收紧」上限（nil = 不启用）。
 	// 返回 (maxSteps, timeoutSecs)，0 表示不收紧；由 main.go 接 PreDelegation 策略。
 	policyLimits func() (int, int)
@@ -265,6 +274,10 @@ type SubagentConfig struct {
 	// MaxConcurrent 子代理并发槽数（0 = defaultMaxConcurrent=4）。
 	// 从配置注入：上游 LLM 扛得住可调大，扛不住调小（配合 max_subagent_concurrent）。
 	MaxConcurrent int
+	// RunMetrics 行为指标回调（nil = 不采集）。子代理的 Run 同样上报，
+	// 否则「一批子代理集体空转」在指标里完全看不到——子代理跑的是
+	// 与主代理同一个循环，同样会重复调用同一工具 8 次。
+	RunMetrics func(metrics.RunRecord)
 }
 
 func NewSubagentManager(cfg SubagentConfig) *SubagentManager {
@@ -285,6 +298,7 @@ func NewSubagentManager(cfg SubagentConfig) *SubagentManager {
 		compactor:       cfg.Compactor,
 		tuner:           cfg.Tuner,
 		parentSessionID: cfg.ParentSessionID,
+		runMetrics:      cfg.RunMetrics,
 		queueWait:       defaultQueueWaitSecs * time.Second,
 		sem:             make(chan struct{}, maxConc),
 	}
@@ -566,8 +580,24 @@ func (sm *SubagentManager) runSubagentInner(h *SubagentHandle, req SubagentLaunc
 		}
 	}
 	sharedTools := wrapToolsForWorkDir(sm.pm.Tools(), req.WorkingDir)
+	// 任务级白名单（三交集的第三项）：非空时是硬白名单，不在清单里的工具
+	// 根本不注册进子代理——「模型不守约也调不到」才算边界，提示词不算。
+	// 与 typeWhitelist 叠加（取交集）：类型白名单是「这个角色固定能用什么」，
+	// allowed_tools 是「这一次任务额外允许什么」。
+	var taskAllowed map[string]bool
+	if len(req.AllowedTools) > 0 {
+		taskAllowed = make(map[string]bool, len(req.AllowedTools))
+		for _, name := range req.AllowedTools {
+			if n := strings.TrimSpace(name); n != "" {
+				taskAllowed[n] = true
+			}
+		}
+	}
 	for _, t := range sharedTools {
 		if isDelegationTool(t.Name) || containsStr(req.BlockedTools, t.Name) || blockedByType[t.Name] {
+			continue
+		}
+		if taskAllowed != nil && !taskAllowed[t.Name] {
 			continue
 		}
 		if typeWhitelist != nil {
@@ -581,8 +611,12 @@ func (sm *SubagentManager) runSubagentInner(h *SubagentHandle, req SubagentLaunc
 	}
 	// 有限嵌套：子 agent 可以再派下一代，但深度 +1 且受 maxDepth 闸门拦住。
 	// 只有未达上限、且调用方没显式屏蔽 delegate_task 时才开放，避免递归失控。
-	if h.Depth < sm.maxDepth && !containsStr(req.BlockedTools, "delegate_task") {
+	// 任务级白名单同样管到这一层：父任务的 allowed_tools 没列 delegate_task，
+	// 就不给孙任务派发口（否则等于用嵌套把权限放大回去）。
+	allowNest := taskAllowed == nil || taskAllowed["delegate_task"]
+	if h.Depth < sm.maxDepth && allowNest && !containsStr(req.BlockedTools, "delegate_task") {
 		nextDepth := h.Depth + 1
+		parentAllowed := req.AllowedTools
 		childPM.RegisterBuiltin(plugins.Tool{
 			Name:        "delegate_task",
 			Description: fmt.Sprintf("（第 %d 层子代理）再派下一层子任务并行处理，深度上限 %d。", nextDepth, sm.maxDepth),
@@ -600,8 +634,12 @@ func (sm *SubagentManager) runSubagentInner(h *SubagentHandle, req SubagentLaunc
 				var hs []*SubagentHandle
 				var err error
 				if json.Unmarshal([]byte(args), &batch) == nil && len(batch.Tasks) > 0 {
+					for i := range batch.Tasks {
+						batch.Tasks[i].AllowedTools = narrowAllowedTools(parentAllowed, batch.Tasks[i].AllowedTools)
+					}
 					hs, err = sm.LaunchBatch(batch.Tasks, nextDepth)
 				} else if json.Unmarshal([]byte(args), &single) == nil && single.Goal != "" {
+					single.AllowedTools = narrowAllowedTools(parentAllowed, single.AllowedTools)
 					var h *SubagentHandle
 					h, err = sm.LaunchAtDepth(single, nextDepth)
 					hs = []*SubagentHandle{h}
@@ -676,6 +714,10 @@ func (sm *SubagentManager) runSubagentInner(h *SubagentHandle, req SubagentLaunc
 	// 权限门禁继承（GAP-S2）：与主代理共用同一 gate 实例——模式运行时可变、
 	// 子代理里的确认与主代理共用 askMu 串行化（TUI 单槽不覆盖弹窗）。
 	child.Permission = sm.permission
+	// 行为指标：子代理也上报（source=subagent），否则「一批子代理集体空转」
+	// 在 /metrics 里完全看不到。
+	child.RunMetrics = sm.runMetrics
+	child.MetricsSource = "subagent"
 	// 上下文压缩 + 弱模型宽容继承（2026-11-15 审计修复）：头注释说子代理
 	// 「自带解析/纠错/压缩」，实际这两个字段此前都是 nil。
 	if sm.compactor != nil {
@@ -1089,6 +1131,36 @@ func isDelegationTool(name string) bool {
 	return false
 }
 
+// narrowAllowedTools 逐跳收窄任务级工具白名单（三交集的传递规则）。
+//
+// 规则：只能变窄，不能变宽。
+//   - 父任务没有白名单（nil/空）→ 直接用子声明的（父未限制，子自限）
+//   - 父有白名单、子没声明 → 继承父的（默认继承 = 不放大）
+//   - 两者都有 → 取交集（子想用的必须父也允许）
+//
+// 为什么必须有这一条：没有它，一个只被授权 read/grep 的子代理可以派孙任务
+// 声明 allowed_tools=["bash","write"]，用嵌套把权限放大回去——
+// 「子代理不继承父代理的全部权限」这条边界就形同虚设。
+func narrowAllowedTools(parent, child []string) []string {
+	if len(parent) == 0 {
+		return child
+	}
+	if len(child) == 0 {
+		return append([]string(nil), parent...)
+	}
+	allowed := make(map[string]bool, len(parent))
+	for _, n := range parent {
+		allowed[n] = true
+	}
+	var out []string
+	for _, n := range child {
+		if allowed[n] {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
 // roleWriteBlocked 返回只读类角色必须从工具清单摘除的写类工具名。
 // explore/review 承诺「只读」，若清单里留着 edit/write，约束就只是提示词级的，
 // 模型不守约照样能改文件（GAP-S1 第一层：提示词 → 工具层强制）。
@@ -1363,6 +1435,7 @@ func DelegateTool(sm *SubagentManager) plugins.Tool {
 		"单个用 {\"goal\":\"...\",\"context\":\"...\",\"max_steps\":30}。异步返回句柄 id，用 get_subagent 查结果，list_subagents 看全部，运行中可用 steer_subagent 纠偏。" +
 		"Args: {goal?: string 单任务目标, tasks?: array 批量任务数组(直接传数组，不要序列化成字符串), action?: string await|continue, id?: string, message?: string 续跑指令}。" +
 		"role 五选一：leaf(默认，独立执行)、implement(动手实现)、explore(只读调研)、plan(只读出实施方案)、review(只读审查)；explore/plan/review 的写类工具(edit/write)被强制摘除，只出结论。" +
+		"权限收窄：单项可带 allowed_tools:[\"read\",\"grep\",\"bash\"]——**硬白名单**，不在清单里的工具压根不注册进子代理（写类边界不靠提示词，靠工具层强制）；也要把 delegate_task 写进去才允许它再派下一层，且孙任务的 allowed_tools 只能取交集、不能放大。只读任务务必传，别让子代理继承父代理的全部权限。" +
 		"有先后依赖的子任务先记 todo（action=add, blocked_by），完成回灌会自动解锁后继；tasks[] 里只放互相独立的。上下文与主对话隔离。" +
 		"大结果（代码/报告/长章节）优先落盘到文件，回传只给路径+摘要，避免失真与烧 token。" +
 		"隔离实验：先 worktree_create 建独立 git worktree，再把其路径传 working_dir——子代理的 bash/read/write/grep/find/ls 都会锚定到该目录，改动不污染主工作区。" +

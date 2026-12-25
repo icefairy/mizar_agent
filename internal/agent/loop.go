@@ -19,6 +19,7 @@ import (
 	"mizar/internal/engine"
 	"mizar/internal/jobs"
 	"mizar/internal/lifecycle"
+	"mizar/internal/metrics"
 	"mizar/internal/plugins"
 )
 
@@ -176,6 +177,16 @@ type Agent struct {
 	SubAgents   *SubagentManager  // 子代理委派管理器（nil = 不启用；复刻 hermes delegate_tool）
 	BgReview    *BackgroundReview // 后台自学习 review（nil = 不启用；复刻 hermes background_review）
 	StatsData   *StatsDataRef     // 会话统计（nil = 不启用）
+	// RunMetrics 可选：每次 Run 结束时上报一条行为指标（nil = 不采集）。
+	// 由 main.go 接 metrics.Log.Append，避免 agent 包直接依赖落盘路径。
+	// 用途：跨任务看「步数分布 / 重试率 / 同动作重复率 / 成本离群」——
+	// 这三种量是唯一能发现「进程活着、日志全绿、但一直在错误方向上空转」的信号。
+	RunMetrics func(metrics.RunRecord)
+	// MetricsSource 触发来源标签（cli / webui / gateway / subagent …），
+	// 只进指标记录用于分层看数据；空 = 不标注。
+	MetricsSource string
+	// rs 本次 Run 的行为计数器（Run 开头赋值，出口读出；只在 Run goroutine 内访问）。
+	rs *runStats
 
 	// Completeness 完成度自检闸门（nil = 不启用）。
 	// 解决的问题：reply 在循环里语义写死为「任务结束」，模型只要说一句话就结束本轮，
@@ -719,6 +730,23 @@ func (a *Agent) SetMemoryPrompt(p string) {
 
 // Run 执行任务。返回最终回复。
 func (a *Agent) Run(task string) (reply string, err error) {
+	// ---- 行为指标采集（internal/metrics） ----
+	//
+	// 注册顺序有讲究：defer 是 LIFO，本 defer 必须注册在下面的 panic 兜底**之前**，
+	// 这样它反而**最后**执行，能读到 recover 之后最终确定的 err。
+	// 反过来注册会在 panic 时把失败的一次 Run 记成 OK=true。
+	//
+	// 只记锚点数字（步数/重试/重复率/成本），不记 task 与工具参数。
+	rs := &runStats{start: time.Now()}
+	a.rs = rs
+	step := 0
+	defer func() {
+		a.rs = nil
+		if a.RunMetrics != nil {
+			a.RunMetrics(rs.record(err, a.ConvID, a.Model(), a.MetricsSource))
+		}
+	}()
+
 	// 最外层兜底：Agent 循环内部虽然已对子步骤做了恢复处理，但第三方代码
 	// （LLM SDK / 插件引擎 / MCP 客户端）仍可能在任意位置 panic。Agent.Run
 	// 是所有入口（TUI / HTTP / RPC / WebUI）的唯一收口点，这里再兜一层，
@@ -874,7 +902,6 @@ func (a *Agent) Run(task string) (reply string, err error) {
 		}()
 	}
 
-	step := 0
 	stepWarned := false // 步数预算预警只提醒一次
 	// 压缩失败退避：同一轮 Run 内 CompactSegment 连续失败达到阈值后暂停
 	// 循环内自动压缩（每步白烧一次摘要 LLM 调用且 est 不降，纯浪费；
@@ -885,6 +912,7 @@ func (a *Agent) Run(task string) (reply string, err error) {
 	var qc lifecycle.QueryContext
 	for unlimited || step < a.MaxSteps {
 		q.BeginStep()
+		a.rs.OnStep()
 		qc = q.Context()
 		stepCtx := &HookContext{RunID: string(qc.QueryID), SessionID: a.ConvID, Step: qc.Step, Task: task, Messages: msgs}
 		// StepStart 挂载点（🟡 中等：可读，不建议改 Messages）
@@ -1047,6 +1075,7 @@ func (a *Agent) Run(task string) (reply string, err error) {
 
 		// LLMRequest 挂载点（🔴 严重）
 		q.BeginOperation("llm")
+		a.rs.OnLLMCall()
 		llmCtx := &HookContext{RunID: string(qc.QueryID), SessionID: a.ConvID, Step: qc.Step, Task: task, Messages: msgs}
 		a.Hooks.fireLLMRequest(llmCtx, a.logf)
 		msgs = llmCtx.Messages
@@ -1203,6 +1232,7 @@ func (a *Agent) Run(task string) (reply string, err error) {
 			}
 			if a.Tuner != nil {
 				if retry, retryCnt := a.Tuner.LLMFailed(); retry {
+					a.rs.OnLLMRetry()
 					time.Sleep(a.Tuner.RetryDelay(retryCnt))
 					a.log("%s", q.FormatLog("llm_retry", "cnt=", fmt.Sprintf("%d", retryCnt)))
 					continue
@@ -1216,9 +1246,10 @@ func (a *Agent) Run(task string) (reply string, err error) {
 			a.Tuner.LLMSucceeded()
 		}
 		// 遥测：从 LLM 的 LastUsage 采集缓存命中率，供策略层自演化（无回调时零开销）。
-		if a.PolicyTelemetry != nil {
-			if ut, ok := a.LLM.(UsageTracker); ok {
-				if u := ut.LastUsage(); u != nil && u.PromptTokens > 0 {
+		if ut, ok := a.LLM.(UsageTracker); ok {
+			if u := ut.LastUsage(); u != nil && u.PromptTokens > 0 {
+				a.rs.OnUsage(u) // 行为指标：单任务成本
+				if a.PolicyTelemetry != nil {
 					rate := float64(u.CachedTokens) / float64(u.PromptTokens)
 					a.PolicyTelemetry(TelemetryEvent{
 						Step: qc.Step, Event: "llm_usage",
@@ -1233,6 +1264,7 @@ func (a *Agent) Run(task string) (reply string, err error) {
 
 		req, err := a.callParser(reply)
 		if err != nil {
+			a.rs.OnParseFailure()
 			if a.Tuner != nil {
 				if escalated, msg := a.Tuner.ParseFailed(qc.Step); escalated {
 					msgs = append(msgs, Message{Role: RoleAssistant, Content: reply})
@@ -1347,6 +1379,7 @@ func (a *Agent) Run(task string) (reply string, err error) {
 		a.Hooks.fireStepEnd(&HookContext{RunID: string(qc.QueryID), SessionID: a.ConvID, Step: qc.Step, Task: task, Messages: msgs, ReviewSignals: a.reviewSignalsSnapshot()}, a.logf)
 		step++
 	}
+	a.rs.OnMaxStepsExceeded()
 	stepExceededErr := fmt.Errorf("%w（已用满 %d 步）。可调大上限: 输入 /config max_steps 60 立即生效并持久化，或在 ~/.mizar/config.json 设置 \"max_steps\" 字段", ErrMaxSteps, a.MaxSteps)
 	q.Complete(stepExceededErr)
 	a.Hooks.fireError(&HookContext{RunID: string(qc.QueryID), Task: task, Err: stepExceededErr}, a.logf)
@@ -1391,6 +1424,8 @@ func (a *Agent) runOneToolCall(c *callRequest, idx, total int, reply string, msg
 	}
 
 	q.BeginOperation("tool:" + c.Tool)
+	// 行为指标：模型发起的工具调用（含随后被门禁拦下的），用于「同动作重复率」。
+	a.rs.OnToolCall(c.Tool, c.Args)
 	a.Hooks.fireToolCall(&HookContext{RunID: string(qc.QueryID), SessionID: a.ConvID, Step: qc.Step, Task: task, Tool: c.Tool, Args: c.Args, Reason: c.Reason}, a.logf)
 	a.noteStep("step %d: %s(%s)", qc.Step, c.Tool, truncate(c.Args, 60))
 	// 自学习节奏（P2）：技能复盘看「工具调用迭代数」而不是轮数——一次提问里可能连调
@@ -1564,6 +1599,7 @@ func (a *Agent) runOneToolCall(c *callRequest, idx, total int, reply string, msg
 	// 模型看到拒绝原因后整批重规划。
 	if a.Permission != nil {
 		if allowed, denyMsg := a.Permission.Authorize(c.Tool, c.Args); !allowed {
+			a.rs.OnPermissionDeny()
 			q.EndOperation("tool:" + c.Tool)
 			tr := ToolResult{ToolName: c.Tool, Args: c.Args, Error: denyMsg}
 			b, _ := json.Marshal(tr)
@@ -1610,6 +1646,7 @@ func (a *Agent) runOneToolCall(c *callRequest, idx, total int, reply string, msg
 	// Guard 观察：记录此次调用后触发渐进提醒或终止（dsh semantics：observe-and-enrich, never veto, kill on max threshold exceed）
 	if a.Guard != nil {
 		if reminder, terminate := a.Guard.Observe(c.Tool, c.Args); terminate {
+			a.rs.OnGuardTerminated()
 			msgs = append(msgs, Message{
 				Role: RoleAssistant, Content: reply, Kind: KindToolCall,
 				ToolName: c.Tool, ToolArgs: c.Args,
@@ -1628,6 +1665,7 @@ func (a *Agent) runOneToolCall(c *callRequest, idx, total int, reply string, msg
 			})
 			msgs = append(msgs, Message{Role: RoleUser, Content: "工具结果: " + string(b), Kind: KindToolResult, ToolCallID: callID})
 			msgs = append(msgs, Message{Role: RoleUser, Content: reminder})
+			a.rs.OnGuardReminder()
 			a.log("%s", q.FormatLog("guard_reminder", "step=", fmt.Sprintf("%d", qc.Step), "tool=", c.Tool, "cnt=", fmt.Sprintf("%d", a.Guard.Count())))
 			a.Hooks.fireStepEnd(&HookContext{RunID: string(qc.QueryID), SessionID: a.ConvID, Step: qc.Step, Task: task, Messages: msgs, ReviewSignals: a.reviewSignalsSnapshot()}, a.logf)
 			return callDirective{Msgs: msgs, Control: controlNextStep}, false, nil
@@ -1714,6 +1752,7 @@ func (a *Agent) notifyTruncated(step int) {
 		return
 	}
 	diag.Logf("agent", "输出被 max_tokens 截断: step=%d", step)
+	a.rs.OnTruncated()
 	if a.OnTruncated != nil {
 		a.OnTruncated(step)
 	}
