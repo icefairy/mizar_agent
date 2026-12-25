@@ -65,6 +65,11 @@ func toolBash() plugins.Tool {
 		if err := json.Unmarshal([]byte(args), &p); err != nil || p.Command == "" {
 			return "", fmt.Errorf("bash: args {command} required")
 		}
+		// 自锁防护：禁止 attach 自身进程的调试命令（会冻结 Go runtime 与 TUI，
+		// 导致 60s 超时定时器失效、用户无法输入自救）；auto 权限模式同样拦截。
+		if isSelfPtrace(p.Command, os.Getpid()) {
+			return "", fmt.Errorf("bash: 拒绝 attach 自身进程的调试命令（会冻结 mizar 导致无法交互恢复）；如需诊断请用 -o /tmp/tr.txt 且只 attach 其他 pid")
+		}
 		// 跨平台 shell 选择：Unix bash/sh，Windows PowerShell(pwsh/5.1)→cmd。
 		// pi-lens-ignore: go-command-injection (bash tool is designed to execute shell commands)
 		cmd := shell.Command(p.Command)
@@ -144,7 +149,8 @@ func bashToolDescription() string {
 		"that behave identically on Windows/Linux/Android and should be preferred. " +
 		"Syntax depends on the current shell (bash/sh/ash/mksh on Unix; PowerShell or cmd on Windows) — " +
 		"see the 命令行环境 section of the system prompt for the active one and for known environment limits (missing awk, no /tmp, etc); " +
-		"the user can change it with /shell."
+		"the user can change it with /shell. " +
+		"Never attach a debugger to mizar's own pid (strace/gdb/lldb -p <self> or $PPID): it freezes the Go runtime and TUI so the timeout cannot fire; use -o /tmp/tr.txt and attach other pids only."
 }
 
 // truncateOutput 截断 bash 输出，保留头部（对齐 pi truncateHead）。
