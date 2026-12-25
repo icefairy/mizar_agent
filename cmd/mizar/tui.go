@@ -757,6 +757,11 @@ func (m *tuiModel) syncBarHeight(view *tview.TextView, text string, rowsCache, w
 	if w <= 0 {
 		w = 80
 	}
+	// 内容与宽度都没变：直接复用上次折行结果，省掉每次 measureRows 的全量折行计算
+	// （spinner/流式/bash 高频重绘时状态栏常只是别处变了，文本本身未必变）。
+	if text == *rawCache && w == *widthCache && *rowsCache > 0 {
+		return
+	}
 	*rawCache = text
 	rows := measureRows(stripDynamicColors(text), w)
 	if rows < 1 {
@@ -1240,17 +1245,24 @@ func (m *tuiModel) spinnerLoop() {
 			m.spinnerLine.Add(1)
 		}
 		i++
-		// 已有一次全量重绘排队时不重复排：那次重绘会连同状态栏一起刷新，
-		// 避免 spinner 与流式/bash 输出争抢事件循环（任务运行期间输入框发涩的成因之一）。
-		if !m.renderPending.Load() {
+		// 已有一次全量重绘排队，或流式已开始输出可见文本时跳过：前者会连同状态栏一起刷新；
+		// 后者由「▲ 回复中」接管动画与状态栏刷新，spinner 再排只会白耗事件循环与整屏输出。
+		if !m.renderPending.Load() && !m.streamTextVisible() {
 			m.app.QueueUpdateDraw(func() {
-				if m.loading {
+				if m.loading && !m.streamTextVisible() {
 					m.statusBarDirect()
 				}
 			})
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
+}
+
+// streamTextVisible 流式是否已输出可见文本（此时状态栏隐藏 spinner，改由 flushStream 刷新）。
+func (m *tuiModel) streamTextVisible() bool {
+	m.streamMu.Lock()
+	defer m.streamMu.Unlock()
+	return m.streamActive && m.extr.Replying() && m.extr.Text() != ""
 }
 
 // renderQueue 渲染排队消息列表（仅从事件循环调用）。
@@ -1450,8 +1462,8 @@ func (m *tuiModel) startTask(input string) {
 		if d.Content != "" {
 			m.extr.Feed(d.Content)
 		}
-		// 节流（60ms）：避免每个 token 都触发一次全量渲染
-		flush := !m.streamFlushBusy && time.Since(m.streamLastFlush) >= 60*time.Millisecond
+		// 节流（100ms）：避免每个 token 都触发一次全量渲染（整屏输出 ~100KB/s 是 TUI 高 CPU 的大头）
+		flush := !m.streamFlushBusy && time.Since(m.streamLastFlush) >= 100*time.Millisecond
 		if flush {
 			m.streamFlushBusy = true
 			m.streamLastFlush = time.Now()
