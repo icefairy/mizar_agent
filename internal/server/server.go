@@ -484,16 +484,26 @@ func (s *Server) emitNoticeTimeline(convID, text string) {
 // 中的事件，落盘后切会话/刷新/翻页都能从历史里看到，不依赖「当时页面正开着且
 // 收到了 WS 事件」。Kind=notice 在 conversationInitial 里被自动跳过（既非
 // text 也非 tool），不进 LLM 上下文。
+//
+// seq 同时写进落盘消息与广播事件（同一编号）：seq 跨轮单调（evtLog.reset
+// 不清零计数），页面刷新后事件缓冲里旧 notice 的 seq 仍有效，backfill 重放
+// 时前端按 seq 去重，历史里渲染过的不会画第二遍。
 func (s *Server) appendNotice(convID, text string) {
 	if convID == "" || text == "" {
 		return
 	}
+	ev := map[string]any{"type": "event", "event": "notice", "conversation_id": convID, "text": text}
+	var seq int64
+	if s.evt != nil {
+		// 与 s.emit 相同顺序：先写 evtLog（分配单调递增 seq 进事件）再广播。
+		seq = s.evt.append(convID, ev)
+	}
+	s.hub.broadcast(ev)
 	s.web.store.appendMsgRaw(convID, convMessage{
 		Role: "system", Kind: "notice", Content: text,
 		Ts: time.Now().Format(time.RFC3339),
+		Seq: seq, // 与广播事件同号：页面刷新后 backfill 重放时前端按 seq 去重
 	}, false)
-	// 同时广播给正在观看该会话的 WS 客户端（即时显示，不等刷新）
-	s.emit(map[string]any{"type": "event", "event": "notice", "conversation_id": convID, "text": text})
 }
 
 // broadcastStreamFor 广播流式增量（step + 可显示文本增量 + 是否思考过程）。

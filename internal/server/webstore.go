@@ -54,6 +54,10 @@ type convMessage struct {
 	// Attachments 该用户消息随消息一起发送的附件（WebUI 粘贴/拖入的图片等）。
 	// 仅 Role=user 的正文消息才有值。存的是文件名/路径，前端据此渲染缩略图。
 	Attachments []messageAttachment `json:"attachments,omitempty"`
+	// Seq 该条系统通知对应 WS 事件的 seq（Kind=notice 时）。
+	// 页面刷新后 backfill 重放事件时，前端据此与历史里已渲染的系统消息
+	// 去重（同一条 notice 不画两遍）。
+	Seq int64 `json:"seq,omitempty"`
 }
 
 // messageAttachment 一条用户消息携带的一个附件。Name 为文件名（可作显示），
