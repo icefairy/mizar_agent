@@ -928,6 +928,15 @@ func (s *Server) compactWebConversation(convID, customPrompt string) string {
 		}
 		out = append(out, convMessage{Role: role, Content: m.Content})
 	}
+	// 保留本轮运行中 appendNotice 写入的系统通知（压缩/裁剪提示）：
+	// 这些 Kind=notice 消息不在 newMsgs 里，重建历史时不能一并冲掉。
+	if conv := s.web.store.get(convID); conv != nil {
+		for _, m := range conv.Messages {
+			if m.Role == "system" && m.Kind == "notice" {
+				out = append(out, m)
+			}
+		}
+	}
 	s.web.store.setMessages(convID, out)
 
 	newEst := agent.EstimateMessages(newMsgs)
@@ -1108,26 +1117,23 @@ func (s *Server) handleWebRun(w http.ResponseWriter, r *http.Request) {
 	// 落盘——于是状态栏显示 127%，会话里却没有任何提示。这里补齐：时间线留痕
 	// （notice）+ 底部 toast（ui_notice），与 TUI/CLI 的可见反馈保持一致。
 	if convID != "" {
-		// 压缩**开始**提示（toast，不落时间线）：摘要 LLM 调用同步阻塞数秒，
-		// 没有这条提示用户只能看到"卡住没反应"；成功/退避由下面两条补齐。
+		// 压缩全过程（开始/成功/退避/应急裁剪）都作为**系统消息落进会话历史**
+		// （appendNotice：Kind=notice，进 /web/api/conversation 的持久化消息流，
+		// 不进 LLM 上下文），同时广播 notice 事件让在线客户端即时渲染成一条
+		// 「系统」气泡——不再走 toast（容易被划走/错过，用户反馈"没看到"）。
+		// 切会话/刷新/翻页都能从历史里看到这些事件，压缩不再"静默发生"。
 		ag.OnCompactStart = func(tokensBefore int) {
-			s.EmitNotice(convID, fmt.Sprintf("✂ 上下文达压缩阈值（约 %d tokens），正在压缩…", tokensBefore))
+			s.appendNotice(convID, fmt.Sprintf("✂ 上下文达压缩阈值（约 %d tokens），正在压缩…", tokensBefore))
 		}
 		ag.OnCompact = func(summary string, dropped, tokensBefore int) {
-			text := fmt.Sprintf("✂ 上下文已自动压缩：摘要掉 %d 条历史消息（压缩前约 %d tokens）", dropped, tokensBefore)
-			s.emitNoticeTimeline(convID, text)
-			s.EmitNotice(convID, text)
+			s.appendNotice(convID, fmt.Sprintf("✂ 上下文已自动压缩：摘要掉 %d 条历史消息（压缩前约 %d tokens）", dropped, tokensBefore))
 		}
 		// 压缩连续失败进入退避：提示用户自动压缩已停止、可手动 /compact。
 		ag.OnCompactBackoff = func(fails, est int) {
-			text := fmt.Sprintf("⚠ 自动压缩连续 %d 次失败，本轮已暂停（当前约 %d tokens）。可发送 /compact 手动压缩，或由上下文溢出时自动兜底裁剪", fails, est)
-			s.emitNoticeTimeline(convID, text)
-			s.EmitNotice(convID, text)
+			s.appendNotice(convID, fmt.Sprintf("⚠ 自动压缩连续 %d 次失败，本轮已暂停（当前约 %d tokens）。可发送 /compact 手动压缩，或由上下文溢出时自动兜底裁剪", fails, est))
 		}
 		ag.OnEmergencyTrim = func(pct, keptMsgs int) {
-			text := fmt.Sprintf("⚠ 上下文超限：已临时裁剪 %d%% 历史消息（保留 %d 条），原始记录仍完整保存在会话文件中", pct, keptMsgs)
-			s.emitNoticeTimeline(convID, text)
-			s.EmitNotice(convID, text)
+			s.appendNotice(convID, fmt.Sprintf("⚠ 上下文超限：已临时裁剪 %d%% 历史消息（保留 %d 条），原始记录仍完整保存在会话文件中", pct, keptMsgs))
 		}
 		defer func() { ag.OnCompactStart = nil; ag.OnCompact = nil; ag.OnCompactBackoff = nil; ag.OnEmergencyTrim = nil }()
 	}
@@ -1242,6 +1248,15 @@ func (s *Server) persistTrimmedHistory(convID string, msgs []agent.Message) {
 			continue // system 由 server 自己拼，不落进会话正文
 		}
 		out = append(out, convMessage{Role: m.Role, Content: m.Content})
+	}
+	// 保留本轮运行中 appendNotice 写入的系统通知（Kind=notice 不在 ag.Initial
+	// 里，改写历史时不能一并冲掉——它们要留在时间线上供用户回看）。
+	if conv := s.web.store.get(convID); conv != nil {
+		for _, m := range conv.Messages {
+			if m.Role == "system" && m.Kind == "notice" {
+				out = append(out, m)
+			}
+		}
 	}
 	if len(out) == 0 {
 		return
