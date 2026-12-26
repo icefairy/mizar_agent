@@ -1021,6 +1021,11 @@
       if (!msgs.length) { st.hasMore = false; return; }
       const prevHeight = log.scrollHeight;
       const prevTop = log.scrollTop;
+      // 更早批次里的 notice 也按 seq 记入 noticeSeen（与 selectConv 同理）
+      for (const mm of msgs) if (mm.role === "system" && typeof mm.seq === "number") {
+        if (!noticeSeen[id]) noticeSeen[id] = new Set();
+        noticeSeen[id].add(mm.seq);
+      }
       renderHistoryMessages(msgs, true);
       // 保持用户当前阅读位置：新内容插到顶部后，scrollTop 补偿新增的高度。
       log.scrollTop = prevTop + (log.scrollHeight - prevHeight);
@@ -1095,6 +1100,13 @@
         busy: false,
       };
       const msgs = c.messages || [];
+      // 历史里渲染过的 notice 按 seq 记入 noticeSeen：本会话本轮的 notice 事件
+      // 还在服务端事件缓冲里（seq 单调、本轮未 reset 前），切回/重连 backfill
+      // 时会重放——按 seq 去重，避免同一条压缩提示画两遍。
+      for (const mm of msgs) if (mm.role === "system" && typeof mm.seq === "number") {
+        if (!noticeSeen[id]) noticeSeen[id] = new Set();
+        noticeSeen[id].add(mm.seq);
+      }
       renderHistoryMessages(msgs, false);
       updateHistoryHint();
       scrollLogForce();   // 切会话总是从最新处开始看
