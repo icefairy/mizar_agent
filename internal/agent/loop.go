@@ -288,6 +288,18 @@ type Agent struct {
 	// 持久化后，用户退出再进入会直接以裁剪后的上下文开始，不用重新撞 400。
 	OnEmergencyTrim func(pct, keptMsgs int)
 
+	// OnCompactStart 可选：循环内触发自动压缩的**开始时**回调（摘要 LLM 调用是
+	// 同步阻塞的、可能持续数秒，UI 若不提示用户会看到"卡住没反应"——
+	// 成功后 OnCompact 会再推一条结果提示，两条合起来构成完整反馈）。
+	// 同步调用，调用方回调里只准做轻量广播（toast/timeline），不要阻塞。
+	OnCompactStart func(tokensBefore int)
+
+	// OnCompactBackoff 可选：压缩连续失败进入退避（本 Run 内不再自动压缩，
+	// 留给上游 400 溢出兜底）时的**一次性**回调——UI 据此提示用户
+	// "自动压缩失败，可手动 /compact 或等溢出兜底"，而不是看到百分比
+	// 一路涨到 100%+ 却不明就里。
+	OnCompactBackoff func(fails, est int)
+
 	// OnTruncated 可选：本步 LLM 输出因 max_tokens 上限被截断（finish_reason=length）时回调。
 	// step 为发生截断的步号。供 TUI/CLI 提示用户「此回答被截断，可输入继续」，
 	// 否则用户看到的是语气自然但句子断在中间的应答，无从得知实际不完整。
@@ -909,6 +921,7 @@ func (a *Agent) Run(task string) (reply string, err error) {
 	// 上下文发生实质变化（历史被改写/溢出裁剪）时清零重新计数。
 	compactFailStreak := 0
 	const compactFailBackoff = 3
+	compactBackoffNotified := false // 退避提示每 Run 只发一次（溢出裁剪会清零 streak 导致重复进入退避）
 	var qc lifecycle.QueryContext
 	for unlimited || step < a.MaxSteps {
 		q.BeginStep()
@@ -966,6 +979,12 @@ func (a *Agent) Run(task string) (reply string, err error) {
 				// 真超限由上游 400 的溢出路径（trimHistoryOnOverflow 等）兜底。
 				a.log("%s", q.FormatLog("compact_backoff", "est=", fmt.Sprintf("%d", est),
 					" fails=", fmt.Sprintf("%d", compactFailStreak), " step=", fmt.Sprintf("%d", qc.Step)))
+				// 首次进入退避时提示一次（溢出裁剪会清零 streak 导致重复进入，
+				// 用 flag 保证整轮 Run 只打扰一次）
+				if !compactBackoffNotified && a.OnCompactBackoff != nil {
+					compactBackoffNotified = true
+					a.OnCompactBackoff(compactFailStreak, est)
+				}
 			} else if a.Compactor.ShouldCompact(est) {
 				a.log("%s", q.FormatLog("compact", "est=", fmt.Sprintf("%d", est), " step=", fmt.Sprintf("%d", qc.Step)))
 				// 策略层可建议压缩保留 token（只收紧，不放大；单次生效，defer 恢复，
@@ -987,6 +1006,12 @@ func (a *Agent) Run(task string) (reply string, err error) {
 					}
 				}
 				a.Hooks.fireCompactionBefore(&HookContext{RunID: string(qc.QueryID), SessionID: a.ConvID, Step: qc.Step, Task: task, EstTokens: est, Messages: msgs}, a.logf)
+				// 压缩开始提示：摘要 LLM 调用是同步阻塞的（可达数秒），
+				// 没有这条提示 UI 只能干等"卡住"（WebUI 4572f87 补的是
+				// 成功后提示，开始提示是它的另一半）。
+				if a.OnCompactStart != nil {
+					a.OnCompactStart(est)
+				}
 				compacted := false
 				dropped := 0
 				// ① 先压「本轮之前的会话历史」——这是唯一能安全回写 Initial 的范围。
