@@ -64,6 +64,7 @@
   // 断线重连补齐的「空洞」事件可能比已缓存的事件更旧，必须插到正确位置，
   // 而重复补齐（重放 + 实时双路径）则直接丢弃。
   let evtLog = {};
+  let noticeSeen = {};  // per-conv 已渲染的 notice 事件 seq（实时 + backfill 双路径去重）
   function pushEvt(conv, e) {
     const key = conv == null ? "" : conv;
     const arr = evtLog[key] || (evtLog[key] = []);
@@ -966,6 +967,11 @@
         newTurn();
         addUserMsg(m.content, m.ts, m.attachments);
         curTurn = turnEl;
+      } else if (m.role === "system") {
+        // 系统通知（压缩/裁剪等）：作为独立「系统」气泡显示在对话流里，
+        // 不并进工具步骤区——用户要求压缩提示"看得见的地方"。
+        if (!curTurn) { newTurn(); curTurn = turnEl; }
+        addMsg("sys", "系统", m.content);
       } else if (m.role === "assistant" && m.kind === "tool") {
         if (!curTurn) { newTurn(); curTurn = turnEl; }
         const sb = ensureSteps();
@@ -1419,7 +1425,15 @@
       // 或任务由别的标签页发起），就刷新历史把最终答复拉下来。
       onRunDoneRemote(evConv);
     } else if (m.event === "notice") {
-      // 命令的即时反馈（如「收到压缩指令，正在执行…」）
+      // 系统通知（压缩/裁剪等）：服务端同时落盘到会话历史（role=system,
+      // Kind=notice，切会话/刷新后仍可见）+ 广播本事件让在线页面即时显示。
+      // 事件带 seq 会进 evtLog/backfill 被重放，用 per-conv 的 Set 按 seq
+      // 去重，避免同一条 notice 渲染两遍。
+      if (typeof m.seq === "number") {
+        if (!noticeSeen[evConv]) noticeSeen[evConv] = new Set();
+        if (noticeSeen[evConv].has(m.seq)) return;
+        noticeSeen[evConv].add(m.seq);
+      }
       addMsg("sys", "系统", m.text);
     } else if (m.event === "ui_notice") {
       // 后台自学习等轻提示：底部浮现一条 toast，不打断对话、不写入历史。

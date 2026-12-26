@@ -478,6 +478,24 @@ func (s *Server) emitNoticeTimeline(convID, text string) {
 	s.emit(map[string]any{"type": "event", "event": "notice", "conversation_id": convID, "text": text})
 }
 
+// appendNotice 把一条系统通知直接落进会话消息流（Role=system, Kind=notice），
+// 同时广播 WS notice 事件让在线客户端即时看到。
+// 与 emitNoticeTimeline（只广播、不落盘）互补：压缩/裁剪这类发生在本轮运行
+// 中的事件，落盘后切会话/刷新/翻页都能从历史里看到，不依赖「当时页面正开着且
+// 收到了 WS 事件」。Kind=notice 在 conversationInitial 里被自动跳过（既非
+// text 也非 tool），不进 LLM 上下文。
+func (s *Server) appendNotice(convID, text string) {
+	if convID == "" || text == "" {
+		return
+	}
+	s.web.store.appendMsgRaw(convID, convMessage{
+		Role: "system", Kind: "notice", Content: text,
+		Ts: time.Now().Format(time.RFC3339),
+	}, false)
+	// 同时广播给正在观看该会话的 WS 客户端（即时显示，不等刷新）
+	s.emit(map[string]any{"type": "event", "event": "notice", "conversation_id": convID, "text": text})
+}
+
 // broadcastStreamFor 广播流式增量（step + 可显示文本增量 + 是否思考过程）。
 //
 // ⚠ convID 必须由调用方显式传入，**不能用 s.RunConv()**。

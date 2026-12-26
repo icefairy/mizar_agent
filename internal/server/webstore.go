@@ -22,9 +22,9 @@ import (
 
 // convMessage 一条会话消息。
 //
-// Role 只保留 user / assistant 两值——LLM 协议里的 tool 消息不能直接落盘进
-// 上下文（必须紧跟带 tool_calls 的 assistant 消息），所以工具过程用 Kind 标记
-// 存在 role=assistant 的消息流里，注入 LLM 时按 Kind 过滤掉。
+// Role 保留 user / assistant（正文与工具过程）/ system（Kind=notice 的系统
+// 通知：压缩/裁剪等事件的留痕）。system+notice 在 conversationInitial 里被
+// 过滤（既非 text 也非 tool 消息），不进 LLM 上下文，只对前端展示。
 type convMessage struct {
 	Role    string `json:"role"` // user | assistant
 	Content string `json:"content"`
