@@ -57,17 +57,20 @@ func (a *Agent) Clone() *Agent {
 		Initial: nil,
 		// ConvID 由调用方（server.agentPool）在克隆后立即赋值；
 		// 这里显式清空，避免从模板继承一个错误的会话归属。
-		ConvID:         "",
-		StatsData:      &StatsDataRef{},
-		callParser:     a.callParser,
-		Commands:       a.Commands, // 斜杠命令注册表只读，共享
-		cacheStats:     &CacheStats{},
-		steer:          nil,
-		steerSeq:       0,
-		currentTask:    "",
-		OnLLMStream:    nil,
-		OnToolExchange: nil,
-		OnCompact:      nil,
+		ConvID:           "",
+		StatsData:        &StatsDataRef{},
+		callParser:       a.callParser,
+		Commands:         a.Commands, // 斜杠命令注册表只读，共享
+		cacheStats:       &CacheStats{},
+		steer:            nil,
+		steerSeq:         0,
+		currentTask:      "",
+		OnLLMStream:      nil,
+		OnToolExchange:   nil,
+		OnCompact:        nil,
+		OnCompactStart:   nil,
+		OnCompactBackoff: nil,
+		OnEmergencyTrim:  nil,
 	}
 	// aborted / runActive / runCancel 是零值语义（未中止、未运行、无取消函数），
 	// 新实例保持零值即可，不能从父实例复制。

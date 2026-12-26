@@ -1108,8 +1108,19 @@ func (s *Server) handleWebRun(w http.ResponseWriter, r *http.Request) {
 	// 落盘——于是状态栏显示 127%，会话里却没有任何提示。这里补齐：时间线留痕
 	// （notice）+ 底部 toast（ui_notice），与 TUI/CLI 的可见反馈保持一致。
 	if convID != "" {
+		// 压缩**开始**提示（toast，不落时间线）：摘要 LLM 调用同步阻塞数秒，
+		// 没有这条提示用户只能看到"卡住没反应"；成功/退避由下面两条补齐。
+		ag.OnCompactStart = func(tokensBefore int) {
+			s.EmitNotice(convID, fmt.Sprintf("✂ 上下文达压缩阈值（约 %d tokens），正在压缩…", tokensBefore))
+		}
 		ag.OnCompact = func(summary string, dropped, tokensBefore int) {
 			text := fmt.Sprintf("✂ 上下文已自动压缩：摘要掉 %d 条历史消息（压缩前约 %d tokens）", dropped, tokensBefore)
+			s.emitNoticeTimeline(convID, text)
+			s.EmitNotice(convID, text)
+		}
+		// 压缩连续失败进入退避：提示用户自动压缩已停止、可手动 /compact。
+		ag.OnCompactBackoff = func(fails, est int) {
+			text := fmt.Sprintf("⚠ 自动压缩连续 %d 次失败，本轮已暂停（当前约 %d tokens）。可发送 /compact 手动压缩，或由上下文溢出时自动兜底裁剪", fails, est)
 			s.emitNoticeTimeline(convID, text)
 			s.EmitNotice(convID, text)
 		}
@@ -1118,7 +1129,7 @@ func (s *Server) handleWebRun(w http.ResponseWriter, r *http.Request) {
 			s.emitNoticeTimeline(convID, text)
 			s.EmitNotice(convID, text)
 		}
-		defer func() { ag.OnCompact = nil; ag.OnEmergencyTrim = nil }()
+		defer func() { ag.OnCompactStart = nil; ag.OnCompact = nil; ag.OnCompactBackoff = nil; ag.OnEmergencyTrim = nil }()
 	}
 
 	// 流式输出：把每步 LLM 的 reply 文本增量 + 思考过程通过 WS 广播给前端。
