@@ -18,6 +18,15 @@
   const queueBar = $("queueBar");
   const jumpBottom = $("jumpBottom"), composerEl = $("composer"), composerToggle = $("composerToggle"),
     composerToggleLabel = $("composerToggleLabel");
+  // 过程面板（输入框上方常驻）：工具调用/思考过程不进对话流，集中显示在这里，
+  // 按「轮」分组（.proc-round），对话列表里只剩正式文本。
+  const procPanel = $("procPanel"), procPanelHead = $("procPanelHead"),
+    procPanelInfo = $("procPanelInfo"), procPanelBody = $("procPanelBody");
+  let procCollapsed = false;
+  try { procCollapsed = localStorage.getItem("mizar-proc-collapsed") === "1"; } catch (e) {}
+  let curRoundEl = null;    // 当前轮的过程分组（.proc-round）
+  let curRoundTitle = "";   // 当前轮分组标签（该轮的用户提问，截断展示）
+  let procBatchAnchor = null; // prepend 批次内已建的最新分组（保持批内时间顺序）
   const providerSelect = $("providerSelect"), providerUse = $("providerUse"), providerDel = $("providerDel");
   const providerCurrent = $("providerCurrent"), providerHint = $("providerHint"), providerAdd = $("providerAdd");
   const pvName = $("pvName"), pvURL = $("pvURL"), pvKey = $("pvKey"), pvModel = $("pvModel");
@@ -106,7 +115,7 @@
       applyStepsAutoScrollToggle();
       // 打开时立刻滚到底，让用户马上看到效果是「已开启」
       if (stepsAutoScroll) {
-        document.querySelectorAll(".msg.assistant .steps").forEach((sb) => { sb.scrollTop = sb.scrollHeight; });
+        if (procPanelBody) procPanelBody.scrollTop = procPanelBody.scrollHeight;
       }
     });
   }
@@ -151,8 +160,9 @@
   let streamBody = null;   // 当前流式正文目标（.《text》）
   let streamBuf = "";      // 流式正文累计
   let streamStep = -1;     // 当前流式 step
-  let stepsBody = null;    // 答复框内的步骤容器（.《steps》）
-  // 当前轮（turn）：用户提问 → 最终答复（内含 .text 正文 + .steps 过程，过程在后、限高滚动）
+  let stepsBody = null;    // 过程面板里当前轮分组的步骤容器（.proc-round-body）
+  // 当前轮（turn）：用户提问 + 最终答复（正式文本）。
+  // 工具调用/思考过程不进对话流，统一进输入框上方的过程面板（procPanel）。
   let turnEl = null;       // 当前轮容器
   let thinkStepEl = null;  // 当前思考步骤
   let thinkStepBuf = "";   // 思考累计
@@ -391,6 +401,9 @@
     // 历史分页：提示条挂在 log 外面，clearLog 时一并隐藏，避免切到新会话还残留
     const hint = document.getElementById("history-hint");
     if (hint) hint.classList.add("hidden");
+    // 过程面板是「本会话」的视图：切会话/新建会话时清空，随后 renderHistoryMessages
+    // 会把这个会话的历史工具步骤重新渲染回来（按轮分组）。
+    clearProcPanel();
   }
 
   // ---------- 轻提示 toast ----------
@@ -420,16 +433,83 @@
   // 渲染到临时 div，再整块 prepend 到 log，复用所有依赖 turnEl/stepsBody 的渲染函数。
   let renderHost = null; // null = 直接渲染到 log
   let histLoading = false; // 正在加载更早历史（防重入）
+  // ---------- 过程面板（输入框上方常驻） ----------
+  // 对话流（#log）里只剩正式文本；工具调用/思考过程全部进 procPanel，
+  // 按「轮」分组（.proc-round）：最新一轮默认展开，旧轮默认折叠，
+  // 点轮头可展开回看；点面板头整体收起/展开（持久化到 localStorage）。
+  function applyProcCollapsed() {
+    if (!procPanel) return;
+    procPanel.classList.toggle("collapsed", procCollapsed);
+  }
+  function clearProcPanel() {
+    if (!procPanelBody) return;
+    procPanelBody.innerHTML = "";
+    curRoundEl = null;
+    updateProcInfo();
+  }
+  function updateProcInfo() {
+    if (!procPanelInfo) return;
+    const n = procPanelBody ? procPanelBody.querySelectorAll(".pstep").length : 0;
+    procPanelInfo.textContent = n ? (n + " 步") : "";
+  }
+  // 确保当前轮的过程分组存在；prepend=true 时插到面板顶部（加载更早历史用）。
+  // title：轮头标签，默认「过程」；用该轮的用户提问做标签更有信息量。
+  // 新分组默认展开，把它前面的旧分组折叠起来（用户要看的永远是最新一轮，
+  // 旧轮留个标签随时可点回来）。
+  function ensureProcRound(prepend, title) {
+    if (!procPanelBody) return null;
+    if (curRoundEl && procPanelBody.contains(curRoundEl)) return curRoundEl;
+    const r = document.createElement("div");
+    r.className = "proc-round open";
+    r.innerHTML = '<div class="proc-round-head">' +
+      '<span class="proc-round-caret">▶</span>' +
+      '<span class="proc-round-title">' + esc(title || "过程") + "</span>" +
+      '<span class="proc-round-count">0 步</span></div>' +
+      '<div class="proc-round-body"></div>';
+    procPanelBody.querySelectorAll(".proc-round.open").forEach((old) => old.classList.remove("open"));
+    const head = r.querySelector(".proc-round-head");
+    head.addEventListener("click", () => r.classList.toggle("open"));
+    if (prepend) {
+      // 同一批 prepend 内按「旧轮在上、新轮在下」排列：
+      // 新组建在本批已建分组的下方（即插到锚点组之后）。
+      if (procBatchAnchor && procPanelBody.contains(procBatchAnchor)) {
+        procPanelBody.insertBefore(r, procBatchAnchor.nextSibling);
+      } else if (procPanelBody.firstChild) {
+        procPanelBody.insertBefore(r, procPanelBody.firstChild);
+      } else {
+        procPanelBody.appendChild(r);
+      }
+      procBatchAnchor = r;
+    } else {
+      procPanelBody.appendChild(r);
+      procBatchAnchor = null;
+    }
+    curRoundEl = r;
+    return r;
+  }
+  // 把当前轮的过程分组标签改成该轮的问题（截断到 24 字）
+  function setProcRoundTitle(t) {
+    if (!curRoundEl) return;
+    const el = curRoundEl.querySelector(".proc-round-title");
+    if (el && t) el.textContent = compact(t, 24);
+  }
+  // ensureSteps 建组时用的标签：优先当前轮的提问，其次「过程」
+  function setProcRoundTitleForCurrentRound() {
+    return curRoundTitle ? compact(curRoundTitle, 24) : "过程";
+  }
   function resetTurn() {
     cancelStreamRender(); // 切会话/新回合时取消挂起的流式渲染，避免渲染到新 body
     turnEl = null; thinkStepEl = null; thinkStepBuf = "";
     streamBody = null; streamBuf = ""; streamStep = -1; stepsBody = null;
+    curRoundEl = null; curRoundTitle = "";
   }
   function newTurn() {
     resetTurn();
     turnEl = document.createElement("div");
     turnEl.className = "turn";
     (renderHost || log).appendChild(turnEl);
+    // 过程分组不在此处创建（懒建：本轮真正出现工具步骤才建组，
+    // 避免纯对话轮在面板里留下「0 步」的空标签）。
     return turnEl;
   }
   function turnHost() { return turnEl || log; }
@@ -686,6 +766,7 @@
     if (wrap.__raw) body.insertAdjacentHTML("beforeend", '<div class="text">' + esc(wrap.__raw) + '</div>');
     bindThumbPreview(wrap);
     turnHost().appendChild(wrap);
+    curRoundTitle = String(text == null ? "" : text);   // 过程分组标签用该轮的问题
     scrollLog();
     return wrap;
   }
@@ -707,30 +788,41 @@
     scrollLog();
     return wrap;
   }
-  // bumpProc 已改为空操作：步骤直接累加进答复框 .steps，不再独立计数展示
-  function bumpProc() {}
-  // 确保最终答复气泡存在：body 内含 steps（过程步骤）+ text（markdown 正文），两者独立容器避免互相覆盖
+  // bumpProc：步骤追加到过程面板后更新计数（轮头「N 步」+ 面板信息行）
+  function bumpProc() {
+    updateProcInfo();
+    if (curRoundEl) {
+      const c = curRoundEl.querySelector(".proc-round-count");
+      if (c) c.textContent = curRoundEl.querySelectorAll(".proc-round-body .pstep").length + " 步";
+    }
+  }
+  // 确保最终答复气泡存在：只放 markdown 正文（工具过程已移进输入框上方的过程面板）
   function ensureReply(ts) {
     if (streamBody) return streamBody;
     const wrap = document.createElement("div");
     wrap.className = "msg assistant";
     wrap.__raw = "";
-    // 工具调用步骤面板放在正文**之后**（用户要一直能看到最新的文本，工具动静
-    // 在下面滚动）。steps 自身限高 + 内部滚动，见 style.css 的 .msg.assistant .steps。
     wrap.innerHTML = whoHtml("开阳", ts) + '<div class="body">' +
-      '<div class="text"></div><div class="steps"></div></div>' +
+      '<div class="text"></div></div>' +
       '<div class="msg-actions"><button class="act msg-copy" type="button">复制</button></div>';
     turnHost().appendChild(wrap);
-    stepsBody = wrap.querySelector(".steps");
     streamBody = wrap.querySelector(".text");
     streamBuf = "";
     return streamBody;
   }
-  // 确保步骤容器存在（供 onToolCall/onToolResult/thinking 追加）
+  // 确保步骤容器存在（供 onToolCall/onToolResult/thinking 追加）：
+  // 过程统一进当前轮的过程面板分组（.proc-round-body），不再内嵌进答复气泡。
+  // 分组懒建：本轮真正出现工具步骤才建组，避免纯对话轮留下空标签。
+  // 历史回放（renderHost 非空）时新组建到面板顶部，保持时间顺序。
   function ensureSteps() {
-    if (stepsBody) return stepsBody;
-    if (streamBody) { stepsBody = streamBody.parentElement.querySelector(".steps"); }
-    if (!stepsBody) { const b = ensureReply(); stepsBody = b.parentElement.querySelector(".steps"); }
+    if (stepsBody && stepsBody.isConnected) return stepsBody;
+    const r = ensureProcRound(!!renderHost, setProcRoundTitleForCurrentRound());
+    stepsBody = r ? r.querySelector(".proc-round-body") : null;
+    if (!stepsBody) { /* procPanel 缺失（极端情况）兜底：临时容器 */
+      const b = document.createElement("div");
+      (procPanelBody || log).appendChild(b);
+      stepsBody = b;
+    }
     return stepsBody;
   }
   // 步骤面板内部跟随到底：面板限高（~5 行）后是内部滚动，新步骤要自动滚进来，
@@ -742,40 +834,35 @@
   // scrollTop 也是 0，nearEnd 会误判为「不在底部」而放弃跟随——首屏就此卡在顶部。
   // 所以额外维护一个「用户是否手动上翻过」标记（userScrolledUp），
   // 只有真的手动上翻才停止跟随；程序滚到底部时清掉标记。
-  const stepsScrollState = new WeakMap();   // stepsEl → { userUp: bool, lastAutoTop: number }
-  function stepsState(sb) {
-    let st = stepsScrollState.get(sb);
-    if (!st) { st = { userUp: false, lastAutoTop: -1 }; stepsScrollState.set(sb, st); }
-    return st;
-  }
-  function bindStepsScroll(sb) {
-    if (!sb || sb.__scrollBound) return;
-    sb.__scrollBound = true;
-    sb.addEventListener("scroll", () => {
-      const st = stepsState(sb);
-      const atEnd = (sb.scrollHeight - sb.scrollTop - sb.clientHeight) <= 24;
+  // ---------- 过程面板内部跟随（新步骤自动滚到最新） ----------
+  // 滚动容器是整个面板 body（.proc-panel-body 限高 + 内部滚动），不再是
+  // 每条答复里的小 .steps。判据与旧版一致：只有用户手动上翻过才停止跟随，
+  // 程序滚完要记下 lastAutoTop，scroll 事件里比对，区分「程序滚」与「用户滚」。
+  let panelUserUp = false;       // 用户手动上翻过（暂停跟随）
+  let panelLastAutoTop = -1;    // 上一次程序滚动设到的位置
+  function bindPanelScroll() {
+    if (!procPanelBody || procPanelBody.__scrollBound) return;
+    procPanelBody.__scrollBound = true;
+    procPanelBody.addEventListener("scroll", () => {
+      const atEnd = (procPanelBody.scrollHeight - procPanelBody.scrollTop - procPanelBody.clientHeight) <= 24;
       if (atEnd) {
-        // 贴到面板底部：清掉上翻标记，恢复自动跟随
-        st.userUp = false;
-        st.lastAutoTop = sb.scrollTop;
+        panelUserUp = false;
+        panelLastAutoTop = procPanelBody.scrollTop;
         return;
       }
-      // 程序滚动是异步派发 scroll 事件的：设完 scrollTop 后内容又长了一截，
-      // 事件到的时候 scrollTop 还停在「上一次程序设的位置」而 scrollHeight 已变大，
-      // 于是 atEnd 为假、被误判成「用户手动上翻」→ 从此再也不跟随（现象就是
-      // 过程框不再自动滚动、看着像卡住）。所以只有「滚动位置真的被改动了」
-      // （不是我们上次设的那个值）才算用户上翻。
-      if (st.lastAutoTop >= 0 && Math.abs(sb.scrollTop - st.lastAutoTop) <= 2) return;
-      st.userUp = true;
+      if (panelLastAutoTop >= 0 && Math.abs(procPanelBody.scrollTop - panelLastAutoTop) <= 2) return;
+      panelUserUp = true;
     }, { passive: true });
   }
+  // 新步骤进来时把面板滚到底（用户上翻过则不拽走；关掉自动滚动则完全不动）
   function scrollStepsToEnd(sb) {
-    if (!sb || !stepsAutoScroll) return;   // 用户关掉自动滚动就完全不动它
-    bindStepsScroll(sb);
-    const st = stepsState(sb);
-    if (st.userUp) return;                 // 手动上翻过：尊重用户，不拽走
-    sb.scrollTop = sb.scrollHeight;
-    st.lastAutoTop = sb.scrollTop;         // 记下程序设到的位置，供 scroll 事件判别
+    if (!stepsAutoScroll) return;
+    if (procCollapsed) return;
+    bindPanelScroll();
+    if (panelUserUp) return;
+    const c = procPanelBody || sb;
+    c.scrollTop = c.scrollHeight;
+    if (c === procPanelBody) panelLastAutoTop = c.scrollTop;
   }
   // 单行压缩：换行/多空格折叠，超长截断
   function compact(s, n) {
@@ -816,6 +903,17 @@
       if (wrap) copyText(wrap.__raw || "", mc);
     }
   });
+
+  // 面板头点按：整体收起/展开（持久化）；恢复展开时补一次滚底
+  if (procPanelHead) {
+    procPanelHead.addEventListener("click", () => {
+      procCollapsed = !procCollapsed;
+      applyProcCollapsed();
+      try { localStorage.setItem("mizar-proc-collapsed", procCollapsed ? "1" : "0"); } catch (e) {}
+      if (!procCollapsed) { panelUserUp = false; scrollStepsToEnd(stepsBody); }
+    });
+  }
+  applyProcCollapsed();
 
   // ---------- 登录 ----------
   async function checkAuth() {
@@ -955,7 +1053,7 @@
   // 再把整批节点插到 log 顶部——用于向上翻页时补更早的历史。
   function renderHistoryMessages(msgs, prepend) {
     const savedHost = renderHost;
-    const savedTurn = { turnEl, thinkStepEl, streamBody, stepsBody, streamStep };
+    const savedTurn = { turnEl, thinkStepEl, streamBody, stepsBody, streamStep, curRoundEl };
     let host = null;
     if (prepend) {
       host = document.createElement("div");
@@ -966,6 +1064,7 @@
       if (m.role === "user") {
         newTurn();
         addUserMsg(m.content, m.ts, m.attachments);
+        setProcRoundTitle(m.content);
         curTurn = turnEl;
       } else if (m.role === "system") {
         // 系统通知（压缩/裁剪等）：作为独立「系统」气泡显示在对话流里，
@@ -1003,6 +1102,11 @@
     turnEl = savedTurn.turnEl; thinkStepEl = savedTurn.thinkStepEl;
     streamBody = savedTurn.streamBody; stepsBody = savedTurn.stepsBody;
     streamStep = savedTurn.streamStep;
+    // 过程分组：批量渲染时懒建的分组（prepend 批次在面板顶部按时间顺序排列，
+    // 批末 procBatchAnchor 指向该批最后一个分组）。渲染完把归属交还：
+    // 渲染前已有当前轮（live 轮）就指回它；否则指回批末分组。
+    curRoundEl = savedTurn.curRoundEl || procBatchAnchor;
+    procBatchAnchor = null;
   }
 
   // 向上滚到顶时加载更早一批历史，插到顶部并保持滚动位置（不跳）。
@@ -1021,6 +1125,9 @@
       if (!msgs.length) { st.hasMore = false; return; }
       const prevHeight = log.scrollHeight;
       const prevTop = log.scrollTop;
+      // 过程面板也会 prepend 更早的轮：记下「距底部距离」，插完补偿，避免阅读跳动
+      const panelEl = procPanelBody;
+      const panelDistBottom = panelEl ? (panelEl.scrollHeight - panelEl.scrollTop) : 0;
       // 更早批次里的 notice 也按 seq 记入 noticeSeen（与 selectConv 同理）
       for (const mm of msgs) if (mm.role === "system" && typeof mm.seq === "number") {
         if (!noticeSeen[id]) noticeSeen[id] = new Set();
@@ -1029,6 +1136,8 @@
       renderHistoryMessages(msgs, true);
       // 保持用户当前阅读位置：新内容插到顶部后，scrollTop 补偿新增的高度。
       log.scrollTop = prevTop + (log.scrollHeight - prevHeight);
+      // 面板保持原阅读位置：新轮插到顶部后补偿新增高度（原贴底/看顶部都不跳动）
+      if (panelEl) panelEl.scrollTop = panelDistBottom ? (panelEl.scrollHeight - panelDistBottom) : 0;
       st.before = j.next_before != null ? j.next_before : st.before;
       st.hasMore = !!j.has_more;
       st.total = j.total || st.total;
@@ -2192,6 +2301,8 @@
         // 都当排队处理，稍后自动补发；不当错误展示。
         // 回滚 UI：这一轮没有真正开始，刚画的用户气泡与空 turn 卡片必须撤掉
         // （排队条里已有同文条目，刷新/补发时还会再画一遍）。
+        // 刚开的过程分组一并撤掉，避免面板里留一个空轮。
+        if (curRoundEl) { try { curRoundEl.remove(); } catch (e2) {} }
         if (turnEl) { try { turnEl.remove(); } catch (e2) {} }
         resetTurn();
         pushQueue(text, myConv, "queue");
