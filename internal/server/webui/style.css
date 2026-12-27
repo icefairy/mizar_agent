@@ -224,28 +224,8 @@ button { font-family: inherit; cursor: pointer; }
 .pstep-think { color: var(--text-dim); font-style: italic; display: block; }
 .pstep-text { display: block; color: var(--text-dim); }
 .pstep-text p { margin: .3em 0; }
-/* 步骤面板：放在答复正文**之后**（见 app.js ensureReply），限高 + 内部滚动。
-   为什么限高：工具调用可能几十条，全展开会把最新正文顶出屏幕；
-   限成 ~5 行后在面板内部滚动——用户始终能看到最新文本，同时看得到工具动静。
-   注意 steps 此时在 .text 之后，所以 margin 用 top 而不是 bottom。 */
-.msg.assistant .steps {
-  border-left: 2px solid var(--border); padding-left: 10px;
-  margin-top: 8px;
-  max-height: 10.5em;     /* ≈5 行（行高 1.5×14px + padding + 行间距） */
-  overflow-y: auto;
-  overscroll-behavior: contain;  /* 滚到边界不带动外层聊天区 */
-  scrollbar-width: thin;
-  padding-right: 2px;
-}
-.msg.assistant .steps:empty { display: none; }
-/* 面板内部滚动条收窄（全局 10px 在这么小的面板里太占宽） */
-.msg.assistant .steps::-webkit-scrollbar { width: 6px; }
-.msg.assistant .pstep { padding: 3px 0; border: none; }
-.msg.assistant .pstep + .pstep { border-top: 1px dashed var(--border); margin-top: 5px; padding-top: 5px; }
-/* 移动端再收一点，避免占掉半个屏幕 */
-@media (max-width: 760px) {
-  .msg.assistant .steps { max-height: 8.5em; }
-}
+/* 步骤容器已整体移入输入框上方的过程面板（.proc-panel，见下方样式）：
+   对话流里不再有内嵌 .steps；.pstep 行样式由 .proc-panel 作用域复用。 */
 .pstep.cursor::after { content: "▋"; animation: blink 1s steps(2, start) infinite; color: var(--accent); margin-left: 1px; }
 
 /* markdown 渲染 */
@@ -398,6 +378,58 @@ body.lb-open { overflow: hidden; }
 .history-hint.hidden { display: none; }
 @media (max-width: 720px) {
   .jump-bottom { right: 12px; bottom: 8px; }
+}
+
+/* ---------- 过程面板（工具调用/思考过程：输入框上方常驻，按轮分组） ----------
+   对话流（#log）里不再内嵌 .steps 过程块，过程统一进这里。
+   面板限高 + 内部滚动；每轮一个 .proc-round（含轮标签头 + 步骤内容），
+   轮标签默认折叠，展开可回看旧轮过程；最新一轮默认展开。
+   内部复用 .pstep 行样式（.pstep 定义在上方通用区）。 */
+.proc-panel {
+  flex: none; border-top: 1px solid var(--border); background: var(--bg-side);
+  display: block;
+}
+.proc-panel-head {
+  display: flex; align-items: center; gap: 8px;
+  padding: 4px 16px; font-size: 12px; color: var(--text-dim);
+  cursor: pointer; user-select: none;
+}
+.proc-panel-head:hover { color: var(--text); background: var(--bg-hover); }
+.proc-panel-caret { transition: transform .15s; font-size: 9px; display: inline-block; }
+.proc-panel.collapsed .proc-panel-caret { transform: rotate(-90deg); }
+.proc-panel-title { font-weight: 600; }
+.proc-panel-info { margin-left: auto; font-size: 11px; color: var(--text-dim); }
+/* 面板内容区：限高 + 内部滚动，多轮堆叠由面板统一滚。
+   空时整块隐藏，只留一行头部把手。 */
+.proc-panel-body {
+  max-height: 180px; overflow-y: auto; overscroll-behavior: contain;
+  padding: 4px 16px 8px; font-size: 12px; color: var(--text-dim);
+  scrollbar-width: thin;
+}
+.proc-panel-body::-webkit-scrollbar { width: 6px; }
+.proc-panel-body:empty { display: none; }
+.proc-panel.collapsed .proc-panel-body { display: none; }
+/* 单轮（按轮分组；最新一轮默认展开，旧轮默认折叠，点开可回看） */
+.proc-round { min-width: 0; }
+.proc-round + .proc-round { margin-top: 6px; border-top: 1px solid var(--border); padding-top: 5px; }
+.proc-round-head {
+  display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--text-dim);
+  cursor: pointer; user-select: none; padding: 1px 0;
+}
+.proc-round-head:hover { color: var(--text); }
+.proc-round-caret { transition: transform .15s; font-size: 8px; display: inline-block; }
+.proc-round.open .proc-round-caret { transform: rotate(90deg); }
+.proc-round-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 60%; }
+.proc-round-count { margin-left: auto; font-size: 10px; background: var(--bg-hover); padding: 0 6px; border-radius: 8px; }
+.proc-round-body { padding: 2px 0 0 2px; display: flex; flex-direction: column; }
+.proc-round:not(.open) .proc-round-body { display: none; }
+/* 面板内步骤行：复用 .pstep（去掉 .msg.assistant 作用域里的边框规则） */
+.proc-panel .pstep { padding: 2px 0; }
+.proc-panel .pstep + .pstep { border-top: none; margin-top: 0; padding-top: 2px; }
+.proc-panel .pstep-tool .pargs, .proc-panel .pstep-res .pres { max-width: 68ch; }
+/* 移动端矮一点 */
+@media (max-width: 760px) {
+  .proc-panel-body { max-height: 110px; }
 }
 
 /* ---------- 排队队列（等待期间用户发的消息可见化） ---------- */
