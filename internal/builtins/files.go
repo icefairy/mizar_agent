@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -196,7 +197,7 @@ func isDocumentFile(path string) bool {
 // 支持文本文件 + 文档格式（PDF/DOCX/XLSX）。
 // 文件大小预检 >10MB 拒绝全量读，防止内存不可预估消耗。
 func toolRead() plugins.Tool {
-	const desc = "Read a text file. Args: {path: string, offset?: number(1-indexed), limit?: number(lines)}. Relative paths resolve against the current workdir; absolute paths access ANY file on disk (no workspace boundary). Returns content with line numbers, truncated at 2000 lines/50KB with a continue hint. Files over 10MB are rejected. Supports PDF, DOCX, XLSX."
+	const desc = "Read a text file. Args: {path: string, offset?: number(1-indexed), limit?: number(lines)}. Relative paths resolve against the current workdir; absolute paths access ANY file on disk (no workspace boundary). Returns content with line numbers, truncated at 2000 lines/50KB with a continue hint. Files over 10MB are rejected. Supports PDF, DOCX, XLSX; binary files (images/executables/archives) are refused with a hint of which tool to use instead."
 	run, runInDir := dualRun(func(cwd, args string) (string, error) {
 		var p struct {
 			Path   string `json:"path"`
@@ -257,6 +258,15 @@ func toolRead() plugins.Tool {
 			}
 		}
 
+		// 二进制文件（图片/可执行/压缩包/字体…）：读出来是几 MB 乱码，没意义。
+		// 按头部魔数识别（认不出再看 NUL 字节 / 扩展名兜底，见 utils.IsBinary），
+		// 并直接给出「该用哪个工具」的建议，比让模型自己猜强。
+		if head, herr := readHead(p.Path, 8192); herr == nil && utils.IsBinary(head, filepath.Base(p.Path)) {
+			kind := utils.KindName(head, filepath.Base(p.Path))
+			return "", fmt.Errorf("read: %s 是二进制文件（%s，%d 字节），不能用文本方式读。%s",
+				p.Path, kind, fi.Size(), binaryHint(kind, p.Path))
+		}
+
 		b, err := os.ReadFile(p.Path)
 		if err != nil {
 			return "", err
@@ -306,6 +316,35 @@ func toolRead() plugins.Tool {
 		return strings.TrimRight(head.String()+sb.String(), "\n"), nil
 	})
 	return plugins.Tool{Name: "read", Description: desc, Run: run, RunInDir: runInDir}
+}
+
+// readHead 读文件头 n 字节（类型嗅探用：不必把整个文件读进来才知道是二进制）。
+// 文件不足 n 字节时返回实际读到的部分。
+func readHead(path string, n int) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	buf := make([]byte, n)
+	got, err := io.ReadFull(f, buf)
+	if err != nil && got == 0 {
+		return nil, err
+	}
+	return buf[:got], nil
+}
+
+// binaryHint 按识别出来的类型给下一步建议（别让模型对二进制文件反复试 read）。
+func binaryHint(kind, path string) string {
+	switch {
+	case strings.Contains(kind, "图片"), strings.Contains(kind, "图标"):
+		return "看图片请用 image_describe {\"path\": \"" + path + "\"}（多模态识别）"
+	case strings.Contains(kind, "PDF"), strings.Contains(kind, "Office"), strings.Contains(kind, "Word"),
+		strings.Contains(kind, "Excel"), strings.Contains(kind, "PPT"):
+		return "PDF/DOCX/XLSX 由本工具按扩展名走文档解析器；这里识别出的是二进制，可能是扩展名不对（改名后再试）"
+	default:
+		return "要看内容可用 bash：file 看类型、xxd / od 看十六进制、strings 抽可打印串"
+	}
 }
 
 // notifyPluginChanged 若配置了回调则触发（写入的是插件文件时回调内部自行判断并重载），
