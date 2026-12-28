@@ -1,0 +1,32 @@
+/* mizar WebUI 的 Tailwind 入口（dev-time 构建，产物：internal/server/webui/tailwind.css 已入库）。
+ *
+ * 刻意「不引 preflight」：preflight 会把 h1-h6 / ul / table / blockquote 全重置，
+ * 而 markdown 渲染结果（app.js 的 md()）依赖 style.css 里 .msg .body 那几十条样式。
+ * 只引 theme + utilities，两者分层，utilities 才会压过 style.css 里的同名类。 */
+@import "tailwindcss/theme.css" layer(theme);
+@import "tailwindcss/utilities.css" layer(utilities) source(none);
+
+/* 扫描范围：显式指定（source(none) 关掉自动扫描，否则同目录的 README.md 也会被当成 class 来源）
+   模板在 index.html（in-DOM template），动态 class 字符串在 app.js */
+@source "../../internal/server/webui/index.html";
+@source "../../internal/server/webui/app.js";
+
+/* 深色主题由 style.css 的 [data-theme="dark"] 属性切换（不是 prefers-color-scheme） */
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
+
+/* 把现有 CSS 变量桥接成 Tailwind 语义色：dark: 自动跟随，不用写两套值。
+   用法：bg-bg / bg-panel / bg-side / bg-hover / text-fg / text-dim / border-border / bg-accent … */
+@theme inline {
+  --color-bg: var(--bg);
+  --color-panel: var(--bg-panel);
+  --color-side: var(--bg-side);
+  --color-hover: var(--bg-hover);
+  --color-input: var(--bg-input);
+  --color-code: var(--bg-code);
+  --color-fg: var(--text);
+  --color-dim: var(--text-dim);
+  --color-line: var(--border);
+  --color-accent: var(--accent);
+  --color-accent-soft: var(--accent-soft);
+  --color-danger: var(--danger);
+}

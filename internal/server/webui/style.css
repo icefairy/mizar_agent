@@ -499,7 +499,6 @@ body.lb-open { overflow: hidden; }
 /* 未勾选时标签回落成灰色（JS 维护 .off 类，避免依赖 :has() 兼容性） */
 .quickbar .qtoggle.off .qlabel { color: var(--text-dim); font-weight: normal; }
 .qk input:focus, .qk select:focus { outline: none; border-color: var(--accent); }
-.quick-msg { font-size: 11px; color: var(--accent); margin-left: auto; }
 /* 待发送附件预览：粘贴/拖入的图片在输入框上方排成缩略图，发送时随文本一起带上 */
 .attach-preview {
   display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 8px; align-items: center;
@@ -647,7 +646,6 @@ body.lb-open { overflow: hidden; }
   .qk { flex: 1 1 0; min-width: 0; }
   .qk input { width: 100%; }
   .qk select { flex: 1; min-width: 0; }
-  .quick-msg { margin-left: 0; flex-basis: 100%; }
   .input-row { gap: 8px; }
   #input { min-height: 62px; max-height: 40vh; padding: 9px 11px; }
   #sendBtn { height: 40px; padding: 10px 16px; }

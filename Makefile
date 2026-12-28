@@ -38,7 +38,7 @@ LDFLAGS := -s -w
 TRIM    := -trimpath
 GOENV   := CGO_ENABLED=0 GOAMD64=v1
 
-.PHONY: all build debug dynamic test build-zig release release-tgz release-amd64 release-arm64 release-windows release-windows-win7 release-windows-both release-xz release-xz-amd64 release-xz-arm64 release-xz-windows upx clean zig-fetch zig-embed zig-select zig-clean
+.PHONY: all build debug dynamic test build-zig release release-tgz release-amd64 release-arm64 release-windows release-windows-win7 release-windows-both release-xz release-xz-amd64 release-xz-arm64 release-xz-windows upx clean zig-fetch zig-embed zig-select zig-clean webui-css webui-css-watch
 
 all: build
 
@@ -65,6 +65,13 @@ dynamic:
 
 test:
 	go test ./... -count=1
+
+# WebUI 的 Tailwind CSS（dev-time 生成，产物 internal/server/webui/tailwind.css 入库，运行时不需要 node）。
+# 改了 index.html/app.js 里用到的 Tailwind class 后重跑一次；首次需先 `cd tools/webui-css && npm install`。
+webui-css:
+	cd tools/webui-css && npm run build
+webui-css-watch:
+	cd tools/webui-css && npm run watch
 
 # 默认发布：两平台（linux/amd64 + windows/amd64）strip 构建，纯静态可跨发行版部署
 #
