@@ -28,48 +28,48 @@
   </div>
 
   <!-- 主界面 -->
-  <div id="app" class="app" v-else>
+  <div id="app" class="flex h-full max-[721px]:h-dvh" v-else>
     <!-- 左侧会话栏 -->
-    <aside id="sidebar" class="sidebar" :class="{pinned: pinned, collapsed: sideCollapsed}">
-      <div class="side-head">
-        <button id="newConvBtn" class="new-conv" type="button" @click="createConv">+ 新建会话</button>
-        <button id="pinBtn" class="pin-btn" type="button" :class="{active: pinned}"
+    <aside id="sidebar" class="w-[250px] shrink-0 bg-side border-r border-r-line flex flex-col transition-[margin-left] duration-200 ease-[ease] max-[721px]:fixed max-[721px]:inset-y-0 max-[721px]:left-0 max-[721px]:z-[60] max-[721px]:w-[84vw] max-[721px]:max-w-[320px] max-[721px]:h-dvh max-[721px]:[box-shadow:var(--shadow)] max-[721px]:transition-[transform] max-[721px]:duration-[220ms] max-[721px]:pb-[env(safe-area-inset-bottom)]" :class="sideCollapsed ? '-ml-[250px] max-[721px]:ml-0 max-[721px]:[transform:translateX(-100%)]' : ''">
+      <div class="p-2.5 flex gap-1.5 items-center">
+        <button id="newConvBtn" class="flex-1 p-[9px] border border-line rounded-lg bg-panel text-fg text-[13px] font-semibold hover:bg-hover" type="button" @click="createConv">+ 新建会话</button>
+        <button id="pinBtn" class="px-2.5 py-[9px] border rounded-lg text-[13px] max-[721px]:hidden" type="button" :class="pinned ? 'bg-accent-soft text-accent border-accent' : 'bg-panel text-dim border-line'"
                 :title="pinned ? '已锁定常驻（点击解锁）' : '锁定侧栏常驻（PC 端）'" @click.stop="togglePin">📌</button>
       </div>
-      <div id="convList" class="conv-list">
-        <div class="conv-item" v-for="c in convs" :key="c.id" :class="{active: c.id === curConv}">
-          <div class="row" @click="selectConv(c.id)">
-            <span class="title">{{ c.title || '新会话' }}</span>
-            <button class="del" title="删除" @click.stop="delConv(c)">✕</button>
+      <div id="convList" class="flex-1 overflow-y-auto px-2 py-1 divide-y divide-line">
+        <div class="flex flex-col gap-[3px] px-[9px] py-2 rounded-lg cursor-pointer max-[721px]:p-2.5" v-for="c in convs" :key="c.id" :class="c.id === curConv ? 'bg-accent-soft' : 'hover:bg-hover'">
+          <div class="flex items-center gap-1.5" @click="selectConv(c.id)">
+            <span class="flex-1 overflow-hidden text-ellipsis whitespace-nowrap text-[13px]">{{ c.title || '新会话' }}</span>
+            <button class="border-0 bg-transparent text-dim text-[12px] px-1 py-0.5 rounded hover:text-danger hover:bg-hover" title="删除" @click.stop="delConv(c)">✕</button>
           </div>
-          <div class="meta" @click="selectConv(c.id)">
-            <span class="time" :title="c.updated_at || ''">{{ fmtConvTime(c.updated_at) }}</span>
-            <span class="tag">{{ c.mode === 'agent' ? 'Agent' : '对话' }}</span>
+          <div class="flex items-center gap-1.5" @click="selectConv(c.id)">
+            <span class="text-[11px] text-dim" :title="c.updated_at || ''">{{ fmtConvTime(c.updated_at) }}</span>
+            <span class="text-[10px] text-dim bg-hover px-[5px] py-px rounded">{{ c.mode === 'agent' ? 'Agent' : '对话' }}</span>
           </div>
         </div>
       </div>
-      <div class="side-foot">
+      <div class="p-2 flex flex-col gap-1.5 border-t border-line">
         <button id="settingsBtn" class="px-2.5 py-2 border border-line rounded-lg bg-transparent text-fg text-[13px] hover:bg-hover w-full" type="button" @click="openSettings">⚙ 设置</button>
         <button id="logoutBtn" class="px-2.5 py-2 border border-line rounded-lg bg-transparent text-fg text-[13px] hover:bg-hover w-full" type="button" @click="doLogout">退出</button>
         <!-- 版本号常驻左侧栏底部：一眼可见，点击复制（完整版本串放 title） -->
-        <button id="sideVer" class="side-ver" type="button"
+        <button id="sideVer" class="mt-0.5 py-0.5 px-0 w-full border-none bg-transparent text-dim text-[11px] font-[ui-monospace,SFMono-Regular,Menlo,monospace] text-center tracking-[0.02em] hover:text-accent" type="button"
                 :title="'开阳 Mizar ' + (version || '') + '（点击复制）'" @click="copyVersion">{{ version || 'v—' }}</button>
       </div>
     </aside>
     <!-- 移动端侧栏抽屉遮罩（仅手机显示，点它关闭侧栏） -->
-    <div id="sideOverlay" class="side-overlay" @click="closeSidebar"></div>
+    <div id="sideOverlay" class="fixed inset-0 z-[55] bg-[rgba(0,0,0,0.38)] max-[721px]:block min-[721px]:hidden" :class="{hidden: sideCollapsed}" @click="closeSidebar"></div>
 
     <!-- 右侧主区 -->
-    <div class="main">
-      <header class="topbar">
-        <button id="menuBtn" class="px-2.5 py-2 border border-line rounded-lg bg-transparent text-fg text-[13px] hover:bg-hover only-mobile" type="button" @click.stop="toggleSidebar">☰</button>
-        <div class="brand">开阳 · Mizar<span id="brandVer" class="ver">{{ version }}</span></div>
-        <div class="modes">
-          <button id="modeChat" class="mode" type="button" :class="{active: mode === 'chat'}" @click="setMode('chat')">普通对话</button>
-          <button id="modeAgent" class="mode" type="button" :class="{active: mode === 'agent'}" @click="setMode('agent')">Agent 模式</button>
+    <div class="flex-1 flex flex-col min-w-0 relative">
+      <header class="flex items-center gap-3 px-4 py-2.5 border-b border-line bg-panel max-[721px]:flex-wrap max-[721px]:gap-2 max-[721px]:px-3 max-[721px]:pb-[9px] max-[721px]:pt-[calc(9px+env(safe-area-inset-top))]">
+        <button id="menuBtn" class="px-2.5 py-2 border border-line rounded-lg bg-transparent text-fg text-[13px] hover:bg-hover max-[721px]:inline-block min-[721px]:hidden" type="button" @click.stop="toggleSidebar">☰</button>
+        <div class="font-bold text-[15px] max-[721px]:text-[14px] max-[721px]:flex-[1_1_auto] max-[721px]:min-w-0 max-[721px]:overflow-hidden max-[721px]:text-ellipsis max-[721px]:whitespace-nowrap">开阳 · Mizar<span id="brandVer" class="text-[11px] font-medium text-dim ml-1.5 max-[381px]:hidden">{{ version }}</span></div>
+        <div class="flex gap-1 bg-side p-[3px] rounded-lg max-[721px]:order-10 max-[721px]:w-full">
+          <button id="modeChat" class="px-3.5 py-[5px] border-none rounded-md text-[13px] max-[721px]:flex-1 max-[721px]:px-0 max-[721px]:py-2 max-[721px]:text-center" type="button" :class="mode === 'chat' ? 'bg-panel text-fg font-semibold [box-shadow:var(--shadow)]' : 'bg-transparent text-dim'" @click="setMode('chat')">普通对话</button>
+          <button id="modeAgent" class="px-3.5 py-[5px] border-none rounded-md text-[13px] max-[721px]:flex-1 max-[721px]:px-0 max-[721px]:py-2 max-[721px]:text-center" type="button" :class="mode === 'agent' ? 'bg-panel text-fg font-semibold [box-shadow:var(--shadow)]' : 'bg-transparent text-dim'" @click="setMode('agent')">Agent 模式</button>
         </div>
-        <div class="right">
-          <span id="modelTag" class="model-tag">{{ modelTag }}</span>
+        <div class="ml-auto flex items-center gap-2 max-[721px]:gap-1.5">
+          <span id="modelTag" class="text-[12px] text-dim max-w-[220px] overflow-hidden text-ellipsis whitespace-nowrap max-[721px]:hidden">{{ modelTag }}</span>
           <button id="wsBtn" class="px-2.5 py-2 border border-line rounded-lg bg-transparent text-fg text-[13px] hover:bg-hover" type="button" title="本会话工作空间（上传/下载文件）" @click="openWsPanel">📁</button>
           <button id="themeBtn" class="px-2.5 py-2 border border-line rounded-lg bg-transparent text-fg text-[13px] hover:bg-hover" type="button" title="切换主题" @click="toggleTheme">{{ theme === 'dark' ? '☀️' : '🌙' }}</button>
           <button id="abortBtn" class="px-2.5 py-2 border border-line rounded-lg bg-transparent text-fg text-[13px] hover:bg-hover" type="button" :class="{hidden: !abortVisible}" @click="requestStop">中止</button>
@@ -193,7 +193,7 @@
             <span class="qtrack"><span class="qknob"></span></span>
             <span class="qlabel">自动滚动</span>
           </label>
-          <span id="quickMsg" class="text-[11px] text-accent ml-auto max-[720px]:ml-0 max-[720px]:basis-full">{{ quickMsg }}</span>
+          <span id="quickMsg" class="text-[11px] text-accent ml-auto max-[721px]:ml-0 max-[721px]:basis-full">{{ quickMsg }}</span>
         </div>
         <!-- 待发送附件预览 -->
         <div id="attachPreview" class="attach-preview" v-if="attachList.length">

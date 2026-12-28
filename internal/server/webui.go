@@ -223,6 +223,16 @@ func (u *webUI) consumeOneTimeToken(tok string) bool {
 // webStorePath Web UI 数据文件路径（<配置根>/webui.json）。
 func webStorePath() string { return filepath.Join(profile.Dir(), "webui.json") }
 
+// isEntryAsset 哪些静态资源是「入口文件」：改了就要立刻生效、必须回源校验（no-cache + ETag）。
+// 其余（vendor/vue.global.prod.js 这类）可以长缓存。
+func isEntryAsset(name string) bool {
+	switch name {
+	case "index.html", "app.js", "style.css", "tailwind.css":
+		return true
+	}
+	return false
+}
+
 // cachedFileServer 给前端静态资源补 ETag + Cache-Control。
 // embed.FS 的 ModTime 为零值，http.FileServer 不会生成 Last-Modified/ETag，
 // 浏览器只能每次全量下载；这里按内容 hash 生成稳定 ETag，命中 If-None-Match 返回 304。
@@ -232,8 +242,8 @@ func cachedFileServer(next http.Handler, fsys http.FileSystem, maxAge int) http.
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		name := path.Clean(strings.TrimPrefix(r.URL.Path, "/"))
 		if name == "." || name == "/" {
-			next.ServeHTTP(w, r)
-			return
+			// 目录索引：内容就是 index.html，按它算 ETag / 定缓存策略（同样 no-cache）。
+			name = "index.html"
 		}
 		mu.RLock()
 		etag := etags[name]
@@ -252,7 +262,14 @@ func cachedFileServer(next http.Handler, fsys http.FileSystem, maxAge int) http.
 		}
 		if etag != "" {
 			w.Header().Set("ETag", etag)
-			w.Header().Set("Cache-Control", "public, max-age="+strconv.Itoa(maxAge))
+			// 入口资源（html/js/css）走 no-cache：每次回源核对 ETag（命中即 304，很小），
+			// 避免升级后浏览器拿着旧 html + 新 css 的组合渲染出「半截样式」的破页面。
+			// vue 之类的第三方大文件仍走长缓存。
+			if isEntryAsset(name) {
+				w.Header().Set("Cache-Control", "no-cache")
+			} else {
+				w.Header().Set("Cache-Control", "public, max-age="+strconv.Itoa(maxAge))
+			}
 			if r.Header.Get("If-None-Match") == etag {
 				w.WriteHeader(http.StatusNotModified)
 				return
