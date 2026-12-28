@@ -7,6 +7,8 @@
 <meta name="theme-color" content="#f5f6f8">
 <title>开阳 Mizar</title>
 <link rel="stylesheet" href="/web/style.css">
+<!-- Tailwind utilities（tools/webui-css 生成，产物入库；不含 preflight） -->
+<link rel="stylesheet" href="/web/tailwind.css">
 </head>
 <body>
 <!-- Vue 3 根组件模板（in-DOM template）：状态与逻辑在 app.js。
@@ -191,7 +193,7 @@
             <span class="qtrack"><span class="qknob"></span></span>
             <span class="qlabel">自动滚动</span>
           </label>
-          <span id="quickMsg" class="quick-msg">{{ quickMsg }}</span>
+          <span id="quickMsg" class="text-[11px] text-accent ml-auto max-[720px]:ml-0 max-[720px]:basis-full">{{ quickMsg }}</span>
         </div>
         <!-- 待发送附件预览 -->
         <div id="attachPreview" class="attach-preview" v-if="attachList.length">

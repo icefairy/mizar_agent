@@ -1,0 +1,13 @@
+{
+  "name": "mizar-webui-css",
+  "private": true,
+  "description": "mizar WebUI 的 Tailwind CSS 构建（dev-time 工具；产物 internal/server/webui/tailwind.css 入库，运行时无需 node）",
+  "scripts": {
+    "build": "tailwindcss -i ./tailwind.src.css -o ../../internal/server/webui/tailwind.css --minify",
+    "watch": "tailwindcss -i ./tailwind.src.css -o ../../internal/server/webui/tailwind.css --watch"
+  },
+  "devDependencies": {
+    "@tailwindcss/cli": "^4.3.5",
+    "tailwindcss": "^4.3.5"
+  }
+}
