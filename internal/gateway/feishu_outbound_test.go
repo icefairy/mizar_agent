@@ -15,7 +15,8 @@ type fakeFeishuAPI struct {
 	srv       *httptest.Server
 	calls     []string // "POST /open-apis/..."
 	lastBody  string
-	postFails atomic.Bool // 让 post 消息被拒（验证纯文本降级）
+	cardFails atomic.Bool // 让卡片被拒（验证降级链）
+	postFails atomic.Bool // 让 post 也被拒（验证纯文本兜底）
 }
 
 func newFakeFeishuAPI(t *testing.T) *fakeFeishuAPI {
@@ -29,6 +30,10 @@ func newFakeFeishuAPI(t *testing.T) *fakeFeishuAPI {
 		switch {
 		case strings.Contains(r.URL.Path, "tenant_access_token"):
 			json.NewEncoder(w).Encode(map[string]any{"code": 0, "tenant_access_token": "t-fake", "expire": 7200})
+		case f.cardFails.Load() && strings.Contains(string(body), `"msg_type":"interactive"`):
+			json.NewEncoder(w).Encode(map[string]any{
+				"code": 230099, "msg": "Failed to create card content",
+			})
 		case f.postFails.Load() && strings.Contains(string(body), `"msg_type":"post"`):
 			json.NewEncoder(w).Encode(map[string]any{
 				"code": 230001, "msg": "content format of the post type is incorrect",
@@ -55,8 +60,8 @@ func (f *fakeFeishuAPI) adapter() *FeishuAdapter {
 	return a
 }
 
-// markdown 消息应以 post + zh_cn md 元素发出。
-func TestFeishuSendUsesMarkdownPost(t *testing.T) {
+// markdown 消息以卡片（interactive）发出，内含 markdown 组件。
+func TestFeishuSendUsesCard(t *testing.T) {
 	f := newFakeFeishuAPI(t)
 	ad := f.adapter()
 	if err := ad.Send("oc_1", "# 标题\n**粗体**"); err != nil {
@@ -67,40 +72,47 @@ func TestFeishuSendUsesMarkdownPost(t *testing.T) {
 		Content string `json:"content"`
 	}
 	_ = json.Unmarshal([]byte(f.lastBody), &body)
-	if body.MsgType != "post" {
-		t.Fatalf("markdown 应以 post 发送，实际 msg_type=%s", body.MsgType)
+	if body.MsgType != "interactive" {
+		t.Fatalf("应以卡片发送，实际 msg_type=%s", body.MsgType)
 	}
-	if !strings.Contains(body.Content, `"tag":"md"`) {
-		t.Fatalf("post content 里应有 md 元素: %s", body.Content)
+	if !strings.Contains(body.Content, `"tag":"markdown"`) {
+		t.Fatalf("卡片 content 里应有 markdown 组件: %s", body.Content)
 	}
 }
 
-// 纯文本消息仍走 text（避免无谓依赖 md 渲染）。
-func TestFeishuSendPlainStaysText(t *testing.T) {
+// 纯文本消息也走卡片（统一承载，便于原地更新）。
+func TestFeishuSendPlainAlsoCard(t *testing.T) {
 	f := newFakeFeishuAPI(t)
 	ad := f.adapter()
 	if err := ad.Send("oc_1", "就是一句普通话"); err != nil {
 		t.Fatalf("发送失败: %v", err)
 	}
-	if !strings.Contains(f.lastBody, `"msg_type":"text"`) {
-		t.Fatalf("纯文本应走 text: %s", f.lastBody)
+	if !strings.Contains(f.lastBody, `"msg_type":"interactive"`) {
+		t.Fatalf("纯文本也应走卡片: %s", f.lastBody)
 	}
 }
 
-// post 被服务端判为格式非法时自动降级为 text 重发。
-func TestFeishuSendPostFallsBackToText(t *testing.T) {
+// 卡片被拒 → 降级 post；post 也被拒 → 纯文本。
+func TestFeishuSendCardFallsBackToText(t *testing.T) {
 	f := newFakeFeishuAPI(t)
-	f.postFails.Store(true)
 	ad := f.adapter()
+	f.cardFails.Store(true)
 	if err := ad.Send("oc_1", "**粗体**文本"); err != nil {
-		t.Fatalf("降级后应发送成功: %v", err)
+		t.Fatalf("降级到 post 后应发送成功: %v", err)
+	}
+	if !strings.Contains(f.lastBody, `"msg_type":"post"`) {
+		t.Fatalf("应降级为 post: %s", f.lastBody)
+	}
+	f.postFails.Store(true)
+	if err := ad.Send("oc_1", "**粗体**文本"); err != nil {
+		t.Fatalf("降级到 text 后应发送成功: %v", err)
 	}
 	if !strings.Contains(f.lastBody, `"msg_type":"text"`) {
-		t.Fatalf("应以 text 重发: %s", f.lastBody)
+		t.Fatalf("应降级为 text: %s", f.lastBody)
 	}
 }
 
-// SendMessage 要返回 message_id；EditMessage 用 PUT 打 /im/v1/messages/{id}。
+// SendMessage 发卡片并返回 message_id；EditMessage 用 PATCH 更新卡片。
 func TestFeishuSendMessageAndEdit(t *testing.T) {
 	f := newFakeFeishuAPI(t)
 	ad := f.adapter()
@@ -108,12 +120,18 @@ func TestFeishuSendMessageAndEdit(t *testing.T) {
 	if err != nil || id != "om_fake" {
 		t.Fatalf("SendMessage 应返回 message_id，实际 %q err=%v", id, err)
 	}
+	if !strings.Contains(f.lastBody, `"msg_type":"interactive"`) {
+		t.Fatalf("SendMessage 应发卡片: %s", f.lastBody)
+	}
 	if err := ad.EditMessage("om_fake", "**新**内容"); err != nil {
 		t.Fatalf("EditMessage 失败: %v", err)
 	}
 	last := f.calls[len(f.calls)-1]
-	if last != "PUT /open-apis/im/v1/messages/om_fake" {
-		t.Fatalf("编辑接口路径不对: %s", last)
+	if last != "PATCH /open-apis/im/v1/messages/om_fake" {
+		t.Fatalf("卡片编辑应走 PATCH，实际: %s", last)
+	}
+	if !strings.Contains(f.lastBody, `"content"`) || !strings.Contains(f.lastBody, "update_multi") {
+		t.Fatalf("PATCH body 应是卡片 content: %s", f.lastBody)
 	}
 }
 

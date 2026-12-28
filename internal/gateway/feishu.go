@@ -642,13 +642,13 @@ func collectInlineText(v any, buf *strings.Builder) {
 // 出站：发消息 / 回复 / token
 // ============================================================================
 
-// Send 以机器人身份发文本到会话（markdown 自动走 post+md 渲染）。
+// Send 以机器人身份发消息到会话（默认卡片承载，markdown 自动渲染）。
 func (a *FeishuAdapter) Send(chatID, text string) error {
 	_, err := a.SendMessage(chatID, text)
 	return err
 }
 
-// Reply 把文本挂在某条消息下（群里能看出在回谁）。
+// Reply 把消息挂在某条消息下（群里能看出在回谁）。
 func (a *FeishuAdapter) Reply(messageID, text string) error {
 	_, err := a.ReplyMessage(messageID, text)
 	return err
@@ -656,29 +656,24 @@ func (a *FeishuAdapter) Reply(messageID, text string) error {
 
 // ReplyMessage 回复某条消息并返回新消息的 message_id（流式刷新用）。
 func (a *FeishuAdapter) ReplyMessage(messageID, text string) (string, error) {
-	msgType, content := outboundBody(text, false)
-	body, _ := json.Marshal(map[string]any{
-		"msg_type": msgType,
-		"content":  content,
-	})
-	data, err := a.imCall(http.MethodPost,
-		"/open-apis/im/v1/messages/"+url.PathEscape(messageID)+"/reply", body)
-	if err != nil {
-		return "", err
-	}
-	var out struct {
-		MessageID string `json:"message_id"`
-	}
-	_ = json.Unmarshal(data, &out)
-	return out.MessageID, nil
+	return a.sendWithFallback("", messageID, text)
 }
 
 // SendMessage 发消息并返回 message_id（流式刷新要拿它做后续编辑）。
 func (a *FeishuAdapter) SendMessage(chatID, text string) (string, error) {
-	data, err := a.sendRaw(chatID, text, false)
-	if err == errPostContentInvalid {
-		// post 格式被拒 → 退回纯文本再发一次
-		data, err = a.sendRaw(chatID, text, true)
+	return a.sendWithFallback(chatID, "", text)
+}
+
+// sendWithFallback 发一条消息（messageID 非空走 reply，否则发到 chatID）：
+// 默认卡片；卡片被服务端拒绝时逐级退回 post(md) → 纯文本，宁可少渲染也别发不出去。
+func (a *FeishuAdapter) sendWithFallback(chatID, messageID, text string) (string, error) {
+	data, err := a.sendVariant(chatID, messageID, text, outboundBody)
+	if err != nil {
+		a.logf("卡片发送失败，降级 post: %v", err)
+		if data, err = a.sendVariant(chatID, messageID, text, postBody); err != nil {
+			a.logf("post 发送失败，降级纯文本: %v", err)
+			data, err = a.sendVariant(chatID, messageID, text, textBody)
+		}
 	}
 	if err != nil {
 		return "", err
@@ -690,9 +685,14 @@ func (a *FeishuAdapter) SendMessage(chatID, text string) (string, error) {
 	return out.MessageID, nil
 }
 
-// sendRaw 发一条消息（forcePlain=true 时强制纯文本），返回 data 字段。
-func (a *FeishuAdapter) sendRaw(chatID, text string, forcePlain bool) (json.RawMessage, error) {
-	msgType, content := outboundBody(text, forcePlain)
+// sendVariant 用指定消息体（由 mk 给出 msg_type/content）发一条消息。
+func (a *FeishuAdapter) sendVariant(chatID, messageID, text string, mk func(string) (string, string)) (json.RawMessage, error) {
+	msgType, content := mk(text)
+	if messageID != "" {
+		body, _ := json.Marshal(map[string]any{"msg_type": msgType, "content": content})
+		return a.imCall(http.MethodPost,
+			"/open-apis/im/v1/messages/"+url.PathEscape(messageID)+"/reply", body)
+	}
 	body, _ := json.Marshal(map[string]any{
 		"receive_id": chatID,
 		"msg_type":   msgType,
@@ -703,19 +703,34 @@ func (a *FeishuAdapter) sendRaw(chatID, text string, forcePlain bool) (json.RawM
 
 // EditMessage 原地编辑已发出的消息（流式刷新同一个气泡用）。
 //
+// 卡片消息必须用 PATCH（「更新已发送的消息卡片」）——PUT「编辑消息」只支持
+// text/post，对 interactive 无效。若这张消息不是卡片（发送时降级过），PATCH
+// 会失败，再退回 PUT post → PUT 纯文本。
+//
 // 注意：飞书同一条消息的编辑次数有上限（20 次左右），调用方必须自己节流
-// （见 streamEdit 的 minInterval 与每条消息的编辑预算）。
+// （见 turnStream 的刷新间隔与每气泡的编辑预算）。
 func (a *FeishuAdapter) EditMessage(messageID, text string) error {
-	_, err := a.editRaw(messageID, text, false)
-	if err == errPostContentInvalid {
-		_, err = a.editRaw(messageID, text, true)
+	if _, err := a.patchCard(messageID, text); err == nil {
+		return nil
 	}
+	mt, c := postBody(text)
+	if _, err := a.editVariant(messageID, mt, c); err == nil {
+		return nil
+	}
+	mt, c = textBody(text)
+	_, err := a.editVariant(messageID, mt, c)
 	return err
 }
 
-// editRaw 编辑消息（forcePlain=true 时强制纯文本）。
-func (a *FeishuAdapter) editRaw(messageID, text string, forcePlain bool) (json.RawMessage, error) {
-	msgType, content := outboundBody(text, forcePlain)
+// patchCard 更新已发送的卡片内容（PATCH /im/v1/messages/:id，body 只有 content）。
+func (a *FeishuAdapter) patchCard(messageID, text string) (json.RawMessage, error) {
+	body, _ := json.Marshal(map[string]any{"content": markdownCardContent(text)})
+	return a.imCall(http.MethodPatch,
+		"/open-apis/im/v1/messages/"+url.PathEscape(messageID), body)
+}
+
+// editVariant 用 PUT 编辑一条 text/post 消息。
+func (a *FeishuAdapter) editVariant(messageID, msgType, content string) (json.RawMessage, error) {
 	body, _ := json.Marshal(map[string]any{
 		"msg_type": msgType,
 		"content":  content,
@@ -750,11 +765,19 @@ func (a *FeishuAdapter) RemoveReaction(messageID, reactionID string) error {
 	return err
 }
 
-// outboundBody 决定这条消息用 text 还是 post(md) 发，并返回 msg_type 与 content。
-func outboundBody(text string, forcePlain bool) (msgType, content string) {
-	if !forcePlain && looksMarkdown(text) {
-		return "post", markdownPostContent(text)
-	}
+// outboundBody 出站消息体：默认飞书卡片（interactive），卡片里的 markdown
+// 组件渲染 md（标题/粗体/代码块/表格），也支持用 PATCH 原地更新（流式刷新）。
+func outboundBody(text string) (msgType, content string) {
+	return "interactive", markdownCardContent(text)
+}
+
+// postBody 卡片被服务端拒绝时的降级形态：post 消息 + md 元素。
+func postBody(text string) (string, string) {
+	return "post", markdownPostContent(text)
+}
+
+// textBody 最终兜底：纯文本（不渲染 markdown，但一定能发出去）。
+func textBody(text string) (string, string) {
 	b, _ := json.Marshal(map[string]string{"text": text})
 	return "text", string(b)
 }
@@ -801,18 +824,10 @@ func (a *FeishuAdapter) imCall(method, path string, body []byte) (json.RawMessag
 			a.token.Store(cachedToken{})
 			continue
 		}
-		// post 消息被服务端判为格式非法（content format of the post type is incorrect）：
-		// 退回纯文本重发一次，宁可少渲染也不要这轮回复发不出去。
-		if out.Code != 0 && strings.Contains(strings.ToLower(out.Msg), "content format of the post type") {
-			return nil, errPostContentInvalid
-		}
 		return nil, a.ra.alarm(fmt.Errorf("飞书返回 code=%d msg=%s", out.Code, out.Msg))
 	}
 	return nil, fmt.Errorf("token 刷新后仍失败")
 }
-
-// errPostContentInvalid post 消息格式被服务端拒绝（调用方据此降级为纯文本）。
-var errPostContentInvalid = fmt.Errorf("post 消息格式被飞书拒绝")
 
 // imPost 保持旧签名（向后兼容内部调用方）：只关心成功与否。
 func (a *FeishuAdapter) imPost(path string, body []byte) error {

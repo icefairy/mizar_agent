@@ -197,10 +197,12 @@ IM 专属指令（有会话语义 / 要绕开排队守卫）：
 
 已经做了的（踩坑结论也记在这里）：
 
-- **Markdown 渲染**：含 md 语法的消息走 `msg_type=post` +
-  `{"zh_cn":{"content":[[{"tag":"md","text":"…"}]]}}`。围栏代码块要各自成一行
-  （飞书 md 渲染器在一个元素里遇到 ``` 会吞掉后文）。服务端若回
-  `content format of the post type is incorrect`，自动降级成 `text` 重发。
+- **Markdown 渲染**：出站消息默认用**飞书卡片**（`msg_type=interactive`，卡片 JSON 2.0
+  结构的 `markdown` 组件，支持标题/表格/代码块）承载；围栏代码块各自成一个组件。
+  卡片被拒时自动降级 `post`（`md` 元素）→ 纯文本重发。
+  卡片带 `config.update_multi=true`，流式刷新用 `PATCH /im/v1/messages/:id`
+  （「更新已发送的消息卡片」，需要 `im:message:update` 权限）原地更新；
+  非卡片消息退回 `PUT`（text/post）。
 - **段落级流式**（`stream.go`）：LLM 增量 → `StreamTextExtractor` 剥掉控制 JSON →
   每 0.8 秒或 400 字**编辑同一条消息**（`PUT /im/v1/messages/:id`）。
   首条消息攒够 24 字才发（避免 1-2 个 token 就弹气泡）；中间态带 `▍` 游标、

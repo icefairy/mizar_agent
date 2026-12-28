@@ -16,7 +16,42 @@ import (
 	"strings"
 )
 
+// markdownCardContent 把文本包成飞书卡片（interactive 消息，JSON 2.0 结构）的 content。
+//
+// 为什么用 2.0 结构：卡片 1.0 的富文本组件不支持标题/表格语法，2.0 的 markdown
+// 组件才支持（回复里常带表格与标题）。config.update_multi=true 是 PATCH 原地
+// 更新卡片的前提（2.0 仅支持共享卡片，即必须为 true）。
+// 围栏代码块各自成一个 markdown 组件（沿用 post 的切分：避免围栏后的正文被吞）。
+func markdownCardContent(text string) string {
+	elements := make([]map[string]any, 0, 2)
+	for _, row := range markdownPostRows(text) {
+		var sb strings.Builder
+		for _, part := range row {
+			sb.WriteString(part["text"])
+		}
+		seg := sb.String()
+		if strings.TrimSpace(seg) == "" {
+			continue
+		}
+		elements = append(elements, map[string]any{"tag": "markdown", "content": seg})
+	}
+	if len(elements) == 0 {
+		elements = append(elements, map[string]any{"tag": "markdown", "content": text})
+	}
+	payload := map[string]any{
+		"schema": "2.0",
+		"config": map[string]any{
+			"update_multi": true,
+			"width_mode":   "fill",
+		},
+		"body": map[string]any{"elements": elements},
+	}
+	b, _ := json.Marshal(payload)
+	return string(b)
+}
+
 // markdownPostContent 把 markdown 文本包成飞书 post 消息的 content（JSON 字符串）。
+// 卡片发送被服务端拒绝时的降级形态。
 func markdownPostContent(text string) string {
 	payload := map[string]any{
 		"zh_cn": map[string]any{
