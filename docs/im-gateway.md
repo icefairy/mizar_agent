@@ -96,6 +96,7 @@ IM 专属指令（有会话语义 / 要绕开排队守卫）：
 | `/new` | 清空本会话上下文（会话 id 不变，`/id` 打印的还能用） |
 | `/queue <消息>` | 排队：不打断当前任务，本轮跑完再处理 |
 | `/compact` | 手动压缩本会话上下文（可带摘要指引） |
+| `/reply` | 看/切换回复模式：`/reply stream`（边生成边编辑同一条消息，实时看到进展，默认）/ `/reply whole`（跑完整段一次发）。切换立即生效并写回 `gateway.json` 的 `session.reply_mode` |
 | `/id` | 会话 id（回 CLI 续接用）、chat id（填 home_channel 用）、你的 user id（填白名单用） |
 | `/help` | 帮助（含与 CLI 同名的命令清单） |
 
@@ -164,6 +165,7 @@ IM 专属指令（有会话语义 / 要绕开排队守卫）：
 | `access.group_require_mention` | 群聊必须 @ 机器人才响应（默认 true） |
 | `session.group_per_user` | 群聊按人隔离上下文（默认 true） |
 | `session.ack_after_seconds` | 跑超过 N 秒先发一句「还在处理」（默认 25，0=关闭） |
+| `session.reply_mode` | 回复模式：`stream`（默认，流式编辑同一条消息）/ `whole`（整段一次发）。也可在聊天里用 `/reply` 切换（会写回这个字段） |
 | `feishu.domain` | `feishu`（国内）/ `lark`（国际版） |
 | `feishu.home_channel` | 主动推送目标（通知/定时任务）；不配就只回被动问答 |
 | `feishu.base_url` | 专有云/私有化部署时覆盖开放平台域名 |
@@ -200,10 +202,12 @@ IM 专属指令（有会话语义 / 要绕开排队守卫）：
   （飞书 md 渲染器在一个元素里遇到 ``` 会吞掉后文）。服务端若回
   `content format of the post type is incorrect`，自动降级成 `text` 重发。
 - **段落级流式**（`stream.go`）：LLM 增量 → `StreamTextExtractor` 剥掉控制 JSON →
-  每 1.2 秒或 400 字**编辑同一条消息**（`PUT /im/v1/messages/:id`）。
-  首条消息攒够 60 字才发（避免 1-2 个 token 就弹气泡）；中间态带 `▍` 游标、
-  未闭合围栏自动补 ```；单条消息编辑预算 8 次（飞书硬上限约 20），用尽即停刷、
-  终稿一次补齐；步骤切换（工具调用后）自动分段开新气泡。
+  每 0.8 秒或 400 字**编辑同一条消息**（`PUT /im/v1/messages/:id`）。
+  首条消息攒够 24 字才发（避免 1-2 个 token 就弹气泡）；中间态带 `▍` 游标、
+  未闭合围栏自动补 ```；单个气泡的编辑预算 14 次（飞书硬上限约 20），
+  用尽后**定稿当前气泡再开新气泡续段**（长回复始终有进展，不会卡住等终稿）；
+  步骤切换（工具调用后）自动分段开新气泡。
+  回复模式可用 `/reply` 在「流式编辑」与「整段一次发（`whole`）」之间动态切换。
 - **「正在处理」表情**：飞书机器人没有 typing indicator，给用户那条消息挂
   `emoji_type=Typing` 的表情，跑完删掉、失败换 `CrossMark`
   （`POST/DELETE /im/v1/messages/:id/reactions`）。缺 `im:message.reactions`
