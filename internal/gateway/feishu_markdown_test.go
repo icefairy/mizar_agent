@@ -63,13 +63,25 @@ func TestLooksMarkdown(t *testing.T) {
 	}
 }
 
-func TestOutboundBodyPicksPostForMarkdown(t *testing.T) {
-	mt, _ := outboundBody("**粗体**", false)
-	if mt != "post" {
-		t.Fatalf("markdown 应走 post，实际 %s", mt)
+func TestOutboundBodyUsesCard(t *testing.T) {
+	mt, content := outboundBody("**粗体**")
+	if mt != "interactive" {
+		t.Fatalf("默认应走卡片 interactive，实际 %s", mt)
 	}
-	mt, content := outboundBody("**粗体**", true)
+	if !strings.Contains(content, `"tag":"markdown"`) {
+		t.Fatalf("卡片里应有 markdown 组件: %s", content)
+	}
+	if !strings.Contains(content, `"schema":"2.0"`) {
+		t.Fatalf("卡片应是 JSON 2.0 结构（1.0 不支持表格/标题）: %s", content)
+	}
+	if !strings.Contains(content, `"update_multi":true`) {
+		t.Fatalf("卡片应声明 update_multi:true（PATCH 原地更新的前提）: %s", content)
+	}
+	mt, content = textBody("**粗体**")
 	if mt != "text" || !strings.Contains(content, "**粗体**") {
-		t.Fatalf("forcePlain 应退回 text 且保留原文，实际 %s %s", mt, content)
+		t.Fatalf("兜底应退回 text 且保留原文，实际 %s %s", mt, content)
+	}
+	if mt, _ := postBody("**粗体**"); mt != "post" {
+		t.Fatalf("中间降级应为 post，实际 %s", mt)
 	}
 }

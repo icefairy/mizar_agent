@@ -76,8 +76,8 @@ func TestSenderSendsWithConfigCredentials(t *testing.T) {
 	if bs[0]["receive_id"] != "oc_home" {
 		t.Fatalf("未传 chatID 时应发到 home_channel，实际 %v", bs[0]["receive_id"])
 	}
-	if bs[0]["msg_type"] != "post" {
-		t.Fatalf("markdown 应走 post，实际 %v", bs[0]["msg_type"])
+	if bs[0]["msg_type"] != "interactive" {
+		t.Fatalf("markdown 应走卡片 interactive，实际 %v", bs[0]["msg_type"])
 	}
 }
 
