@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"mizar/internal/caps"
 	"mizar/internal/engine"
 	"mizar/internal/hookbus"
 )
@@ -843,14 +844,56 @@ func (m *Manager) CallInDir(name, args, cwd string) (string, error) {
 	// NoTimeout 工具（如 ask_user_question）不设上限，一直等到 Run 返回。
 	if t.NoTimeout {
 		r := <-ch
-		return r.out, r.err
+		return clampToolOutput(name, r.out), r.err
 	}
 	select {
 	case r := <-ch:
-		return r.out, r.err
+		return clampToolOutput(name, r.out), r.err
 	case <-time.After(m.maxExec):
 		return "", errors.New("tool execution timeout: " + name)
 	}
+}
+
+// maxToolOutputBytes 单个工具结果的兜底体量上限（64KB）。
+const maxToolOutputBytes = 64 << 10
+
+// clampToolOutput 兜底限制工具输出体量：超过上限就截头部，并把完整内容落盘到
+// 临时文件，在结果里带上路径。
+//
+// 为什么要有这层兜底：bash / read / grep 各自会截断自己的输出，但工具不止这几个
+// （插件工具、find、ls、image_* …），任何一个返回几 MB 文本都会把整轮上下文撑爆。
+// 历史教训：grep 加 context 扫到二进制文件，一条 3.4MB 的输出进了会话（≈98 万
+// token），不但每次请求都贵，压缩时还因为它「占满 KeepRecent」压不下去。
+func clampToolOutput(name, out string) string {
+	if len(out) <= maxToolOutputBytes {
+		return out
+	}
+	head := out[:maxToolOutputBytes]
+	// 尽量在换行处切，别把一行切成两半（半行看着像坏了）
+	if i := strings.LastIndexByte(head, '\n'); i > maxToolOutputBytes/2 {
+		head = head[:i]
+	}
+	if path, err := dumpToolOutput(out); err == nil {
+		return fmt.Sprintf("%s\n\n[%s 输出 %d 字节，超过 %d 字节上限已截断。完整输出已落盘: %s —— 用 read 分段查看或 grep 该文件]",
+			head, name, len(out), maxToolOutputBytes, path)
+	}
+	return fmt.Sprintf("%s\n\n[%s 输出 %d 字节，超过 %d 字节上限已截断（落盘失败）]",
+		head, name, len(out), maxToolOutputBytes)
+}
+
+// dumpToolOutput 把超限的工具输出落盘到临时文件，返回路径。
+// 目录用 caps 探测到的可写临时目录（Android / 精简容器里 /tmp 可能不存在）。
+func dumpToolOutput(content string) (string, error) {
+	f, err := os.CreateTemp(caps.Get().TempDir, "mizar-tool-*.log")
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	if _, err := f.WriteString(content); err != nil {
+		os.Remove(f.Name())
+		return "", err
+	}
+	return f.Name(), nil
 }
 
 // PluginNames 返回已加载插件名。

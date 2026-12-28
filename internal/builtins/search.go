@@ -46,8 +46,12 @@ func toolGrep() plugins.Tool {
 		if p.IgnoreCase {
 			re, _ = regexp.Compile("(?i)" + re.String())
 		}
+		// 收集硬上限：一条匹配「行」可能是几 MB（二进制文件被当文本读、整文件一行），
+		// 加 context 还会把同一行重复 7 遍 → 不设上限会把内存和上下文一起打爆。
+		const grepMaxCollectBytes = 4 << 20
 		var sb strings.Builder
 		var matched int
+		var hit200, hitBytes bool
 		err := filepath.Walk(p.Path, func(path string, info os.FileInfo, err error) error {
 			if err != nil || info.IsDir() {
 				return nil
@@ -65,29 +69,34 @@ func toolGrep() plugins.Tool {
 			}
 			lines := strings.Split(string(b), "\n")
 			for i, line := range lines {
-				if re.MatchString(line) {
-					// context 前后行
-					if p.Context > 0 {
-						start := i - p.Context
-						if start < 0 {
-							start = 0
-						}
-						end := i + p.Context + 1
-						if end > len(lines) {
-							end = len(lines)
-						}
-						for j := start; j < end; j++ {
-							fmt.Fprintf(&sb, "%s:%d|%s\n", path, j+1, lines[j])
-						}
-						fmt.Fprintln(&sb, "---")
-					} else {
-						fmt.Fprintf(&sb, "%s:%d|%s\n", path, i+1, line)
+				if !re.MatchString(line) {
+					continue
+				}
+				matched++
+				if sb.Len() >= grepMaxCollectBytes {
+					hitBytes = true
+					return filepath.SkipAll
+				}
+				// context 前后行
+				if p.Context > 0 {
+					start := i - p.Context
+					if start < 0 {
+						start = 0
 					}
-					matched++
-					if matched >= 200 {
-						sb.WriteString("(truncated at 200 matches)\n")
-						return filepath.SkipAll
+					end := i + p.Context + 1
+					if end > len(lines) {
+						end = len(lines)
 					}
+					for j := start; j < end; j++ {
+						fmt.Fprintf(&sb, "%s:%d|%s\n", path, j+1, lines[j])
+					}
+					fmt.Fprintln(&sb, "---")
+				} else {
+					fmt.Fprintf(&sb, "%s:%d|%s\n", path, i+1, line)
+				}
+				if matched >= 200 {
+					hit200 = true
+					return filepath.SkipAll
 				}
 			}
 			return nil
@@ -98,7 +107,26 @@ func toolGrep() plugins.Tool {
 		if matched == 0 {
 			return "no matches", nil
 		}
-		return fmt.Sprintf("%d match(es):\n%s", matched, sb.String()), nil
+		out := fmt.Sprintf("%d match(es):\n%s", matched, sb.String())
+		if hit200 {
+			out += "(truncated at 200 matches)\n"
+		}
+		if hitBytes {
+			out += fmt.Sprintf("(停止收集：输出达到 %d MB 上限)\n", grepMaxCollectBytes>>20)
+		}
+		// 与 bash 同一套：50KB / 2000 行双限截断，完整输出落盘到临时文件。
+		// 不这样做的话，一条超大匹配结果（几 MB）会被原样塞进会话历史 —— 既贵又会让
+		// 压缩切点落在这条巨无霸前面（「压缩成功但占用不降」）。
+		if truncated, show, truncBy, totalLines, totalBytes := truncateOutput(out); truncated {
+			if path, werr := dumpToTemp(out); werr == nil {
+				return fmt.Sprintf("truncated (%s): showing %d of %d lines / %d of %d bytes. Full output: %s",
+					truncBy, show, totalLines, bashMaxBytes, totalBytes, path), nil
+			}
+			return fmt.Sprintf("truncated (%s): %d of %d lines / %d of %d bytes (temp dump failed); "+
+				"请缩小搜索范围：加 glob / 缩小 path / 减小 context / 更精确的 pattern",
+				truncBy, show, totalLines, bashMaxBytes, totalBytes), nil
+		}
+		return out, nil
 	})
 	return plugins.Tool{Name: "grep", Description: desc, Run: run, RunInDir: runInDir}
 }
