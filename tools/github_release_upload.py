@@ -19,7 +19,9 @@ try:
 except ImportError:
     sys.exit("需要 requests: pip install requests pysocks")
 
-REPO = "icefairy/mizar"
+# 注意：仓库在 GitHub 端已更名为 icefairy/mizar_agent（旧名 icefairy/mizar 会 301 重定向，
+# 而 requests 对 301 会把 POST 降级成 GET，创建 Release 直接失败），这里必须写现行仓库名。
+REPO = "icefairy/mizar_agent"
 API = f"https://api.github.com/repos/{REPO}"
 CRED = Path.home() / ".git-credentials"
 # 代理地址（含账号密码）绝不写进仓库：优先环境变量，其次本地私有文件 ~/.mizar/release-proxy

@@ -110,7 +110,7 @@
 <body>
   <div class="container">
     <header>
-      <div class="badge">AGPL v3</div><div class="badge">v1.0.1</div>
+      <div class="badge">AGPL v3</div><div class="badge">v1.0.2</div>
       <h1>开阳 <span>Mizar</span></h1>
       <div class="tagline">北斗第六星 · 双星系统 —— 主星与辅星，互为陪伴，缺一不可。</div>
       <div class="stars">⭐ 极简 · 零依赖 · 单文件 · 可自举 AI Agent 框架</div>
@@ -154,6 +154,10 @@
       <h2>最新动态</h2>
       <div class="grid cols-2">
         <div class="card">
+          <h3>v1.0.2 · 落地移除 ACP 外部 CLI 接入</h3>
+          <p>v1.0.0 变更记录里写的「移除 ACP 外部 CLI 接入」提交落在另一条并行开发线上，没随 v1.0.1 发出去：本版合并落地，删除 <code>extensions/acp_cli.ts</code>（<code>acp_chat</code>/<code>acp_status</code>、<code>/acp_cli</code>）、<code>extensions/acp_watchdog</code>、<code>internal/agent/acp_llm.go</code> 与 <code>delegate_task</code> 的 <code>model="acp:&lt;cli&gt;"</code> 分支；对话统一走 mizar 自身算力（<code>~/.mizar/config.json</code> 的 base_url/api_key）。发版脚本 <code>tools/github_release_upload.py</code> 的仓库名同步改为 <code>icefairy/mizar_agent</code>。</p>
+        </div>
+        <div class="card">
           <h3>v1.0.1 · 修复 -profile 下内置插件路径隔离</h3>
           <p>修复 <code>-profile dev</code> 下 <code>/market install</code> 等内置插件仍把文件写到默认 <code>~/.mizar</code> 的问题：宿主 <code>env("MIZAR_PROFILE")</code> 现在跟随当前 profile，<code>skill_market</code> / <code>memory</code> / <code>memory_hmem</code> / <code>db</code> / <code>image_vision</code> / <code>time_context</code> 六个内置插件统一按 <code>~/.mizar/profiles/&lt;name&gt;</code> 落地，多实例互不干扰。</p>
         </div>
@@ -168,7 +172,7 @@
       <h2>快速开始</h2>
       <div class="code">
 <span class="cm"># 从 GitHub Release 下载 xz 预编译包（选对应平台）</span>
-curl -LO https://github.com/icefairy/mizar_agent/releases/download/v1.0.1/mizar-linux-amd64.xz
+curl -LO https://github.com/icefairy/mizar_agent/releases/download/v1.0.2/mizar-linux-amd64.xz
 xz -d mizar-linux-amd64.xz
 chmod +x mizar-linux-amd64
 ./mizar-linux-amd64
