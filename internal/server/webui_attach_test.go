@@ -10,6 +10,7 @@ import (
 // 回归点：runTurn 只把正文传给 addUserMsg 时，本轮气泡里没有附件清单 →
 // 图片不渲染缩略图，正文还残留一串 @file:<abs> 路径，用户必须刷新页面
 // （从落盘历史读回 m.attachments）才看得到预览。
+// 前端为 Vue 3 重写后，契约仍由 app.js 里的同名字段/调用锁定。
 // 后端落盘链路（attachmentsFromRefs → convMessage.Attachments → 历史接口）
 // 由 workspace_test.go / webstore 相关测试覆盖，这里守前端。
 func TestWebUIAttachThumbOnSend(t *testing.T) {
@@ -22,7 +23,7 @@ func TestWebUIAttachThumbOnSend(t *testing.T) {
 	cases := []struct{ name, want string }{
 		{"runTurn 接收附件参数", "async function runTurn(text, targetConv, attachments)"},
 		{"runTurn 渲染本轮附件", "addUserMsg(text, undefined, attachments)"},
-		{"send 发送前快照附件", "const sentAttach = pendingAttach.slice();"},
+		{"send 发送前快照附件", "const sentAttach = S.attachList.slice();"},
 		{"send 把附件交给 runTurn", "runTurn(text, undefined, sentAttach)"},
 		{"steer 插话也带附件", "addSteerMsg(convId, text, sentAttach)"},
 		{"正文剥掉本轮 @file: 引用", `drop.add("@file:" + p);`},
