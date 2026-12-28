@@ -2173,6 +2173,7 @@ func main() {
 	}
 	// IM 主动发送：用 gateway.json 的飞书凭据直接发消息（不依赖常驻网关进程）
 	pm.RegisterBuiltin(builtins.IMSendTool(""))
+	pm.RegisterBuiltin(builtins.IMSendFileTool(""))
 	// 会话标题缓存
 	// 必须传展开后的 sessAbs：*sessDir 的 flag 默认值是字面量 "~/.mizar/sessions"，
 	// 直接用会把它当相对路径，titles.json 被写进 <工作目录>/~/.mizar/sessions/。

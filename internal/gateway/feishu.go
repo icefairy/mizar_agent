@@ -461,6 +461,12 @@ func (a *FeishuAdapter) handleEvent(payload []byte) error {
 	if !ok {
 		return nil
 	}
+	// 附件消息（文件/图片）：下载是阻塞网络 IO（可能几十 MB），必须异步——
+	// 事件要在 3 秒内 ACK，不能把下载放进入站链路。
+	if len(in.Media) > 0 {
+		go a.notifyWithMedia(in)
+		return nil
+	}
 	a.notify(in)
 	return nil
 }
@@ -527,6 +533,7 @@ func parseFeishuMessageEvent(ev *feishuEvent, botOpenID string) (Inbound, bool) 
 	if !ok {
 		return Inbound{}, false
 	}
+	media := parseFeishuMedia(m.MessageType, m.Content)
 	// 去掉 @ 占位符（飞书正文里 @ 人是 @_user_1 这种占位），并判断是否 @ 了机器人。
 	// open_id 未知时（未开 bot 信息权限）退化为「有 mention 就算 @ 我」：
 	// 宁可多响应几条，也不要漏掉真正的呼叫。
@@ -538,7 +545,7 @@ func parseFeishuMessageEvent(ev *feishuEvent, botOpenID string) (Inbound, bool) 
 		text = strings.ReplaceAll(text, mt.Key, "")
 	}
 	text = strings.TrimSpace(text)
-	if text == "" && !mentioned {
+	if text == "" && len(media) == 0 && !mentioned {
 		return Inbound{}, false
 	}
 	chatType := "dm"
@@ -558,6 +565,7 @@ func parseFeishuMessageEvent(ev *feishuEvent, botOpenID string) (Inbound, bool) 
 		Text:             text,
 		Mentioned:        mentioned,
 		ReplyToMessageID: replyTo,
+		Media:            media,
 	}, true
 }
 
@@ -582,13 +590,54 @@ func feishuMessageText(msgType, content string) (string, bool) {
 		var lines []string
 		collectPostText(c, &lines)
 		return strings.Join(lines, "\n"), true
-	// 图片/文件等在 M1 里读不了内容，但要让用户知道「我收到了、只是看不懂」，
-	// 否则在群里发张图机器人毫无反应，看起来像坏了。
-	case "image", "file", "audio", "media", "sticker":
-		return "[用户发来一个" + msgType + "，当前版本我还读不了内容]", true
+	// 文件/图片/语音等附件消息：正文为空，附件描述走 parseFeishuMedia。
+	// 适配器下载到本地后会把路径拼进正文再投递，所以这里不算「读不了」。
+	case "image", "file", "audio", "media":
+		return "", true
+	case "sticker":
+		return "[用户发来一个表情贴纸，当前版本我还读不了内容]", true
 	default:
 		return "", false
 	}
+}
+
+// parseFeishuMedia 从附件消息的 content（JSON 字符串）里取资源 key 与文件名。
+// 非附件类型或解析失败返回 nil。
+func parseFeishuMedia(msgType, content string) []InboundMedia {
+	switch msgType {
+	case "image":
+		var c struct {
+			ImageKey string `json:"image_key"`
+		}
+		if json.Unmarshal([]byte(content), &c) == nil && c.ImageKey != "" {
+			return []InboundMedia{{Kind: "image", Key: c.ImageKey}}
+		}
+	case "file":
+		var c struct {
+			FileKey  string `json:"file_key"`
+			FileName string `json:"file_name"`
+		}
+		if json.Unmarshal([]byte(content), &c) == nil && c.FileKey != "" {
+			return []InboundMedia{{Kind: "file", Key: c.FileKey, Name: c.FileName}}
+		}
+	case "audio":
+		var c struct {
+			FileKey string `json:"file_key"`
+		}
+		if json.Unmarshal([]byte(content), &c) == nil && c.FileKey != "" {
+			return []InboundMedia{{Kind: "file", Key: c.FileKey}}
+		}
+	case "media":
+		// 视频/多媒体：带 file_key + file_name（还有 image_key 封面，这里不取）。
+		var c struct {
+			FileKey  string `json:"file_key"`
+			FileName string `json:"file_name"`
+		}
+		if json.Unmarshal([]byte(content), &c) == nil && c.FileKey != "" {
+			return []InboundMedia{{Kind: "file", Key: c.FileKey, Name: c.FileName}}
+		}
+	}
+	return nil
 }
 
 // collectPostText 递归收集富文本里的 text 字段（每个 line 拼一行）。
