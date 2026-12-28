@@ -10,11 +10,20 @@ import (
 	"strings"
 
 	"mizar/internal/plugins"
+	"mizar/internal/utils"
 )
+
+// headBytes 取内容头部 n 字节（文件类型嗅探只需要开头几十字节）。
+func headBytes(b []byte, n int) []byte {
+	if len(b) <= n {
+		return b
+	}
+	return b[:n]
+}
 
 // toolGrep 内容搜索（对齐 pi 的 grep：pattern + path + glob + ignoreCase + literal + context）。
 func toolGrep() plugins.Tool {
-	const desc = "Search file contents. Args: {pattern: string(regex), path?: string(default cwd), glob?: string, ignoreCase?: bool, literal?: bool, context?: number(lines)}. Relative path resolves against cwd; absolute path searches ANY directory on disk (no workspace boundary). Returns matches with line numbers."
+	const desc = "Search file contents. Args: {pattern: string(regex), path?: string(default cwd), glob?: string, ignoreCase?: bool, literal?: bool, context?: number(lines)}. Relative path resolves against cwd; absolute path searches ANY directory on disk (no workspace boundary). Returns matches with line numbers. Skips binary files (images/executables/archives, detected by magic number) and reports how many were skipped."
 	run, runInDir := dualRun(func(cwd, args string) (string, error) {
 		var p struct {
 			Pattern    string `json:"pattern"`
@@ -52,6 +61,9 @@ func toolGrep() plugins.Tool {
 		var sb strings.Builder
 		var matched int
 		var hit200, hitBytes bool
+		// 被跳过的二进制文件（图片/可执行/压缩包/Office 文档…）：按文本搜索它们只会有乱码。
+		var skipped []string
+		var skippedCount int
 		err := filepath.Walk(p.Path, func(path string, info os.FileInfo, err error) error {
 			if err != nil || info.IsDir() {
 				return nil
@@ -65,7 +77,21 @@ func toolGrep() plugins.Tool {
 			}
 			b, err := os.ReadFile(path)
 			if err != nil || len(b) > 4<<20 {
-				return nil // 跳过二进制/超大文件
+				return nil // 读不到 / 超大文件不搜
+			}
+			// 二进制文件跳过不搜（头部魔数 → NUL 字节 → 扩展名兜底，见 utils.IsBinary）。
+			// 历史教训：grep 加 context 扫到 PNG 内容，一条 3.4MB 的「匹配行」进了
+			// 会话（≈98 万 token），既贵又让压缩压不下去。
+			if utils.IsBinary(headBytes(b, 8192), info.Name()) {
+				skippedCount++
+				if len(skipped) < 5 {
+					if rel, rerr := filepath.Rel(p.Path, path); rerr == nil {
+						skipped = append(skipped, rel)
+					} else {
+						skipped = append(skipped, info.Name())
+					}
+				}
+				return nil
 			}
 			lines := strings.Split(string(b), "\n")
 			for i, line := range lines {
@@ -104,8 +130,19 @@ func toolGrep() plugins.Tool {
 		if err != nil {
 			return "", err
 		}
+		// 跳过二进制文件的说明（哪怕是「无匹配」也要告诉模型：不是没有，是没搜）
+		skipNote := ""
+		if skippedCount > 0 {
+			more := ""
+			if skippedCount > len(skipped) {
+				more = fmt.Sprintf(" 等 %d 个", skippedCount)
+			}
+			skipNote = fmt.Sprintf("(跳过 %d 个二进制文件：%s%s —— 文本搜索不适用于二进制，"+
+				"图片用 image_describe，其它用 bash 的 file/xxd/strings 看)\n",
+				skippedCount, strings.Join(skipped, ", "), more)
+		}
 		if matched == 0 {
-			return "no matches", nil
+			return "no matches\n" + skipNote, nil
 		}
 		out := fmt.Sprintf("%d match(es):\n%s", matched, sb.String())
 		if hit200 {
@@ -114,6 +151,7 @@ func toolGrep() plugins.Tool {
 		if hitBytes {
 			out += fmt.Sprintf("(停止收集：输出达到 %d MB 上限)\n", grepMaxCollectBytes>>20)
 		}
+		out += skipNote
 		// 与 bash 同一套：50KB / 2000 行双限截断，完整输出落盘到临时文件。
 		// 不这样做的话，一条超大匹配结果（几 MB）会被原样塞进会话历史 —— 既贵又会让
 		// 压缩切点落在这条巨无霸前面（「压缩成功但占用不降」）。
