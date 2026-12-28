@@ -9,277 +9,416 @@
 <link rel="stylesheet" href="/web/style.css">
 </head>
 <body>
-<!-- 登录页 -->
-<div id="login" class="login-wrap">
-  <form id="loginForm" class="login-card" autocomplete="off">
-    <h1>开阳 · Mizar</h1>
-    <p class="sub">Agent Web UI</p>
-    <label>用户名<input id="username" type="text" autocomplete="username"><span class="hint">留空即使用默认账号 admin</span></label>
-    <label>密码<input id="password" type="password" placeholder="输入密码" autocomplete="current-password"></label>
-    <button type="submit" id="loginBtn">登录</button>
-    <div id="loginErr" class="err"></div>
-  </form>
-</div>
+<!-- Vue 3 根组件模板（in-DOM template）：状态与逻辑在 app.js。
+     运行时是本地 embed 的 vendor/vue.global.prod.js（不走 CDN，离线可用）。 -->
+<div id="root" v-cloak>
 
-<!-- 主界面 -->
-<div id="app" class="app hidden">
-  <!-- 左侧会话栏 -->
-  <aside id="sidebar" class="sidebar">
-    <div class="side-head">
-      <button id="newConvBtn" class="new-conv" type="button">+ 新建会话</button>
-      <button id="pinBtn" class="pin-btn" type="button" title="锁定侧栏常驻（PC 端）">📌</button>
-    </div>
-    <div id="convList" class="conv-list"></div>
-    <div class="side-foot">
-      <button id="settingsBtn" class="ghost wide" type="button">⚙ 设置</button>
-      <button id="logoutBtn" class="ghost wide" type="button">退出</button>
-      <!-- 版本号常驻左侧栏底部：一眼可见，点击复制（完整版本串放 title） -->
-      <button id="sideVer" class="side-ver" type="button" title="点击复制版本号">v—</button>
-    </div>
-  </aside>
-  <!-- 移动端侧栏抽屉遮罩（仅手机显示，点它关闭侧栏） -->
-  <div id="sideOverlay" class="side-overlay"></div>
+  <!-- 登录页 -->
+  <div id="login" class="login-wrap" v-if="!authed">
+    <form id="loginForm" class="login-card" autocomplete="off" @submit.prevent="doLogin">
+      <h1>开阳 · Mizar</h1>
+      <p class="sub">{{ version ? ('Agent Web UI · ' + version) : 'Agent Web UI' }}</p>
+      <label>用户名<input id="username" type="text" autocomplete="username" v-model="loginUser"><span class="hint">留空即使用默认账号 admin</span></label>
+      <label>密码<input id="password" type="password" placeholder="输入密码" autocomplete="current-password" v-model="loginPass"></label>
+      <button type="submit" id="loginBtn" :disabled="loginBusy">登录</button>
+      <div id="loginErr" class="err">{{ loginErr }}</div>
+    </form>
+  </div>
 
-  <!-- 右侧主区 -->
-  <div class="main">
-    <header class="topbar">
-      <button id="menuBtn" class="ghost only-mobile" type="button">☰</button>
-      <div class="brand">开阳 · Mizar<span id="brandVer" class="ver"></span></div>
-      <div class="modes">
-        <button id="modeChat" class="mode active" type="button">普通对话</button>
-        <button id="modeAgent" class="mode" type="button">Agent 模式</button>
+  <!-- 主界面 -->
+  <div id="app" class="app" v-else>
+    <!-- 左侧会话栏 -->
+    <aside id="sidebar" class="sidebar" :class="{pinned: pinned, collapsed: sideCollapsed}">
+      <div class="side-head">
+        <button id="newConvBtn" class="new-conv" type="button" @click="createConv">+ 新建会话</button>
+        <button id="pinBtn" class="pin-btn" type="button" :class="{active: pinned}"
+                :title="pinned ? '已锁定常驻（点击解锁）' : '锁定侧栏常驻（PC 端）'" @click.stop="togglePin">📌</button>
       </div>
-      <div class="right">
-        <span id="modelTag" class="model-tag"></span>
-        <button id="wsBtn" class="ghost" type="button" title="本会话工作空间（上传/下载文件）">📁</button>
-        <button id="themeBtn" class="ghost" type="button" title="切换主题">🌙</button>
-        <button id="abortBtn" class="ghost hidden" type="button">中止</button>
+      <div id="convList" class="conv-list">
+        <div class="conv-item" v-for="c in convs" :key="c.id" :class="{active: c.id === curConv}">
+          <div class="row" @click="selectConv(c.id)">
+            <span class="title">{{ c.title || '新会话' }}</span>
+            <button class="del" title="删除" @click.stop="delConv(c)">✕</button>
+          </div>
+          <div class="meta" @click="selectConv(c.id)">
+            <span class="time" :title="c.updated_at || ''">{{ fmtConvTime(c.updated_at) }}</span>
+            <span class="tag">{{ c.mode === 'agent' ? 'Agent' : '对话' }}</span>
+          </div>
+        </div>
       </div>
-    </header>
-
-    <main id="log" class="log"></main>
-    <!-- 回到底部：用户上翻看历史时浮出，点它恢复「跟随最新输出」 -->
-    <button id="jumpBottom" class="jump-bottom hidden" type="button">↓ 回到底部</button>
-
-    <!-- 排队/已发送纠正的可见队列：等待期间用户发的消息不再「消失」。
-         打断模式显示「已注入当前任务」，排队模式显示「等待本轮结束后发送」。 -->
-    <div id="queueBar" class="queue-bar hidden"></div>
-
-    <!-- 过程面板（对齐 TUI：工具调用/思考过程不进对话流，集中显示在输入框上方）：
-         持久存在，按「轮」分组累加；对话列表里只剩正式文本。 -->
-    <div id="procPanel" class="proc-panel">
-      <div id="procPanelHead" class="proc-panel-head" title="点按收起/展开过程面板">
-        <span class="proc-panel-caret">▼</span>
-        <span class="proc-panel-title">过程</span>
-        <span id="procPanelInfo" class="proc-panel-info"></span>
+      <div class="side-foot">
+        <button id="settingsBtn" class="ghost wide" type="button" @click="openSettings">⚙ 设置</button>
+        <button id="logoutBtn" class="ghost wide" type="button" @click="doLogout">退出</button>
+        <!-- 版本号常驻左侧栏底部：一眼可见，点击复制（完整版本串放 title） -->
+        <button id="sideVer" class="side-ver" type="button"
+                :title="'开阳 Mizar ' + (version || '') + '（点击复制）'" @click="copyVersion">{{ version || 'v—' }}</button>
       </div>
-      <div id="procPanelBody" class="proc-panel-body"></div>
+    </aside>
+    <!-- 移动端侧栏抽屉遮罩（仅手机显示，点它关闭侧栏） -->
+    <div id="sideOverlay" class="side-overlay" @click="closeSidebar"></div>
+
+    <!-- 右侧主区 -->
+    <div class="main">
+      <header class="topbar">
+        <button id="menuBtn" class="ghost only-mobile" type="button" @click.stop="toggleSidebar">☰</button>
+        <div class="brand">开阳 · Mizar<span id="brandVer" class="ver">{{ version }}</span></div>
+        <div class="modes">
+          <button id="modeChat" class="mode" type="button" :class="{active: mode === 'chat'}" @click="setMode('chat')">普通对话</button>
+          <button id="modeAgent" class="mode" type="button" :class="{active: mode === 'agent'}" @click="setMode('agent')">Agent 模式</button>
+        </div>
+        <div class="right">
+          <span id="modelTag" class="model-tag">{{ modelTag }}</span>
+          <button id="wsBtn" class="ghost" type="button" title="本会话工作空间（上传/下载文件）" @click="openWsPanel">📁</button>
+          <button id="themeBtn" class="ghost" type="button" title="切换主题" @click="toggleTheme">{{ theme === 'dark' ? '☀️' : '🌙' }}</button>
+          <button id="abortBtn" class="ghost" type="button" :class="{hidden: !abortVisible}" @click="requestStop">中止</button>
+        </div>
+      </header>
+
+      <!-- 顶部「加载更早」提示条：有更多历史时显示（挂载在 log 之前） -->
+      <button v-if="histHasMore" id="history-hint" class="history-hint" type="button"
+              :disabled="histBusy" @click="loadOlderHistory">{{ histBusy ? '加载中…' : '↑ 加载更早的历史' }}</button>
+
+      <main id="log" class="log" ref="logEl" @scroll.passive="onLogScroll" @click="onLogClick">
+        <div class="turn" v-for="t in turns" :key="t.id">
+          <template v-for="(it, ii) in t.items" :key="ii">
+            <!-- 用户气泡 -->
+            <div v-if="it.t === 'user'" class="msg user" :class="{steer: it.steer}">
+              <div class="who">{{ it.steer ? '我（插话）' : '我' }}<span v-if="it.tsText" class="ts">{{ it.tsText }}</span></div>
+              <div class="body">
+                <span v-if="it.atts && it.atts.length" class="msg-attachments">
+                  <span v-for="(a, ai) in it.atts" :key="ai" class="msg-att" :class="{file: !a.isImg}">
+                    <img v-if="a.isImg" class="att-thumb" :src="a.src" :alt="a.name" :title="a.name"
+                         loading="lazy" @click.stop="openLightbox(a.src, a.name)">
+                    <template v-else><span class="att-ico">📄</span><span class="att-name">{{ a.name }}</span></template>
+                  </span>
+                </span>
+                <div v-if="it.raw" class="text">{{ it.raw }}</div>
+              </div>
+              <div class="msg-actions"><button class="act msg-copy" type="button" @click="copyMsg(it.raw, $event)">复制</button></div>
+            </div>
+            <!-- 系统气泡 -->
+            <div v-else-if="it.t === 'sys'" class="msg sys">
+              <div class="who">系统</div>
+              <div class="body">{{ it.text }}</div>
+              <div class="msg-actions"><button class="act msg-copy" type="button" @click="copyMsg(it.text, $event)">复制</button></div>
+            </div>
+            <!-- 答复气泡（assistant / error / sys） -->
+            <div v-else class="msg" :class="it.kind">
+              <div class="who">{{ it.who }}<span v-if="it.tsText" class="ts">{{ it.tsText }}</span></div>
+              <div class="body" :class="{cursor: it.streaming}">
+                <div v-if="it.kind === 'sys'" class="text">{{ it.text }}</div>
+                <div v-else class="text" v-html="replyHtml(it)"></div>
+              </div>
+              <div class="msg-actions"><button class="act msg-copy" type="button" @click="copyMsg(it.raw, $event)">复制</button></div>
+            </div>
+          </template>
+        </div>
+      </main>
+
+      <!-- 回到底部：用户上翻看历史时浮出，点它恢复「跟随最新输出」 -->
+      <button id="jumpBottom" class="jump-bottom" type="button" :class="{hidden: stickBottom}" @click="scrollLogForce">↓ 回到底部</button>
+
+      <!-- 排队/已发送纠正的可见队列：等待期间用户发的消息不再「消失」。 -->
+      <div id="queueBar" class="queue-bar" v-if="queueMine.length">
+        <div class="qhead">待处理消息 · {{ queueHead }}</div>
+        <div class="qitem" v-for="it in queueMine" :key="it.id">
+          <span class="qbadge" :class="queueBadgeCls(it)">{{ queueBadgeLabel(it) }}</span>
+          <span class="qtext" :title="it.text">{{ it.text }}</span>
+          <span v-if="queueStale(it)" class="qage">{{ queueStale(it) }}</span>
+          <button class="qdel" type="button" title="取消这条" @click="dropQueue(it.id)">✕</button>
+        </div>
+      </div>
+
+      <!-- 过程面板（对齐 TUI：工具调用/思考过程不进对话流，集中显示在输入框上方）：
+           持久存在，按「轮」分组累加；对话列表里只剩正式文本。 -->
+      <div id="procPanel" class="proc-panel" :class="{collapsed: procCollapsed}">
+        <div id="procPanelHead" class="proc-panel-head" title="点按收起/展开过程面板" @click="toggleProcPanel">
+          <span class="proc-panel-caret">▼</span>
+          <span class="proc-panel-title">过程</span>
+          <span id="procPanelInfo" class="proc-panel-info">{{ procInfo }}</span>
+        </div>
+        <div id="procPanelBody" class="proc-panel-body" ref="procBodyEl" @scroll.passive="onProcScroll">
+          <div class="proc-round" v-for="t in procRounds" :key="t.id" :class="{open: t.procOpen}">
+            <div class="proc-round-head" @click="t.procOpen = !t.procOpen">
+              <span class="proc-round-caret">▶</span>
+              <span class="proc-round-title">{{ t.procTitle }}</span>
+              <span class="proc-round-count">{{ t.steps.length }} 步</span>
+            </div>
+            <div class="proc-round-body">
+              <template v-for="(s, si) in t.steps" :key="si">
+                <div v-if="s.k === 'think'" class="pstep pstep-think" :class="{cursor: s.cursor}">{{ s.text }}</div>
+                <div v-else-if="s.k === 'tool'" class="pstep pstep-tool" :class="{'pstep-err': s.err}">
+                  <span class="pico">{{ s.err ? '✗' : '🔧' }}</span><span class="ptool">{{ s.tool }}</span><span v-if="s.args" class="pargs">{{ s.args }}</span>
+                </div>
+                <div v-else-if="s.k === 'res'" class="pstep pstep-res"><span class="pico">↳</span><span class="pres">{{ s.text }}</span></div>
+                <div v-else class="pstep pstep-text">{{ s.text }}</div>
+              </template>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <footer class="composer" id="composer" :class="{compact: composerCompact, 'drag-over': dragOver}" @dragover.prevent="dragOver = true"
+              @dragleave="dragOver = false" @drop.prevent="onComposerDrop">
+        <!-- 折叠把手：默认收起（只留一行输入），点一下展开状态栏+快捷参数 -->
+        <button id="composerToggle" class="composer-toggle" type="button" title="展开/收起输入区" @click="toggleComposerCompact">
+          <span class="chev">▲</span><span id="composerToggleLabel">{{ composerCompact ? '展开参数' : '收起参数' }}</span>
+        </button>
+        <!-- 状态栏（对齐 TUI 状态栏：tokens / 上下文 / 缓存 / 速度 / 模型 / 思考） -->
+        <div id="statusbar" class="statusbar">
+          <template v-for="(s, si) in statusSegs" :key="si"><span v-if="si" class="sep">|</span><span class="seg" v-html="s"></span></template>
+        </div>
+        <!-- 快捷参数行：模型 + 思考等级 -->
+        <div class="quickbar">
+          <label class="qk">
+            <span>模型</span>
+            <input id="qkModel" type="text" placeholder="deepseek-flash" list="modelList" spellcheck="false"
+                   v-model="qkModel" @change="quickSave({model: qkModel.trim()})">
+          </label>
+          <label class="qk">
+            <span>思考</span>
+            <select id="qkThinking" v-model="qkThinking" @change="quickSave({thinking: qkThinking})">
+              <option value="auto">自动</option>
+              <option value="off">关闭</option>
+              <option value="low">低</option>
+              <option value="medium">中</option>
+              <option value="high">高</option>
+            </select>
+          </label>
+          <label class="qtoggle" :class="{off: !stepsAutoScroll}"
+                 title="开启时工具调用面板自动滚到最新一条；关掉后固定在你当前看的位置（手动翻看旧步骤时不被拽走）。">
+            <input id="autoScrollSteps" type="checkbox" spellcheck="false" v-model="stepsAutoScroll" @change="onStepsAutoScrollChange">
+            <span class="qtrack"><span class="qknob"></span></span>
+            <span class="qlabel">自动滚动</span>
+          </label>
+          <span id="quickMsg" class="quick-msg">{{ quickMsg }}</span>
+        </div>
+        <!-- 待发送附件预览 -->
+        <div id="attachPreview" class="attach-preview" v-if="attachList.length">
+          <div class="attach-chip" v-for="(a, ai) in attachList" :key="ai" :title="a.path">
+            <img v-if="a.isImg" :src="a.url" :alt="a.name">
+            <div v-else class="file-ico">📄</div>
+            <div class="meta">
+              <span class="fname">{{ a.name }}</span>
+              <span class="fsize">{{ fmtSize(a.size) }}</span>
+            </div>
+            <button class="rm" type="button" title="移除该附件（文件仍保留在工作空间）" @click="removeAttach(ai)">✕</button>
+          </div>
+        </div>
+        <div class="input-row">
+          <button id="attachBtn" class="attach-btn" type="button" :disabled="uploading"
+                  title="添加图片/文件（随消息一起发送；也可拖拽/粘贴）" @click="pickAttach">📎</button>
+          <input id="fileInput" type="file" multiple hidden ref="fileInputEl" @change="onFileInputChange">
+          <textarea id="input" rows="2" ref="inputEl" :placeholder="inputPlaceholder" v-model="inputText"
+                    @keydown="onInputKeydown" @paste="onInputPaste" @input="onInputInput"></textarea>
+          <div class="send-col">
+            <label id="queueToggle" class="qtoggle"
+                   :title="interruptMode ? '打断模式（默认）：等待期间发送的消息会注入当前循环纠正它' : '排队模式：消息排队，本轮结束后自动发送'">
+              <input id="queueMode" type="checkbox" spellcheck="false" v-model="interruptMode" @change="onQueueModeChange">
+              <span class="qtrack"><span class="qknob"></span></span>
+              <span id="queueLabel" class="qlabel">{{ interruptMode ? '打断' : '排队' }}</span>
+            </label>
+            <button id="sendBtn" type="button" @click="send">发送</button>
+          </div>
+        </div>
+      </footer>
     </div>
+  </div>
 
-    <footer class="composer" id="composer">
-      <!-- 折叠把手：默认收起（只留一行输入），点一下展开状态栏+快捷参数 -->
-      <button id="composerToggle" class="composer-toggle" type="button" title="展开/收起输入区">
-        <span class="chev">▲</span><span id="composerToggleLabel">展开参数</span>
-      </button>
-      <!-- 状态栏（对齐 TUI 状态栏：tokens / 上下文 / 缓存 / 速度 / 模型 / 思考） -->
-      <div id="statusbar" class="statusbar"></div>
-      <!-- 快捷参数行：模型 + 思考等级 -->
-      <div class="quickbar">
-        <label class="qk">
+  <!-- 设置面板 -->
+  <div id="settings" class="modal" v-if="settingsOpen">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2>设置</h2>
+        <button id="settingsClose" class="ghost" type="button" @click="settingsOpen = false">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="field">
+          <span>供应商（可收藏多个：家里直连 / 隧道代理 / 其它上游）</span>
+          <div class="row">
+            <select id="providerSelect" v-model="providerSel" @change="onProviderSelect">
+              <option value="">{{ providerList.length ? '— 选择供应商 —' : '（暂无收藏，请在下方添加）' }}</option>
+              <option v-for="p in providerList" :key="p.name" :value="p.name">{{ p.name }}  ({{ p.base_url }})</option>
+            </select>
+            <button id="providerUse" class="ghost" type="button" @click="providerUseSel">切换</button>
+            <button id="providerDel" class="ghost" type="button" @click="providerDelSel">删除</button>
+          </div>
+          <div id="providerCurrent" class="hint">{{ providerCurrent }}</div>
+        </div>
+
+        <div class="field">
+          <span>新增 / 更新供应商</span>
+          <div class="pform">
+            <input id="pvName" type="text" placeholder="名称（如 home / tunnel）" v-model="pvName">
+            <input id="pvURL" type="text" placeholder="baseURL（如 https://api.deepseek.com/v1）" v-model="pvURL">
+            <input id="pvKey" type="password" placeholder="apiKey（留空=不改已有）" v-model="pvKey">
+            <input id="pvModel" type="text" placeholder="默认模型（可留空）" v-model="pvModel">
+            <button id="providerAdd" class="ghost" type="button" @click="providerAdd">保存收藏</button>
+          </div>
+          <small id="providerHint" class="hint">{{ providerHint }}</small>
+        </div>
+
+        <label class="field">
           <span>模型</span>
-          <input id="qkModel" type="text" placeholder="deepseek-flash" list="modelList" spellcheck="false">
+          <div class="row">
+            <input id="setModel" type="text" placeholder="deepseek-flash" list="modelList" v-model="setModel">
+            <button id="refreshModels" class="ghost" type="button" @click="refreshModels">拉取</button>
+          </div>
+          <datalist id="modelList">
+            <option v-for="m in modelList" :key="m" :value="m"></option>
+          </datalist>
+          <small id="modelHint" class="hint">{{ modelHint }}</small>
         </label>
-        <label class="qk">
-          <span>思考</span>
-          <select id="qkThinking">
-            <option value="auto">自动</option>
-            <option value="off">关闭</option>
-            <option value="low">低</option>
-            <option value="medium">中</option>
-            <option value="high">高</option>
+
+        <label class="field">
+          <span>思考等级</span>
+          <select id="setThinking" v-model="setThinking">
+            <option value="auto">自动 (auto)</option>
+            <option value="off">关闭 (off)</option>
+            <option value="low">低 (low)</option>
+            <option value="medium">中 (medium)</option>
+            <option value="high">高 (high)</option>
           </select>
         </label>
-        <label class="qtoggle" title="开启时工具调用面板自动滚到最新一条；关掉后固定在你当前看的位置（手动翻看旧步骤时不被拽走）。">
-          <input id="autoScrollSteps" type="checkbox" spellcheck="false" checked>
-          <span class="qtrack"><span class="qknob"></span></span>
-          <span class="qlabel">自动滚动</span>
+
+        <label class="field">
+          <span>标题提炼模型（自动会话主题）</span>
+          <input id="setTitleModel" type="text" placeholder="留空=用当前主模型，建议填免费小模型" list="modelList" spellcheck="false" v-model="setTitleModel">
+          <small class="hint">对话超过 3 条后会自动提炼 12 字以内的会话主题作为标题。可单独指定一个小/免费模型降低成本。</small>
         </label>
-        <span id="quickMsg" class="quick-msg"></span>
+
+        <label class="field">
+          <span>最大历史条数（普通对话）</span>
+          <input id="setMaxHistory" type="number" min="1" step="1" placeholder="50" v-model="setMaxHistory">
+          <small class="hint">普通对话模式最多发送的历史消息条数，默认 50；Agent 模式不受此限制。</small>
+        </label>
+
+        <label class="field">
+          <span>缓存未命中提示</span>
+          <select id="setCacheMiss" v-model="setCacheMiss">
+            <option value="">关闭（默认）</option>
+            <option value="1">开启</option>
+          </select>
+          <small class="hint">提示词缓存命中率显著下跌（如系统提示被改动、工具列表变化）时给一行提醒，帮助发现成本与延迟上升的原因。</small>
+        </label>
+
+        <label class="field">
+          <span>温度 temperature <em>{{ tempTouched ? setTemp : '默认' }}</em></span>
+          <input id="setTemp" type="range" min="0" max="2" step="0.1" v-model.number="setTemp" @input="tempTouched = true">
+          <button id="tempClear" class="link" type="button" @click="clearTemp">用默认值</button>
+        </label>
+
+        <label class="field">
+          <span>核采样 top_p <em>{{ toppTouched ? setTopp : '默认' }}</em></span>
+          <input id="setTopp" type="range" min="0" max="1" step="0.05" v-model.number="setTopp" @input="toppTouched = true">
+          <button id="toppClear" class="link" type="button" @click="clearTopp">用默认值</button>
+        </label>
+
+        <label class="field">
+          <span>最大输出 token</span>
+          <input id="setMaxTokens" type="number" min="0" step="256" placeholder="0 = 不限制" v-model="setMaxTokens">
+        </label>
+
+        <label class="field">
+          <span>工作空间根目录</span>
+          <div class="row">
+            <input id="setWorkspaceRoot" type="text" placeholder="留空 = ~/.mizar/workspaces" spellcheck="false" v-model="setWorkspaceRoot">
+            <button id="wsRootDefault" class="ghost" type="button" @click="setWorkspaceRoot = ''">用默认</button>
+          </div>
+          <small id="wsRootHint" class="hint"><template v-if="wsRootHint">{{ wsRootHint }} </template>上传的文件按会话存放在 &lt;根目录&gt;/&lt;会话ID&gt;/，Agent 以该目录为工作目录。必须是服务器上的绝对路径。</small>
+        </label>
+
+        <label class="field">
+          <span>工作空间占用</span>
+          <small id="wsUsageLine" class="hint">{{ wsUsageLine }}</small>
+          <div class="row" style="margin-top:6px">
+            <input id="wsCleanDays" type="number" min="1" step="1" v-model="cleanDays"
+                   style="max-width:90px" title="清理「最后活跃」早于这么多天的会话目录" @input="resetCleanState">
+            <button id="wsCleanScan" class="ghost" type="button" @click="cleanScan">扫描可清理</button>
+            <button id="wsCleanDo" class="ghost" type="button" :disabled="!cleanCandidates.length" @click="cleanDo">确认清理</button>
+          </div>
+          <small id="wsCleanHint" class="hint">{{ cleanHint }}</small>
+        </label>
+
+        <label class="field">
+          <span>系统提示词</span>
+          <textarea id="setSystem" rows="3" placeholder="留空使用默认" v-model="setSystem"></textarea>
+        </label>
       </div>
-      <div id="attachPreview" class="attach-preview hidden"></div>
-      <div class="input-row">
-        <button id="attachBtn" class="attach-btn" type="button" title="添加图片/文件（随消息一起发送；也可拖拽/粘贴）">📎</button>
-        <input id="fileInput" type="file" multiple hidden>
-        <textarea id="input" rows="2" placeholder="输入消息，Enter 发送 / Shift+Enter 换行（可直接粘贴/拖入图片，随消息一起发送）"></textarea>
-        <div class="send-col">
-          <label id="queueToggle" class="qtoggle" title="默认打断模式：等待期间发送的消息会注入当前循环纠正它。取消勾选→排队模式：消息排队到本轮结束后再发送。">
-            <input id="queueMode" type="checkbox" spellcheck="false">
-            <span class="qtrack"><span class="qknob"></span></span>
-            <span id="queueLabel" class="qlabel">打断</span>
-          </label>
-          <button id="sendBtn" type="button">发送</button>
-        </div>
+      <div class="modal-foot">
+        <span id="settingsMsg" class="hint">{{ settingsMsg }}</span>
+        <button id="settingsSave" class="primary" type="button" @click="saveSettingsForm">保存并应用</button>
       </div>
-    </footer>
-  </div>
-</div>
-
-<!-- 设置面板 -->
-<div id="settings" class="modal hidden">
-  <div class="modal-card">
-    <div class="modal-head">
-      <h2>设置</h2>
-      <button id="settingsClose" class="ghost" type="button">✕</button>
-    </div>
-    <div class="modal-body">
-      <div class="field">
-        <span>供应商（可收藏多个：家里直连 / 隧道代理 / 其它上游）</span>
-        <div class="row">
-          <select id="providerSelect"></select>
-          <button id="providerUse" class="ghost" type="button">切换</button>
-          <button id="providerDel" class="ghost" type="button">删除</button>
-        </div>
-        <div id="providerCurrent" class="hint"></div>
-      </div>
-
-      <div class="field">
-        <span>新增 / 更新供应商</span>
-        <div class="pform">
-          <input id="pvName" type="text" placeholder="名称（如 home / tunnel）">
-          <input id="pvURL" type="text" placeholder="baseURL（如 https://api.deepseek.com/v1）">
-          <input id="pvKey" type="password" placeholder="apiKey（留空=不改已有）">
-          <input id="pvModel" type="text" placeholder="默认模型（可留空）">
-          <button id="providerAdd" class="ghost" type="button">保存收藏</button>
-        </div>
-        <small id="providerHint" class="hint"></small>
-      </div>
-
-      <label class="field">
-        <span>模型</span>
-        <div class="row">
-          <input id="setModel" type="text" placeholder="deepseek-flash" list="modelList">
-          <button id="refreshModels" class="ghost" type="button">拉取</button>
-        </div>
-        <datalist id="modelList"></datalist>
-        <small id="modelHint" class="hint"></small>
-      </label>
-
-      <label class="field">
-        <span>思考等级</span>
-        <select id="setThinking">
-          <option value="auto">自动 (auto)</option>
-          <option value="off">关闭 (off)</option>
-          <option value="low">低 (low)</option>
-          <option value="medium">中 (medium)</option>
-          <option value="high">高 (high)</option>
-        </select>
-      </label>
-
-      <label class="field">
-        <span>标题提炼模型（自动会话主题）</span>
-        <input id="setTitleModel" type="text" placeholder="留空=用当前主模型，建议填免费小模型" list="modelList" spellcheck="false">
-        <small class="hint">对话超过 3 条后会自动提炼 12 字以内的会话主题作为标题。可单独指定一个小/免费模型降低成本。</small>
-      </label>
-
-      <label class="field">
-        <span>最大历史条数（普通对话）</span>
-        <input id="setMaxHistory" type="number" min="1" step="1" placeholder="50">
-        <small class="hint">普通对话模式最多发送的历史消息条数，默认 50；Agent 模式不受此限制。</small>
-      </label>
-
-      <label class="field">
-        <span>缓存未命中提示</span>
-        <select id="setCacheMiss">
-          <option value="">关闭（默认）</option>
-          <option value="1">开启</option>
-        </select>
-        <small class="hint">提示词缓存命中率显著下跌（如系统提示被改动、工具列表变化）时给一行提醒，帮助发现成本与延迟上升的原因。</small>
-      </label>
-
-      <label class="field">
-        <span>温度 temperature <em id="tempVal">—</em></span>
-        <input id="setTemp" type="range" min="0" max="2" step="0.1">
-        <button id="tempClear" class="link" type="button">用默认值</button>
-      </label>
-
-      <label class="field">
-        <span>核采样 top_p <em id="toppVal">—</em></span>
-        <input id="setTopp" type="range" min="0" max="1" step="0.05">
-        <button id="toppClear" class="link" type="button">用默认值</button>
-      </label>
-
-      <label class="field">
-        <span>最大输出 token</span>
-        <input id="setMaxTokens" type="number" min="0" step="256" placeholder="0 = 不限制">
-      </label>
-
-      <label class="field">
-        <span>工作空间根目录</span>
-        <div class="row">
-          <input id="setWorkspaceRoot" type="text" placeholder="留空 = ~/.mizar/workspaces" spellcheck="false">
-          <button id="wsRootDefault" class="ghost" type="button">用默认</button>
-        </div>
-        <small id="wsRootHint" class="hint">上传的文件按会话存放在 &lt;根目录&gt;/&lt;会话ID&gt;/，Agent 以该目录为工作目录。必须是服务器上的绝对路径。</small>
-      </label>
-
-      <label class="field">
-        <span>工作空间占用</span>
-        <small id="wsUsageLine" class="hint">统计中…</small>
-        <div class="row" style="margin-top:6px">
-          <input id="wsCleanDays" type="number" min="1" step="1" value="30" style="max-width:90px" title="清理「最后活跃」早于这么多天的会话目录">
-          <button id="wsCleanScan" class="ghost" type="button">扫描可清理</button>
-          <button id="wsCleanDo" class="ghost" type="button" disabled>确认清理</button>
-        </div>
-        <small id="wsCleanHint" class="hint">删除「最后活跃早于 N 天」的会话工作空间目录（其中的上传文件/图片会一并删除，不可恢复；会话文字历史不受影响）。先点「扫描可清理」预览清单。</small>
-      </label>
-
-      <label class="field">
-        <span>系统提示词</span>
-        <textarea id="setSystem" rows="3" placeholder="留空使用默认"></textarea>
-      </label>
-    </div>
-    <div class="modal-foot">
-      <span id="settingsMsg" class="hint"></span>
-      <button id="settingsSave" class="primary" type="button">保存并应用</button>
     </div>
   </div>
-</div>
 
-<!-- 本会话工作空间：文件列表 + 上传（拖拽/多选）+ 下载/删除 -->
-<div id="wsPanel" class="modal hidden">
-  <div class="modal-card ws-card">
-    <div class="modal-head">
-      <h2>本会话工作空间</h2>
-      <button id="wsClose" class="ghost" type="button">✕</button>
-    </div>
-    <div class="modal-body">
-      <div id="wsRoot" class="ws-root"></div>
-      <div class="ws-actions">
-        <button id="wsUploadBtn" class="ghost" type="button">⬆ 上传文件</button>
-        <input id="wsFileInput" type="file" multiple hidden>
-        <span id="wsUploadMsg" class="hint"></span>
+  <!-- 本会话工作空间：文件列表 + 上传（拖拽/多选）+ 下载/删除 -->
+  <div id="wsPanel" class="modal" v-if="wsOpen" @click.self="wsOpen = false">
+    <div class="modal-card ws-card" :class="{'drag-over': wsDragOver}"
+         @dragover.prevent="wsDragOver = true" @dragleave="wsDragOver = false" @drop.prevent="onWsDrop">
+      <div class="modal-head">
+        <h2>本会话工作空间</h2>
+        <button id="wsClose" class="ghost" type="button" @click="wsOpen = false">✕</button>
       </div>
-      <div id="wsProgress" class="ws-progress hidden"><div id="wsProgressBar"></div></div>
-      <div id="wsFiles" class="ws-files"></div>
-      <div id="wsDropHint" class="ws-drop">把文件拖到这里上传（支持多选）</div>
+      <div class="modal-body">
+        <div id="wsRoot" class="ws-root">{{ wsRoot }}</div>
+        <div class="ws-actions">
+          <button id="wsUploadBtn" class="ghost" type="button" :disabled="uploading" @click="pickWsFiles">⬆ 上传文件</button>
+          <input id="wsFileInput" type="file" multiple hidden ref="wsFileInputEl" @change="onWsFileInputChange">
+          <span id="wsUploadMsg" class="hint">{{ wsUploadMsg }}</span>
+        </div>
+        <div id="wsProgress" class="ws-progress" v-if="wsProgress != null"><div :style="{width: wsProgress + '%'}"></div></div>
+        <div id="wsFiles" class="ws-files">
+          <div v-if="wsEmptyText" class="ws-empty">{{ wsEmptyText }}</div>
+          <div class="ws-file" v-for="f in wsFiles" :key="f.name">
+            <div class="fname"><a :href="wsDownloadUrl(f.name)" :title="'下载 ' + f.name">{{ f.name }}</a></div>
+            <span class="fmeta">{{ fmtSize(f.size) }}</span>
+            <button class="fdel" type="button" title="删除" @click="wsDelete(f.name)">✕</button>
+          </div>
+        </div>
+        <div id="wsDropHint" class="ws-drop">把文件拖到这里上传（支持多选）</div>
+      </div>
     </div>
   </div>
-</div>
 
-<!-- ask_user_question 问答弹窗（模型需要用户选择时弹出；无超时，一直等用户作答） -->
-<div id="askModal" class="modal hidden">
-  <div class="modal-card ask-card">
-    <div class="modal-head">
-      <h2 id="askTitle">需要你的选择</h2>
-    </div>
-    <div id="askBody" class="modal-body ask-body"></div>
-    <div class="modal-foot">
-      <span id="askMsg" class="hint"></span>
-      <button id="askSubmit" class="primary" type="button">确定</button>
+  <!-- ask_user_question 问答弹窗（模型需要用户选择时弹出；无超时，一直等用户作答） -->
+  <div id="askModal" class="modal" v-if="ask" @keydown.enter.prevent="submitAsk">
+    <div class="modal-card ask-card">
+      <div class="modal-head">
+        <h2 id="askTitle">{{ askTitle }}</h2>
+      </div>
+      <div id="askBody" class="modal-body ask-body">
+        <div class="ask-q" v-for="(q, qi) in ask.questions" :key="qi">
+          <div class="qhead">
+            <span v-if="ask.questions.length > 1" class="qidx">{{ qi + 1 }}/{{ ask.questions.length }}</span>{{ q.question || q.header || ('问题 ' + (qi + 1)) }}
+          </div>
+          <div class="qdesc" v-if="q.header && q.question">{{ q.header }}</div>
+          <template v-if="q.options && q.options.length">
+            <label class="ask-opt" v-for="(o, oi) in q.options" :key="oi">
+              <input :type="q.multi_select ? 'checkbox' : 'radio'" :name="'ask-' + qidOf(q, qi)"
+                     :value="o.label || String(oi + 1)" :checked="isPicked(q, qi, o.label || String(oi + 1))"
+                     @change="onPick(q, qi, o.label || String(oi + 1), $event)">
+              <span class="olabel">{{ o.label || String(oi + 1) }}
+                <div class="odesc" v-if="o.description">{{ o.description }}</div>
+              </span>
+            </label>
+          </template>
+          <template v-else>
+            <input class="ask-free" type="text" placeholder="输入你的回答"
+                   :value="ask.free[qidOf(q, qi)] || ''" @input="ask.free[qidOf(q, qi)] = $event.target.value">
+          </template>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <span id="askMsg" class="hint">{{ ask.msg || '' }}</span>
+        <button id="askSubmit" class="primary" type="button" :disabled="ask.busy" @click="submitAsk">确定</button>
+      </div>
     </div>
   </div>
+
 </div>
 
+<script src="/web/vendor/vue.global.prod.js"></script>
 <script src="/web/app.js"></script>
 </body>
 </html>

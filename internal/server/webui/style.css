@@ -43,6 +43,9 @@
 
 * { box-sizing: border-box; }
 html, body { height: 100%; margin: 0; }
+/* Vue 挂载点：撑满视口（原先是 #login / #app 直接挂 body 上）。
+   少了这行 .app 的 height:100% 会退化成 auto，整页出现外层纵向滚动条。 */
+#root { height: 100%; }
 body {
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
   background: var(--bg); color: var(--text); font-size: 14px;
@@ -51,6 +54,8 @@ body {
   overscroll-behavior-y: none;
 }
 .hidden { display: none !important; }
+/* Vue 挂载前不显示原始模板（{{ }} 未编译的样子） */
+[v-cloak] { display: none !important; }
 button { font-family: inherit; cursor: pointer; }
 
 /* ---------- 通用滚动条美化 ---------- */
