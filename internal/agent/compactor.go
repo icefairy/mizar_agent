@@ -192,20 +192,37 @@ func (c *Compactor) FindCutPoint(msgs []Message) int {
 		return -1 // 没有可切的消息
 	}
 	// 从后往前累计
-	acc := 0
+	suffix := suffixTokens(msgs)
+	limit := 0
+	if c.ContextWindow > 0 {
+		limit = c.ContextWindow - c.ReserveTokens
+	}
 	cut := -1
 	for i := len(msgs) - 1; i >= 0; i-- {
-		acc += EstimateTokens(msgs[i])
-		if acc >= c.KeepRecentTokens {
-			// 找最近的合法切点（<= i）
-			for j := i; j >= 0; j-- {
-				if msgs[j].IsCutPoint() {
-					cut = j
-					break
-				}
+		if suffix[i] < c.KeepRecentTokens {
+			continue
+		}
+		// 找最近的合法切点（<= i）
+		for j := i; j >= 0; j-- {
+			if msgs[j].IsCutPoint() {
+				cut = j
+				break
 			}
+		}
+		if cut < 0 {
 			break
 		}
+		// 保留段若仍超压缩阈值（典型：里面有一条 3MB 的 grep 工具结果，≈98 万
+		// tokens），压缩等于白压——用户看到「压缩成功，占用还是 100%」。
+		// 这时往后找切点，把撑破预算的超大消息也摘要掉。
+		if limit > 0 && suffix[cut] > limit {
+			for j := cut + 1; j < len(msgs); j++ {
+				if msgs[j].IsCutPoint() && suffix[j] <= limit {
+					return j
+				}
+			}
+		}
+		break
 	}
 	// 若累计不足 KeepRecentTokens，说明全部内容都在预算内，无需压缩。
 	if cut < 0 {
@@ -223,22 +240,51 @@ func (c *Compactor) FindCutPoint(msgs []Message) int {
 // 不再受 ShouldCompact 本地估算阈值约束。
 // 返回 -1 表示没有合法切点（无可保留边界，如只有 system）。
 func (c *Compactor) FindCutPointAt(msgs []Message, keepTokens int) int {
-	if c == nil || keepTokens < 0 {
+	if c == nil || keepTokens < 0 || len(msgs) == 0 {
 		return -1
 	}
-	acc := 0
+	suffix := suffixTokens(msgs)
+	limit := 0
+	if c.ContextWindow > 0 {
+		limit = c.ContextWindow - c.ReserveTokens
+	}
 	for i := len(msgs) - 1; i >= 0; i-- {
-		acc += EstimateTokens(msgs[i])
-		if acc >= keepTokens {
-			for j := i; j >= 1; j-- { // j>=1：绝不切在 index 0（system）
-				if msgs[j].IsCutPoint() {
+		if suffix[i] < keepTokens {
+			continue
+		}
+		cut := -1
+		for j := i; j >= 1; j-- { // j>=1：绝不切在 index 0（system）
+			if msgs[j].IsCutPoint() {
+				cut = j
+				break
+			}
+		}
+		if cut < 0 {
+			break
+		}
+		// 保留段若仍超压缩阈值（典型：里面有一条 3MB 的 grep 工具结果，≈98 万
+		// tokens），压缩等于白压——用户看到「提示压缩成功，占用还是 100%」。
+		// 这时往后找切点，把撑破预算的超大消息也摘要掉。
+		if limit > 0 && suffix[cut] > limit {
+			for j := cut + 1; j < len(msgs); j++ {
+				if msgs[j].IsCutPoint() && suffix[j] <= limit {
 					return j
 				}
 			}
-			break
 		}
+		return cut
 	}
 	return -1
+}
+
+// suffixTokens 返回后缀 token 和：suf[i] = EstimateMessages(msgs[i:])。
+// 压缩切点要反复比较「保留段有多大」，先算好后缀和，避免每步 O(n) 重算。
+func suffixTokens(msgs []Message) []int {
+	suf := make([]int, len(msgs)+1)
+	for i := len(msgs) - 1; i >= 0; i-- {
+		suf[i] = suf[i+1] + EstimateTokens(msgs[i])
+	}
+	return suf
 }
 
 // 上游 400 错误里常见的上下文上限格式：

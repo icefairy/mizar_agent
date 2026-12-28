@@ -3894,6 +3894,18 @@ exit 2 = 拒绝（stderr 作为原因）；其它非零/超时 = 记日志放行
 			newEst := agent.EstimateMessages(newMsgs)
 			reduced := est - newEst
 			fmt.Fprintf(&sb, "✓ 已压缩: %d → %d tokens（节省 %d tokens, %.1f%%）\n", est, newEst, reduced, float64(reduced)/float64(est)*100)
+
+			// 落盘压缩记录：不落盘的话退出/重启后 Load 又把全量历史读回来（白压一遍），
+			// 历史里的超大消息（如一条 3MB 的 grep 结果）会让占用原地弹回去。
+			if dropped, summary := compactionDelta(msgs, newMsgs); dropped > 0 {
+				if a.OnCompact != nil {
+					a.OnCompact(summary, dropped, est)
+				} else if sid := *sessionID; sid != "" && st != nil {
+					if err := st.AppendCompaction(sid, summary, dropped, est); err != nil {
+						diag.Logf("compact", "压缩记录落盘失败: %v", err)
+					}
+				}
+			}
 			return sb.String(), nil
 		},
 	})
@@ -4799,6 +4811,36 @@ func truncateStr(s string, n int) string {
 }
 
 // shortSID 返回会话 id 前 8 位（展示用）。
+// compactionDelta 算出手动 /compact 的结果相对原消息列表「摘要掉了前面多少条」
+// 与摘要文本。dropped 的口径与自动压缩一致：只数非摘要消息（会话文件里不存摘要行，
+// 这样 first_kept_index 才和文件里的消息下标对得上）。
+func compactionDelta(old, out []agent.Message) (dropped int, summary string) {
+	sumIdx := -1
+	for i, m := range out {
+		if m.Kind == agent.KindSummary {
+			summary, sumIdx = m.Content, i
+			break
+		}
+	}
+	if sumIdx < 0 {
+		return 0, ""
+	}
+	kept := len(out) - sumIdx - 1
+	cut := len(old) - kept
+	if cut < 0 {
+		cut = 0
+	}
+	if cut > len(old) {
+		cut = len(old)
+	}
+	for _, m := range old[:cut] {
+		if m.Kind != agent.KindSummary {
+			dropped++
+		}
+	}
+	return dropped, summary
+}
+
 func shortSID(id string) string {
 	if len(id) > 8 {
 		return id[:8]

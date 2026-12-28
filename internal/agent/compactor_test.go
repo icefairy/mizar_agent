@@ -133,3 +133,67 @@ func TestCompactorNil(t *testing.T) {
 		t.Error("nil compact no-op")
 	}
 }
+
+// 回归：一条超大消息（如 grep 扫到二进制文件产生的 3MB 输出，≈98 万 tokens）
+// 不能被「保留最近」原样留下——否则 /compact 提示成功但估算几乎不降，
+// 用户看到的是「压缩成功，上下文占用还是 100%（或 200%）」。
+func oversizeMsgs() ([]Message, string) {
+	giant := strings.Repeat("x", 350000) // ≈100k tokens（ASCII 按 3.5 字符/token）
+	msgs := []Message{
+		{Role: RoleUser, Content: "帮我找一下查找功能"},
+		{Role: RoleAssistant, Content: "{\"action\":\"tool\"}", Kind: KindToolCall},
+		{Role: RoleUser, Content: giant, Kind: KindToolResult},
+		{Role: RoleAssistant, Content: "看完了，改好了"},
+		{Role: RoleUser, Content: "继续"},
+		{Role: RoleAssistant, Content: "好"},
+	}
+	return msgs, giant
+}
+
+func TestCompactForceDropsOversizedRecentMessage(t *testing.T) {
+	msgs, giant := oversizeMsgs()
+	c := &Compactor{
+		ContextWindow:    100000,
+		ReserveTokens:    20000,
+		KeepRecentTokens: 15000,
+		Summarize:        func(ms []Message) (string, error) { return "摘要", nil },
+	}
+	if est := EstimateMessages(msgs); est < c.ContextWindow-c.ReserveTokens {
+		t.Fatalf("前置条件：估算应超阈值，实际 %d", est)
+	}
+	out, err := c.CompactForce(msgs, c.KeepRecentTokens)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range out {
+		if len(m.Content) >= len(giant) {
+			t.Fatalf("超大消息被原样保留（压缩等于没做）: %d 字符", len(m.Content))
+		}
+	}
+	if est := EstimateMessages(out); est > c.KeepRecentTokens*2 {
+		t.Fatalf("压缩后估算应大幅下降，实际 %d tokens", est)
+	}
+}
+
+// 同一根因的自动压缩路径（FindCutPoint）也要把超大消息摘要掉。
+func TestCompactDropsOversizedMessage(t *testing.T) {
+	msgs, giant := oversizeMsgs()
+	c := &Compactor{
+		ContextWindow:    100000,
+		ReserveTokens:    20000,
+		KeepRecentTokens: 15000,
+		Summarize:        func(ms []Message) (string, error) { return "摘要", nil },
+	}
+	out, err := c.Compact(msgs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range out {
+		if len(m.Content) >= len(giant) {
+			t.Fatalf("超大消息被原样保留: %d 字符", len(m.Content))
+		}
+	}
+	if est := EstimateMessages(out); est > c.KeepRecentTokens*2 {
+		t.Fatalf("压缩后估算应大幅下降，实际 %d tokens", est)
+	}
+}
