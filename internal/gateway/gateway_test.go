@@ -703,8 +703,65 @@ func TestConfigDefaults(t *testing.T) {
 	if cfg.Ready() {
 		t.Fatal("空配置不该判为就绪")
 	}
+	if cfg.replyMode() != "stream" {
+		t.Fatalf("默认回复模式应为 stream，实际 %q", cfg.replyMode())
+	}
+	cfg.Session.ReplyMode = "whole"
+	if cfg.replyMode() != "whole" {
+		t.Fatalf("whole 应归一化为 whole，实际 %q", cfg.replyMode())
+	}
 	if strings.Contains(cfg.Summary(), "panic") {
 		t.Fatal("摘要不该包含奇怪内容")
+	}
+}
+
+// /reply 命令：查模式、切 whole（写回 gateway.json 持久化）、切回 stream。
+func TestReplyModeCommandSwitchesAndPersists(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "gateway.json")
+	cfg := &Config{}
+	cfg.Access.AllowAll = true
+	g := New(Options{
+		Config:     cfg,
+		Version:    "test",
+		Logf:       func(string, ...any) {},
+		IndexPath:  filepath.Join(dir, "index.json"),
+		ConfigPath: cfgPath,
+		Store:      session.New(filepath.Join(dir, "sessions")),
+	})
+	ad := &fakeAdapter{}
+	g.Register(ad)
+	g.run = func(s *chatSession, text string) (string, error) { return "ok", nil }
+
+	if err := g.Handle(dm("m1", "u1", "/reply")); err != nil {
+		t.Fatal(err)
+	}
+	got := ad.waitSends(t, 1, 2*time.Second)
+	if !strings.Contains(got[0], "流式编辑") {
+		t.Fatalf("/reply 应报告当前模式为流式编辑，实际 %q", got[0])
+	}
+
+	if err := g.Handle(dm("m2", "u1", "/reply whole")); err != nil {
+		t.Fatal(err)
+	}
+	ad.waitSends(t, 2, 2*time.Second)
+	if g.replyMode() != "whole" {
+		t.Fatalf("应为 whole，实际 %q", g.replyMode())
+	}
+	loaded, err := LoadConfig(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.replyMode() != "whole" {
+		t.Fatalf("whole 应写回 gateway.json，实际 %q", loaded.replyMode())
+	}
+
+	if err := g.Handle(dm("m3", "u1", "/reply on")); err != nil {
+		t.Fatal(err)
+	}
+	ad.waitSends(t, 3, 2*time.Second)
+	if g.replyMode() != "stream" {
+		t.Fatalf("应为 stream，实际 %q", g.replyMode())
 	}
 }
 

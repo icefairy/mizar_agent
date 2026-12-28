@@ -5,6 +5,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // fakeStreamAdapter 同时实现 Messenger / Editor / Reactor 的假适配器。
@@ -151,18 +152,60 @@ func TestTurnStreamBreakStartsNewBubble(t *testing.T) {
 	}
 }
 
-func TestTurnStreamEditBudgetStopsRefreshing(t *testing.T) {
+func TestTurnStreamEditBudgetRollsOverToNewBubble(t *testing.T) {
 	ad := &fakeStreamAdapter{}
 	ts := &turnStream{ad: ad, chat: "oc_1"}
-	// 直接构造「已经编辑满预算」的状态：先发首条，再把预算耗尽后刷新
 	ts.Chunk(strings.Repeat("字", streamFirstSendAt))
+	if len(ad.sent) != 1 {
+		t.Fatalf("应先发出首条气泡: %d", len(ad.sent))
+	}
+	// 把编辑预算用尽并让刷新条件成立（间隔早已过去）→ 应定稿旧气泡并换新气泡续段
 	ts.mu.Lock()
 	ts.edits = streamMaxEdits
+	ts.lastFlush = time.Time{}
 	ts.mu.Unlock()
-	ts.Chunk("再加一点内容") // 内容变了才会走到预算判断
-	ts.flush()
-	if !ts.stopped {
-		t.Fatalf("编辑预算用尽后应停止刷新（fn=flush, edits=%d）", ts.edits)
+	ts.Chunk(strings.Repeat("续", streamFirstSendAt))
+	if ts.stopped {
+		t.Fatal("预算用尽后不该停住（应换气泡续段）")
+	}
+	if len(ad.edits) != 1 {
+		t.Fatalf("应把旧气泡定稿一次，实际 %d 次", len(ad.edits))
+	}
+	ts.Chunk(strings.Repeat("续", streamFirstSendAt))
+	if len(ad.sent) != 2 {
+		t.Fatalf("预算用尽后应开新气泡续段，实际发出 %d 条", len(ad.sent))
+	}
+}
+
+func TestTurnStreamFinishAfterRollOverOnlyShowsTail(t *testing.T) {
+	ad := &fakeStreamAdapter{}
+	ts := &turnStream{ad: ad, chat: "oc_1"}
+	prefix := strings.Repeat("甲", streamFirstSendAt)
+	ts.Chunk(prefix)
+	ts.Chunk(strings.Repeat("乙", streamFirstSendAt))
+	ts.rollOver() // 定稿：前两段进旧气泡，carried = 48
+	tail := strings.Repeat("丙", streamFirstSendAt)
+	ts.Chunk(tail)
+	final := prefix + strings.Repeat("乙", streamFirstSendAt) + tail
+	if ok := ts.Finish(final, false); !ok {
+		t.Fatal("Finish 应报告已交付")
+	}
+	last := ad.edits[len(ad.edits)-1]
+	if last != tail {
+		t.Fatalf("换气泡后终稿只应写属于最后一个气泡的后半段，实际 %q", last)
+	}
+}
+
+func TestReplyModeWholeDisablesStreaming(t *testing.T) {
+	ad := &fakeStreamAdapter{}
+	g := &Gateway{cfg: &Config{}, adapters: []Adapter{ad}, sessions: map[string]*chatSession{}}
+	s := &chatSession{g: g, chatID: "oc_1", in: Inbound{Platform: "feishu"}}
+	if ts := g.newTurnStream(s); ts == nil {
+		t.Fatal("默认 stream 模式应建流式刷新器")
+	}
+	g.cfg.Session.ReplyMode = "whole"
+	if ts := g.newTurnStream(s); ts != nil {
+		t.Fatal("whole 模式不该建流式刷新器（整段一次发）")
 	}
 }
 

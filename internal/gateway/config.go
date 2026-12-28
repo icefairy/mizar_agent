@@ -64,6 +64,10 @@ type SessionConfig struct {
 	GroupPerUser *bool `json:"group_per_user,omitempty"`
 	// AckAfterSeconds 运行超过这么多秒还没结果时，先发一条进度提示（0=关闭）。
 	AckAfterSeconds int `json:"ack_after_seconds,omitempty"`
+	// ReplyMode 回复模式："stream"（默认，流式编辑同一条消息，实时看到进展）/
+	// "whole"（攒完整段一次性发，不刷中间态）。
+	// 运行时可用 /reply 命令切换（会写回本字段）。
+	ReplyMode string `json:"reply_mode,omitempty"`
 }
 
 // FeishuConfig 飞书/Lark 自建应用配置。
@@ -207,6 +211,16 @@ func (c *Config) ackAfter() int {
 		return 25
 	}
 	return c.Session.AckAfterSeconds
+}
+
+// replyMode 回复模式：归一化为 "stream"（默认）或 "whole"。
+func (c *Config) replyMode() string {
+	switch strings.ToLower(strings.TrimSpace(c.Session.ReplyMode)) {
+	case "whole", "off", "final", "整段":
+		return "whole"
+	default:
+		return "stream"
+	}
 }
 
 // Ready 是否至少有一个平台可用（供 -gateway 启动前自检）。

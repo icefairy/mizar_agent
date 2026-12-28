@@ -4282,11 +4282,12 @@ exit 2 = 拒绝（stderr 作为原因）；其它非零/超时 = 记日志放行
 			gwStore = gwStore.Scoped(key)
 		}
 		gw := gateway.New(gateway.Options{
-			Template: a,
-			Store:    gwStore,
-			Config:   gwCfg,
-			Version:  versionString(),
-			Logf:     log.Printf,
+			Template:   a,
+			Store:      gwStore,
+			Config:     gwCfg,
+			Version:    versionString(),
+			Logf:       log.Printf,
+			ConfigPath: gwCfgPath,
 		})
 		// 提问通路接到聊天里：模型问「用哪个分支」时，问题会发到当前在跑的那个会话，
 		// 用户回个数字就继续（三处通路都走同一个入口）。

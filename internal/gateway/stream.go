@@ -19,11 +19,11 @@ import (
 )
 
 const (
-	streamMinInterval = 1200 * time.Millisecond // 两次刷新之间的最小间隔
-	streamMinChars    = 400                     // 或者新增这么多字符就立刻刷新
-	streamMaxEdits    = 8                       // 单条消息的编辑预算（飞书硬上限约 20）
+	streamMinInterval = 800 * time.Millisecond // 两次刷新之间的最小间隔
+	streamMinChars    = 400                    // 或者新增这么多字符就立刻刷新
+	streamMaxEdits    = 14                     // 单个气泡的编辑预算（飞书硬上限约 20；用尽就换新气泡续段）
 	streamCursor      = " ▍"                    // 生成中的游标
-	streamFirstSendAt = 60                      // 首条消息至少攒够这么多字符才发（避免 1-2 个 token 就开气泡）
+	streamFirstSendAt = 24                     // 首条消息至少攒够这么多字符才发（避免 1-2 个 token 就开气泡）
 )
 
 // turnStream 一轮对话的流式刷新器。nil 表示这次不流式（适配器不支持或已降级）。
@@ -36,18 +36,22 @@ type turnStream struct {
 	replyTo   string // 首条回复挂在它下面
 
 	mu        sync.Mutex
-	full      strings.Builder // 累计的可显示文本
+	full      strings.Builder // 当前气泡累计的可显示文本
 	shown     string          // 用户当前看到的内容（不含游标）
 	msgID     string          // 流式消息 id（空=还没发出去）
 	edits     int
+	carried   int // 本步里已被前面气泡（rollOver 定稿的）吃掉的字符数（rune 计）
 	lastFlush time.Time
-	stopped   bool // 编辑预算用尽/失败 → 不再刷新
+	stopped   bool // 刷新失败/已禁用 → 不再刷新
 
 	reactID string // 「正在处理」表情的 reaction_id
 }
 
 // newTurnStream 为某轮对话建流式刷新器；适配器不支持「发消息拿 id + 编辑」时返回 nil。
 func (g *Gateway) newTurnStream(s *chatSession) *turnStream {
+	if g.replyMode() == "whole" {
+		return nil // 整段回复模式：不刷中间态，等这一轮跑完一次性发
+	}
 	ad := g.adapterFor(s.platform())
 	if ad == nil {
 		return nil
@@ -174,9 +178,10 @@ func (ts *turnStream) flush() {
 		return
 	}
 	if ts.msgID != "" && ts.edits >= streamMaxEdits {
-		// 编辑预算用尽：停止刷新，结束时补发未看到的尾部。
-		ts.stopped = true
+		// 单个气泡的编辑预算用尽：把它定稿，后面开新气泡续段——
+		// 而不是卡住不动、等整轮结束才一次性把终稿写进去（长回复会看起来「半天没动静」）。
 		ts.mu.Unlock()
+		ts.rollOver()
 		return
 	}
 	msgID := ts.msgID
@@ -209,6 +214,33 @@ func (ts *turnStream) flush() {
 	ts.mu.Unlock()
 }
 
+// rollOver 编辑预算用尽时换气泡：把当前气泡定稿（去掉游标），重置段内状态，
+// 后面的增量会开一条新气泡继续流式。记下已定稿的字符数（carried），
+// Finish 时才知道终稿里哪一段属于最后一个气泡、不重复显示前面已经发过的内容。
+func (ts *turnStream) rollOver() {
+	ts.mu.Lock()
+	full := ts.full.String()
+	msgID := ts.msgID
+	ts.mu.Unlock()
+	if msgID == "" || strings.TrimSpace(full) == "" {
+		return
+	}
+	if err := ts.ad.(Editor).EditMessage(msgID, full); err != nil {
+		// 定稿失败：不再折腾，结束时走常规发送兜底。
+		ts.g.logf("流式换段定稿失败，停止刷新（结束时补发全文）: %v", err)
+		ts.disable()
+		return
+	}
+	ts.mu.Lock()
+	ts.carried += utf8.RuneCountInString(full)
+	ts.full.Reset()
+	ts.shown = ""
+	ts.msgID = ""
+	ts.edits = 0
+	ts.lastFlush = time.Time{}
+	ts.mu.Unlock()
+}
+
 // Break 分段：模型在两步之间（一次工具调用之后）会重新输出，
 // 这时把当前气泡定稿、后续内容开一个新气泡。
 //
@@ -234,6 +266,7 @@ func (ts *turnStream) Break() {
 	ts.shown = ""
 	ts.msgID = ""
 	ts.edits = 0
+	ts.carried = 0 // 新的一步：终稿文本从头算，carried 归零
 	ts.stopped = false
 	ts.mu.Unlock()
 }
@@ -267,12 +300,21 @@ func (ts *turnStream) Finish(final string, failed bool) bool {
 	ts.mu.Lock()
 	msgID := ts.msgID
 	shown := ts.shown
+	carried := ts.carried
 	ts.mu.Unlock()
 	if msgID == "" {
 		return false // 还没发出过流式消息 → 交给常规发送
 	}
 	if strings.TrimSpace(final) == "" {
 		final = shown // 没有终稿（比如被中止）：把已显示的内容定稿
+	} else if carried > 0 {
+		// 这一步的内容被 rollOver 拆成过多个气泡：前面的已经在旧气泡里定稿，
+		// 终稿只把属于当前气泡的后半段写进来，否则整段重复显示在最后一个气泡里。
+		if tail := dropRunes(final, carried); strings.TrimSpace(tail) != "" {
+			final = tail
+		} else {
+			final = shown
+		}
 	}
 	if err := ts.ad.(Editor).EditMessage(msgID, final); err != nil {
 		// 终稿写不进这条消息 → 退回常规发送（宁可重复一点，也不要丢答复）。
@@ -280,6 +322,18 @@ func (ts *turnStream) Finish(final string, failed bool) bool {
 		return false
 	}
 	return true
+}
+
+// dropRunes 丢掉开头 n 个 rune（按 rune 边界，不切断多字节字符）。
+func dropRunes(s string, n int) string {
+	if n <= 0 {
+		return s
+	}
+	r := []rune(s)
+	if n >= len(r) {
+		return ""
+	}
+	return string(r[n:])
 }
 
 // closeFences 补齐未闭合的代码围栏。

@@ -54,6 +54,8 @@ func (g *Gateway) runCommand(s *chatSession, text string) cmdReply {
 		return g.cmdQueue(s, args)
 	case "compact", "压缩":
 		return g.cmdCompact(s, args)
+	case "reply", "stream", "mode", "回复模式":
+		return g.cmdReplyMode(args)
 	case "restart", "重启":
 		return g.cmdRestart(s, args)
 	}
@@ -70,6 +72,7 @@ func (g *Gateway) helpText() string {
 		"/new — 清空本会话上下文，重新开始\n" +
 		"/queue <消息> — 排队，不打断当前任务（直接发消息=实时纠正）\n" +
 		"/compact — 手动压缩上下文（可带摘要指引）\n" +
+		"/reply — 看/切换回复模式（stream 流式编辑实时看进展 / whole 整段一次发）\n" +
 		"/restart — 重启网关（让原地更新过的二进制生效；/restart force 强制中断任务）\n" +
 		"/id — 看会话 id（回 CLI 用 mizar -session <id> 续接）与 chat id\n" +
 		"/help — 本帮助")
@@ -90,6 +93,41 @@ func (g *Gateway) helpText() string {
 	return b.String()
 }
 
+// cmdReplyMode 切换回复模式：stream（流式编辑同一条消息，实时看到进展）/
+// whole（攒完整段一次性发）。立即对所有会话生效，并写回 gateway.json。
+func (g *Gateway) cmdReplyMode(args string) cmdReply {
+	arg := strings.ToLower(strings.TrimSpace(args))
+	cur := g.replyMode()
+	usage := "用法：/reply — 看当前模式；/reply stream（或 on）→ 流式编辑；/reply whole（或 off）→ 整段一次发"
+	if arg == "" {
+		return cmdReply{Handled: true, Text: "回复模式：" + replyModeLabel(cur) + "\n" + usage}
+	}
+	var mode string
+	switch arg {
+	case "stream", "on", "1", "true", "实时", "流式":
+		mode = "stream"
+	case "whole", "off", "0", "false", "final", "整段", "整段回复":
+		mode = "whole"
+	default:
+		return cmdReply{Handled: true, Text: "不认识的参数「" + arg + "」。\n" + usage}
+	}
+	if mode == cur {
+		return cmdReply{Handled: true, Text: "已经是" + replyModeLabel(mode) + "了。"}
+	}
+	if err := g.setReplyMode(mode); err != nil {
+		return cmdReply{Handled: true, Text: "已切换为" + replyModeLabel(mode) + "（本次生效），但写回 gateway.json 失败：" +
+			err.Error() + "\n重启网关后会回到原来的模式。"}
+	}
+	return cmdReply{Handled: true, Text: "已切换为" + replyModeLabel(mode) + "（下一轮起生效，已写入 gateway.json）。"}
+}
+
+func replyModeLabel(mode string) string {
+	if mode == "whole" {
+		return "整段回复（跑完一次性发，不刷中间态）"
+	}
+	return "流式编辑（边生成边编辑同一条消息，实时看到进展）"
+}
+
 func (g *Gateway) statusText(s *chatSession) string {
 	busy := g.busyCount() > 0
 	_ = busy
@@ -105,8 +143,8 @@ func (g *Gateway) statusText(s *chatSession) string {
 	if g.template != nil {
 		model = g.template.Model()
 	}
-	return fmt.Sprintf("Mizar %s · 渠道 %s · 模型 %s\n本会话：%s · 运行中会话 %d · 并发上限 %d",
-		ver, s.in.Platform, model, state, g.busyCount(), g.cfg.maxConcurrent())
+	return fmt.Sprintf("Mizar %s · 渠道 %s · 模型 %s\n本会话：%s · 运行中会话 %d · 并发上限 %d\n回复模式：%s（/reply 切换）",
+		ver, s.in.Platform, model, state, g.busyCount(), g.cfg.maxConcurrent(), g.replyMode())
 }
 
 // idText 打印会话 id 与 chat id：前者用于回 CLI 续接，后者用于配置

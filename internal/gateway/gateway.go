@@ -30,6 +30,7 @@ type Gateway struct {
 	template *agent.Agent   // 组装好的主实例，作为克隆模板
 	store    *session.Store // 会话历史（与 CLI 同一套 jsonl）
 	idxPath  string         // 会话索引落盘路径
+	cfgPath  string         // gateway.json 路径（/reply 切换模式时写回用；空=不持久化）
 	version  string
 
 	logf func(format string, args ...any)
@@ -65,6 +66,8 @@ type Options struct {
 	Logf     func(string, ...any)
 	// IndexPath 会话索引落盘路径（空 = ~/.mizar/gateway-sessions.json）。
 	IndexPath string
+	// ConfigPath gateway.json 路径（/reply 切换回复模式后写回它；空=只改内存）。
+	ConfigPath string
 }
 
 // New 创建网关。Template/Store 必填，配置为 nil 时用零值。
@@ -85,6 +88,7 @@ func New(o Options) *Gateway {
 		template: o.Template,
 		store:    o.Store,
 		idxPath:  path,
+		cfgPath:  o.ConfigPath,
 		version:  o.Version,
 		logf:     logf,
 		sessions: map[string]*chatSession{},
@@ -104,6 +108,28 @@ func (g *Gateway) Register(a Adapter) { g.adapters = append(g.adapters, a) }
 
 // Config 暴露配置（适配器读取凭据用）。
 func (g *Gateway) Config() *Config { return g.cfg }
+
+// replyMode 当前回复模式："stream"（流式编辑）或 "whole"（整段一次发）。
+func (g *Gateway) replyMode() string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.cfg.replyMode()
+}
+
+// setReplyMode 切换回复模式（立即对所有会话生效），并尽量写回 gateway.json 持久化。
+// 写盘失败不影响本次切换，只是重启后会回到文件里的旧值——错误返回给调用方提示。
+func (g *Gateway) setReplyMode(mode string) error {
+	g.mu.Lock()
+	g.cfg.Session.ReplyMode = mode
+	path := g.cfgPath
+	snapshot := *g.cfg
+	snapshot.Session = g.cfg.Session
+	g.mu.Unlock()
+	if path == "" {
+		return nil
+	}
+	return SaveConfig(path, &snapshot)
+}
 
 // Serve 启动全部适配器，阻塞直到 ctx 取消且全部适配器退出。
 func (g *Gateway) Serve(ctx context.Context) error {
