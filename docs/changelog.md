@@ -1,3 +1,9 @@
+## [v1.0.2] — 2026-12-28 落地移除 ACP 外部 CLI 接入（v1.0.0 变更收尾）
+
+### 🐛 修复
+- **ACP 外部 CLI 的实际代码没随 v1.0.1 一起发出去**：问题——v1.0.0 的变更记录写着「移除 ACP 外部 CLI 接入」，但那次提交（`6f6ebc4`）落在另一条并行开发线上，v1.0.1 发布点（`96cd166`）并不包含它，于是用户装到的 v1.0.1 里 `acp_chat`/`acp_status`、`/acp_cli`、`delegate_task` 的 `model="acp:<cli>"` 分支其实还在。根因——两条线各自发版后再合并，文档先于代码落地。做法——合并落地这 1429 行删除：`extensions/acp_cli.ts`、`extensions/acp_watchdog(.zig)`、`internal/agent/acp_llm.go`、`internal/agent/subagent.go` 的 ACP 子代理分支，代码与 v1.0.0 文档口径对齐；对话只走 mizar 自身算力（`~/.mizar/config.json` 的 base_url/api_key）。
+- **发版脚本指向已改名的 GitHub 仓库**：问题——GitHub 端仓库已从 `icefairy/mizar` 更名为 `icefairy/mizar_agent`，`tools/github_release_upload.py` 仍硬编码旧名，API 返回 301；而 `requests` 对 301 会把 POST 降级成 GET，创建 Release 会拿到 release 列表直接失败。做法——`REPO` 改为 `icefairy/mizar_agent`，与 `git remote github` 及 `index.html` 的下载链接保持一致。
+
 ## [v1.0.1] — 2026-12-24 修复 -profile 下内置插件路径隔离
 
 ### 🐛 修复
