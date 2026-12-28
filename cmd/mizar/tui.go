@@ -1917,12 +1917,6 @@ func newTuiModel(a *agent.Agent, st *session.Store, sid string, titleCache *sess
 		if m.dupKeyGuard(event, now) {
 			return nil
 		}
-		// 可打印字符入框：先记快照，供下一次按键前纠偏用（tview 的 findCursor
-		// 在某些状态下会把光标复位到文本末尾，输入法多字提交就会散架）。
-		if event.Key() == tcell.KeyRune &&
-			event.Modifiers()&(tcell.ModAlt|tcell.ModCtrl|tcell.ModMeta) == 0 {
-			m.snapshotBeforeKey(event.Rune())
-		}
 		// 有拖选选区时，Esc 只清选区（不取消任务、不退出其它界面）：
 		// 与常见 GUI「按 Esc 取消选择」一致，也避免误按 Esc 就把正在跑的任务停掉。
 		if event.Key() == tcell.KeyEsc && m.escClearsSelection() {
@@ -1998,6 +1992,7 @@ func newTuiModel(a *agent.Agent, st *session.Store, sid string, titleCache *sess
 			m.numpadState = 0
 			if digit, ok := numpadMap[event.Rune()]; ok {
 				// 替换为普通数字事件
+				m.snapshotBeforeKey(digit)
 				return tcell.NewEventKey(tcell.KeyRune, digit, tcell.ModNone)
 			}
 			// 不是小键盘序列，正常处理
@@ -2197,6 +2192,15 @@ func newTuiModel(a *agent.Agent, st *session.Store, sid string, titleCache *sess
 			}
 			m.renderCopyMode()
 			return nil
+		}
+		// 即将交给 tview 输入框插入：记下插入前的文本，供下一次按键前
+		// repairInputCaret 推算插入点（tview 的 findCursor 在某些状态下会把
+		// 光标复位到文本末尾，输入法一次提交多字就会散架）。
+		// ⚠ 放在这里而不是函数开头：被粘贴突发攒批吞掉的字符、被其它分支
+		// 消费掉的字符根本不会交给 tview 插入，不该记快照。
+		if event.Key() == tcell.KeyRune &&
+			event.Modifiers()&(tcell.ModAlt|tcell.ModCtrl|tcell.ModMeta) == 0 {
+			m.snapshotBeforeKey(event.Rune())
 		}
 		return event
 	})

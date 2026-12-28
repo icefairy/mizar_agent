@@ -170,9 +170,22 @@ func (m *tuiModel) flushPasteBurst() {
 	if text == "" {
 		return
 	}
-	cur := m.inputField.GetText()
 	// 统一换行符，避免 \r 残留（多行粘贴常见）
-	m.inputField.SetText(cur+normalizePastedNewlines(text), true)
+	text = normalizePastedNewlines(text)
+	before := m.inputField.GetText()
+	// 在光标处插入，而不是 SetText(cur+text, true) 追加到末尾。
+	// Windows 没有 bracketed paste，输入法一次提交多个汉字时它们会毫秒级连发
+	// 到达、被这里的攒批逻辑当成粘贴；若落盘时直接拼到末尾，表现就是
+	// 「只有第一个字落在光标处，其余全跑到末尾」。PasteHandler 内部用 tview
+	// 当前的光标/选区做 replace（与用户 Ctrl+V 同一路径），正好插在光标位置。
+	m.inputField.PasteHandler()(text, nil)
+	// tview 的 findCursor 在部分状态下会把光标复位到末尾（repairInputCaret 治的
+	// 就是这个）；落盘后立刻用前后文本 diff 把光标拨回刚插入文本之后。
+	if off, ok := insertedTextOffset(before, m.inputField.GetText(), text); ok && m.caretFixDrawn {
+		if pos := off + len(text); pos >= 0 && pos <= m.inputField.GetTextLength() {
+			m.inputField.Select(pos, pos)
+		}
+	}
 }
 
 // pasteSkipScreen 在粘贴攒批期间吞掉屏幕输出：tview 每个按键事件都会 draw 一次，

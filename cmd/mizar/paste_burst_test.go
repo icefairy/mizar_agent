@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/gdamore/tcell/v2"
+	"github.com/rivo/tview"
 
 	"mizar/internal/agent"
 )
@@ -190,3 +191,48 @@ type syncCounterScreen struct {
 }
 
 func (s *syncCounterScreen) Sync() { s.syncs++ }
+
+// TestPasteBurstInsertsAtCursorNotEnd 复现 Windows 上「输入法在文本中间提交
+// 多字词，只有第一个字在原位、其余字全跑末尾」的根因：
+// 输入法一次提交的多个字毫秒级连发到达，被粘贴攒批当成粘贴；旧实现落盘时用
+// SetText(cur+text, true) 追加到末尾，于是后续字全跑到末尾。
+// 修好后落盘必须在光标处插入，且光标停在插入文本之后。
+func TestPasteBurstInsertsAtCursorNotEnd(t *testing.T) {
+	m, scr := newCaretTestModel(t)
+	m.pasteBurst = true
+	ta := m.inputField
+	h := ta.InputHandler()
+	send := func(k tcell.Key, r rune) {
+		h(tcell.NewEventKey(k, r, tcell.ModNone), func(tview.Primitive) {})
+		ta.Draw(scr)
+	}
+	ta.SetText("abcd", true)
+	ta.Draw(scr)
+	send(tcell.KeyLeft, 0)
+	send(tcell.KeyLeft, 0) // 光标落在 b 与 c 之间
+
+	// 第一个字走正常路径（tview 原位插入）
+	m.snapshotBeforeKey('中')
+	send(tcell.KeyRune, '中')
+	if got := ta.GetText(); got != "ab中cd" {
+		t.Fatalf("第一个字未原位插入: %q", got)
+	}
+	// 后续字毫秒级连发 → 被当作粘贴攒批（Windows 输入法一次提交多字）
+	now := time.Now()
+	m.lastKeyAt = now.Add(-time.Millisecond)
+	for i, r := range "文输" {
+		if !m.pasteBurstKey(tcell.NewEventKey(tcell.KeyRune, r, tcell.ModNone),
+			now.Add(time.Duration(i)*time.Millisecond)) {
+			t.Fatalf("第 %d 个后续字符应被攒批", i+2)
+		}
+	}
+	m.flushPasteBurst()
+	if got := ta.GetText(); got != "ab中文输cd" {
+		t.Fatalf("多字提交落盘后 = %q, want %q（后续字不该补到末尾）", got, "ab中文输cd")
+	}
+	// 光标应在插入文本之后：再打一个字应紧跟「输」
+	send(tcell.KeyRune, 'X')
+	if got := ta.GetText(); got != "ab中文输Xcd" {
+		t.Fatalf("落盘后光标不在插入文本之后: %q", got)
+	}
+}

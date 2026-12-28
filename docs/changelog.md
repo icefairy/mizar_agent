@@ -11,6 +11,20 @@
 - **WebUI 压缩提示可见性**：压缩开始/退避给出可见提示，提示改为内联系统消息落进对话流（替代易被错过的 toast），notice 事件与落盘消息共享 seq 防刷新后重复渲染。
 - **TUI CPU 优化**：减少空闲与流式重绘；`bash` 拒绝 attach 自身进程的调试命令，防止 ptrace 自锁。
 
+## [未发布] — 2026-12-28 Windows TUI 输入法在文本中间插字只剩首字在位
+
+### 🐛 修复
+- **Windows TUI 用输入法在文本中间插多字词，只有第一个字落在光标处，其余字全跑到末尾**：
+  根因在 Windows 专用「粘贴突发」攒批（`cmd/mizar/paste_burst.go`）。Windows 无 bracketed paste，
+  输入法一次提交多个汉字时它们毫秒级连发到达，被 `pasteBurstKey` 当成粘贴攒批，而
+  `flushPasteBurst` 落盘时用 `SetText(cur+text, true)` 把整段**追加到文本末尾并把光标移到末尾**——
+  第一个字走正常路径原位插入，剩下的就全跑了。改为走 `inputField.PasteHandler()` 在 tview 当前
+  光标处插入（与 Ctrl+V 同路径），再用新增的 `insertedTextOffset` 做前后文本 diff，把光标拨回
+  刚插入文本之后（兜住 tview `findCursor` 复位到末尾的老毛病）。
+  配套：`caretSnapshot` 改为记录插入的**文本**（不只单字符）；`snapshotBeforeKey` 从 InputCapture
+  开头挪到最终 `return event` 前（被攒批吞掉/被消费的按键不该记快照）。
+  测试：`TestPasteBurstInsertsAtCursorNotEnd`、`TestInsertedTextOffset`。
+
 ## [v1.0.2] — 2026-12-28 落地移除 ACP 外部 CLI 接入（v1.0.0 变更收尾）
 
 ### 🐛 修复
