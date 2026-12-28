@@ -29,6 +29,16 @@ type Inbound struct {
 	Mentioned bool
 	// ReplyToMessageID 被回复的原消息 id（可空），回复时挂到该线程上。
 	ReplyToMessageID string
+	// Media 消息附带的文件/图片（平台原生描述）。适配器负责下载到本地并
+	// 把绝对路径写进 Text 再投递；网关本身不关心平台差异。
+	Media []InboundMedia
+}
+
+// InboundMedia 一条入站附件（文件/图片）的平台原生描述。
+type InboundMedia struct {
+	Kind string // "file" | "image"
+	Key  string // 平台资源 key（飞书 file_key / image_key）
+	Name string // 文件名（可能为空）
 }
 
 // IsGroup 是否群聊。
@@ -71,6 +81,17 @@ type ReplierID interface {
 // Editor 可选能力：原地编辑已发出的消息（流式刷新用）。
 type Editor interface {
 	EditMessage(messageID, text string) error
+}
+
+// FileSender 可选能力：把本机的一个文件/图片发到会话（im_send_file 工具与 /send 用）。
+type FileSender interface {
+	SendFile(chatID, path string) error
+}
+
+// ResourceFetcher 可选能力：把入站消息里的附件（文件/图片）下载到本地，
+// 返回本地绝对路径。实现方负责大小上限与落盘位置。
+type ResourceFetcher interface {
+	FetchResource(messageID, fileKey, kind, name string) (string, error)
 }
 
 // ============================================================================

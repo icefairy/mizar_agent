@@ -89,6 +89,23 @@ func (s *Sender) Send(chatID, text string) error {
 	return nil
 }
 
+// SendFile 把一个本地文件/图片发到指定会话（chatID 空时用 home_channel）。
+// 走适配器的 FileSender 能力（飞书：图片内联展示，其它文件显示为文件卡片）。
+func (s *Sender) SendFile(chatID, path string) error {
+	if chatID == "" {
+		chatID = s.chat
+	}
+	if strings.TrimSpace(chatID) == "" {
+		return errors.New("没有目标会话：没传 chat_id 且未配置 feishu.home_channel" +
+			"（在飞书里给机器人发 /id 可查 chat_id）")
+	}
+	fs, ok := s.ad.(FileSender)
+	if !ok {
+		return errors.New("当前平台适配器不支持发文件")
+	}
+	return fs.SendFile(chatID, path)
+}
+
 // splitForSend 长文切块并编号。
 //
 // 分多条时标 (i/n)：IM 里消息可能被别的聊天插进来，没标号就看不出是连续的。

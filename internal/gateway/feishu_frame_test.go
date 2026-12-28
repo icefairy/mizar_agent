@@ -280,14 +280,29 @@ func TestParseMessageEventSkipsNonUserSender(t *testing.T) {
 	}
 }
 
-func TestParseMessageEventUnsupportedTypeBecomesPlaceholder(t *testing.T) {
-	raw := strings.Replace(sampleMessageEvent, `"message_type":"text"`, `"message_type":"image"`, 1)
+func TestParseMessageEventFileBecomesMedia(t *testing.T) {
+	raw := strings.Replace(sampleMessageEvent, `"message_type":"text"`, `"message_type":"file"`, 1)
+	raw = strings.Replace(raw, `"content":"{\"text\":\"@_user_1 帮我看看构建为什么失败\"}"`,
+		`"content":"{\"file_key\":\"file_v3_abc\",\"file_name\":\"报告.pdf\"}"`, 1)
 	in, ok := parseFeishuMessageEvent(decodeEvent(t, raw), "ou_bot")
 	if !ok {
-		t.Fatal("图片消息应转成占位文本，让用户知道机器人收到了")
+		t.Fatal("文件消息应能被识别（附件走 Media，由适配器异步下载）")
 	}
-	if !strings.Contains(in.Text, "读不了") {
-		t.Fatalf("占位文本要说明情况: %q", in.Text)
+	if len(in.Media) != 1 || in.Media[0].Kind != "file" || in.Media[0].Key != "file_v3_abc" || in.Media[0].Name != "报告.pdf" {
+		t.Fatalf("文件附件解析不对: %+v", in.Media)
+	}
+}
+
+func TestParseMessageEventImageBecomesMedia(t *testing.T) {
+	raw := strings.Replace(sampleMessageEvent, `"message_type":"text"`, `"message_type":"image"`, 1)
+	raw = strings.Replace(raw, `"content":"{\"text\":\"@_user_1 帮我看看构建为什么失败\"}"`,
+		`"content":"{\"image_key\":\"img_v3_abc\"}"`, 1)
+	in, ok := parseFeishuMessageEvent(decodeEvent(t, raw), "ou_bot")
+	if !ok {
+		t.Fatal("图片消息应能被识别")
+	}
+	if len(in.Media) != 1 || in.Media[0].Kind != "image" || in.Media[0].Key != "img_v3_abc" {
+		t.Fatalf("图片附件解析不对: %+v", in.Media)
 	}
 }
 

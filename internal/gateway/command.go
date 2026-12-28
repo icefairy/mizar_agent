@@ -3,6 +3,8 @@ package gateway
 import (
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
@@ -56,6 +58,8 @@ func (g *Gateway) runCommand(s *chatSession, text string) cmdReply {
 		return g.cmdCompact(s, args)
 	case "reply", "stream", "mode", "回复模式":
 		return g.cmdReplyMode(args)
+	case "send", "发文件", "发送文件":
+		return g.cmdSendFile(s, args)
 	case "restart", "重启":
 		return g.cmdRestart(s, args)
 	}
@@ -73,6 +77,7 @@ func (g *Gateway) helpText() string {
 		"/queue <消息> — 排队，不打断当前任务（直接发消息=实时纠正）\n" +
 		"/compact — 手动压缩上下文（可带摘要指引）\n" +
 		"/reply — 看/切换回复模式（stream 流式编辑实时看进展 / whole 整段一次发）\n" +
+		"/send <路径> — 把服务器上的文件/图片发到这个聊天\n" +
 		"/restart — 重启网关（让原地更新过的二进制生效；/restart force 强制中断任务）\n" +
 		"/id — 看会话 id（回 CLI 用 mizar -session <id> 续接）与 chat id\n" +
 		"/help — 本帮助")
@@ -119,6 +124,34 @@ func (g *Gateway) cmdReplyMode(args string) cmdReply {
 			err.Error() + "\n重启网关后会回到原来的模式。"}
 	}
 	return cmdReply{Handled: true, Text: "已切换为" + replyModeLabel(mode) + "（下一轮起生效，已写入 gateway.json）。"}
+}
+
+// cmdSendFile /send <本地路径>：把服务器上的文件/图片发到当前聊天。
+//
+// 发送走 goroutine：事件处理要 3 秒内 ACK，上传/发送是阻塞网络 IO。
+func (g *Gateway) cmdSendFile(s *chatSession, args string) cmdReply {
+	path := strings.TrimSpace(args)
+	if path == "" {
+		return cmdReply{Handled: true, Text: "用法：/send <本地文件路径>（把服务器上的文件/图片发到这个聊天，支持 ~/ 开头）"}
+	}
+	if strings.HasPrefix(path, "~/") {
+		if home, err := os.UserHomeDir(); err == nil {
+			path = filepath.Join(home, path[2:])
+		}
+	}
+	ad := g.adapterFor(s.platform())
+	fs, ok := ad.(FileSender)
+	if ad == nil || !ok {
+		return cmdReply{Handled: true, Text: "当前平台不支持发文件。"}
+	}
+	chat, platform := s.chatID, s.platform()
+	go func() {
+		if err := fs.SendFile(chat, path); err != nil {
+			g.logf("/send 失败（%s）: %v", path, err)
+			g.sendText(platform, chat, "", "发文件失败："+err.Error())
+		}
+	}()
+	return cmdReply{Handled: true, Text: "正在发送文件：" + path}
 }
 
 func replyModeLabel(mode string) string {

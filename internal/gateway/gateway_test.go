@@ -1001,3 +1001,71 @@ func TestParseAnswerFreeTextFallback(t *testing.T) {
 		t.Fatalf("自由文本应原样落到 value: %s", got)
 	}
 }
+
+// fakeFileAdapter 额外实现 FileSender，用来测 /send 命令。
+type fakeFileAdapter struct {
+	fakeAdapter
+	sentTo   string
+	sentPath string
+}
+
+func (f *fakeFileAdapter) SendFile(chatID, path string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.sentTo, f.sentPath = chatID, path
+	return nil
+}
+
+func (f *fakeFileAdapter) lastFile() (string, string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.sentTo, f.sentPath
+}
+
+// /send <路径>：把服务器上的文件发到当前聊天（异步发送，不阻塞 ACK）。
+func TestSendCommandSendsFile(t *testing.T) {
+	dir := t.TempDir()
+	cfg := &Config{}
+	cfg.Access.AllowAll = true
+	g := New(Options{
+		Config:    cfg,
+		Version:   "test",
+		Logf:      func(string, ...any) {},
+		IndexPath: filepath.Join(dir, "index.json"),
+		Store:     session.New(filepath.Join(dir, "sessions")),
+	})
+	fa := &fakeFileAdapter{}
+	g.Register(fa)
+	g.run = func(s *chatSession, text string) (string, error) { return "ok", nil }
+
+	f := filepath.Join(dir, "报告.txt")
+	if err := os.WriteFile(f, []byte("hello"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.Handle(dm("m1", "u1", "/send "+f)); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	var to, path string
+	for time.Now().Before(deadline) {
+		if to, path = fa.lastFile(); path != "" {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if path != f || to != "oc_dm_u1" {
+		t.Fatalf("/send 应把文件发到当前聊天: to=%q path=%q", to, path)
+	}
+}
+
+// /send 不给参数时只回用法提示。
+func TestSendCommandUsage(t *testing.T) {
+	g, ad := newTestGateway(t, nil, func(string) (string, error) { return "ok", nil })
+	if err := g.Handle(dm("m1", "u1", "/send")); err != nil {
+		t.Fatal(err)
+	}
+	got := ad.waitSends(t, 1, 2*time.Second)
+	if !strings.Contains(got[0], "用法") {
+		t.Fatalf("应回用法提示: %q", got[0])
+	}
+}

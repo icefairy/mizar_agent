@@ -22,7 +22,7 @@ const (
 	streamMinInterval = 800 * time.Millisecond // 两次刷新之间的最小间隔
 	streamMinChars    = 400                    // 或者新增这么多字符就立刻刷新
 	streamMaxEdits    = 14                     // 单个气泡的编辑预算（飞书硬上限约 20；用尽就换新气泡续段）
-	streamCursor      = " ▍"                    // 生成中的游标
+	streamCursor      = " ▍"                   // 生成中的游标
 	streamFirstSendAt = 24                     // 首条消息至少攒够这么多字符才发（避免 1-2 个 token 就开气泡）
 )
 

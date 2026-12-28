@@ -97,6 +97,7 @@ IM 专属指令（有会话语义 / 要绕开排队守卫）：
 | `/queue <消息>` | 排队：不打断当前任务，本轮跑完再处理 |
 | `/compact` | 手动压缩本会话上下文（可带摘要指引） |
 | `/reply` | 看/切换回复模式：`/reply stream`（边生成边编辑同一条消息，实时看到进展，默认）/ `/reply whole`（跑完整段一次发）。切换立即生效并写回 `gateway.json` 的 `session.reply_mode` |
+| `/send <路径>` | 把服务器上的一个文件/图片发到这个聊天（图片内联展示，其它显示为文件卡片，上限 30MB） |
 | `/id` | 会话 id（回 CLI 续接用）、chat id（填 home_channel 用）、你的 user id（填白名单用） |
 | `/help` | 帮助（含与 CLI 同名的命令清单） |
 
@@ -190,13 +191,22 @@ IM 专属指令（有会话语义 / 要绕开排队守卫）：
 
 | 不做 | 影响 / 以后怎么补 |
 |---|---|
-| 图片/文件收发 | 收到会回一句「我收到了但读不了」；补 `im/v1/images`、`im/v1/files` 上传下载即可 |
-| 卡片/按钮交互 | 提问退化成文字选项，回序号即可（体验稍差但不阻塞） |
+| 卡片/按钮交互 | 提问退化成文字选项，回序号即可（体验稍差但不阻塞）；回复本身就是卡片（见下） |
 | webhook 模式 | 只实现了长连接；专有云若禁用长连接则需另写 webhook 入口 |
 | 除飞书外的其它 IM | `Adapter` 接口只有 `Serve/Send/Stop`（可选 `Reply`）三个方法，加一个平台只需一个新文件 |
 
 已经做了的（踩坑结论也记在这里）：
 
+- **收文件/图片**（`feishu_media.go`）：`file`/`image`/`audio`/`media` 消息 →
+  `GET /im/v1/messages/:id/resources/:file_key?type=file|image` 下载到
+  `~/.mizar/gateway-files/<message_id 前 24 位>_<文件名>`（上限 30MB），
+  把绝对路径拼进给 Agent 的正文（`[用户发来文件：/path（名字，大小）。可用 read 工具读取这个路径]`）。
+  下载在 goroutine 里做——事件要 3 秒内 ACK，不能阻塞入站链路。
+- **发文件/图片**：`FeishuAdapter.SendFile` 先上传（图片 `POST /im/v1/images`、
+  其它 `POST /im/v1/files`，`file_type=stream`），再发 `msg_type=image|file` 的消息。
+  入口两个：内置工具 `im_send_file {path, chat_id?}`（Agent 主动发，默认
+  `home_channel`，与 `im_send` 配对）与网关命令 `/send <路径>`（发到当前聊天）。
+  权限 `im:resource` 扫码建的应用已带。
 - **Markdown 渲染**：出站消息默认用**飞书卡片**（`msg_type=interactive`，卡片 JSON 2.0
   结构的 `markdown` 组件，支持标题/表格/代码块）承载；围栏代码块各自成一个组件。
   卡片被拒时自动降级 `post`（`md` 元素）→ 纯文本重发。
@@ -204,7 +214,7 @@ IM 专属指令（有会话语义 / 要绕开排队守卫）：
   （「更新已发送的消息卡片」，需要 `im:message:update` 权限）原地更新；
   非卡片消息退回 `PUT`（text/post）。
 - **段落级流式**（`stream.go`）：LLM 增量 → `StreamTextExtractor` 剥掉控制 JSON →
-  每 0.8 秒或 400 字**编辑同一条消息**（`PUT /im/v1/messages/:id`）。
+  每 0.8 秒或 400 字**原地编辑同一条消息**（卡片走 `PATCH /im/v1/messages/:id`）。
   首条消息攒够 24 字才发（避免 1-2 个 token 就弹气泡）；中间态带 `▍` 游标、
   未闭合围栏自动补 ```；单个气泡的编辑预算 14 次（飞书硬上限约 20），
   用尽后**定稿当前气泡再开新气泡续段**（长回复始终有进展，不会卡住等终稿）；
@@ -227,7 +237,8 @@ internal/gateway/
   feishu_frame.go    pbbp2.Frame 手写 protobuf 编解码（含黄金样本测试）
   feishu_scan.go     扫码建应用（设备码流程，与官方 SDK 同一 HTTP 协议）
   feishu_qr.go       终端二维码渲染
-  feishu_markdown.go 出站 markdown → post/md 载荷（围栏分块）
+  feishu_markdown.go 出站 markdown → 卡片 JSON（2.0）/ post 载荷（围栏分块）
+  feishu_media.go    收文件/图片（下载落盘）+ 发文件/图片（上传 + 发消息）
   stream.go          段落级流式刷新（原地编辑 + 编辑预算）+ 处理中表情
 ```
 

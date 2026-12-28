@@ -33,15 +33,27 @@ func newNotifyFakeAPI(t *testing.T) *notifyFakeAPI {
 		}
 		var m map[string]any
 		_ = json.Unmarshal(body, &m)
-		// post 消息正文在 content 里（JSON 字符串）
+		// 正文在 content 里（JSON 字符串）：text 消息取 text；卡片取 body.elements[].content
 		var content string
 		if c, ok := m["content"].(string); ok {
+			content = c
 			var inner map[string]any
 			if json.Unmarshal([]byte(c), &inner) == nil {
-				content, _ = inner["text"].(string)
-			}
-			if content == "" {
-				content = c
+				if t, _ := inner["text"].(string); t != "" {
+					content = t
+				} else if body, ok := inner["body"].(map[string]any); ok {
+					if els, ok := body["elements"].([]any); ok {
+						var sb strings.Builder
+						for _, e := range els {
+							if em, ok := e.(map[string]any); ok {
+								if t, _ := em["content"].(string); t != "" {
+									sb.WriteString(t)
+								}
+							}
+						}
+						content = sb.String()
+					}
+				}
 			}
 		}
 		f.mu.Lock()
