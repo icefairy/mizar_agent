@@ -20,10 +20,10 @@
     <form id="loginForm" class="login-card" autocomplete="off" @submit.prevent="doLogin">
       <h1>开阳 · Mizar</h1>
       <p class="sub">{{ version ? ('Agent Web UI · ' + version) : 'Agent Web UI' }}</p>
-      <label>用户名<input id="username" type="text" autocomplete="username" v-model="loginUser"><span class="hint">留空即使用默认账号 admin</span></label>
+      <label>用户名<input id="username" type="text" autocomplete="username" v-model="loginUser"><span class="text-dim text-[11px] opacity-75 font-normal">留空即使用默认账号 admin</span></label>
       <label>密码<input id="password" type="password" placeholder="输入密码" autocomplete="current-password" v-model="loginPass"></label>
       <button type="submit" id="loginBtn" :disabled="loginBusy">登录</button>
-      <div id="loginErr" class="err">{{ loginErr }}</div>
+      <div id="loginErr" class="text-danger text-[12px] min-h-4">{{ loginErr }}</div>
     </form>
   </div>
 
@@ -49,8 +49,8 @@
         </div>
       </div>
       <div class="side-foot">
-        <button id="settingsBtn" class="ghost wide" type="button" @click="openSettings">⚙ 设置</button>
-        <button id="logoutBtn" class="ghost wide" type="button" @click="doLogout">退出</button>
+        <button id="settingsBtn" class="px-2.5 py-2 border border-line rounded-lg bg-transparent text-fg text-[13px] hover:bg-hover w-full" type="button" @click="openSettings">⚙ 设置</button>
+        <button id="logoutBtn" class="px-2.5 py-2 border border-line rounded-lg bg-transparent text-fg text-[13px] hover:bg-hover w-full" type="button" @click="doLogout">退出</button>
         <!-- 版本号常驻左侧栏底部：一眼可见，点击复制（完整版本串放 title） -->
         <button id="sideVer" class="side-ver" type="button"
                 :title="'开阳 Mizar ' + (version || '') + '（点击复制）'" @click="copyVersion">{{ version || 'v—' }}</button>
@@ -62,7 +62,7 @@
     <!-- 右侧主区 -->
     <div class="main">
       <header class="topbar">
-        <button id="menuBtn" class="ghost only-mobile" type="button" @click.stop="toggleSidebar">☰</button>
+        <button id="menuBtn" class="px-2.5 py-2 border border-line rounded-lg bg-transparent text-fg text-[13px] hover:bg-hover only-mobile" type="button" @click.stop="toggleSidebar">☰</button>
         <div class="brand">开阳 · Mizar<span id="brandVer" class="ver">{{ version }}</span></div>
         <div class="modes">
           <button id="modeChat" class="mode" type="button" :class="{active: mode === 'chat'}" @click="setMode('chat')">普通对话</button>
@@ -70,9 +70,9 @@
         </div>
         <div class="right">
           <span id="modelTag" class="model-tag">{{ modelTag }}</span>
-          <button id="wsBtn" class="ghost" type="button" title="本会话工作空间（上传/下载文件）" @click="openWsPanel">📁</button>
-          <button id="themeBtn" class="ghost" type="button" title="切换主题" @click="toggleTheme">{{ theme === 'dark' ? '☀️' : '🌙' }}</button>
-          <button id="abortBtn" class="ghost" type="button" :class="{hidden: !abortVisible}" @click="requestStop">中止</button>
+          <button id="wsBtn" class="px-2.5 py-2 border border-line rounded-lg bg-transparent text-fg text-[13px] hover:bg-hover" type="button" title="本会话工作空间（上传/下载文件）" @click="openWsPanel">📁</button>
+          <button id="themeBtn" class="px-2.5 py-2 border border-line rounded-lg bg-transparent text-fg text-[13px] hover:bg-hover" type="button" title="切换主题" @click="toggleTheme">{{ theme === 'dark' ? '☀️' : '🌙' }}</button>
+          <button id="abortBtn" class="px-2.5 py-2 border border-line rounded-lg bg-transparent text-fg text-[13px] hover:bg-hover" type="button" :class="{hidden: !abortVisible}" @click="requestStop">中止</button>
         </div>
       </header>
 
@@ -96,13 +96,13 @@
                 </span>
                 <div v-if="it.raw" class="text">{{ it.raw }}</div>
               </div>
-              <div class="msg-actions"><button class="act msg-copy" type="button" @click="copyMsg(it.raw, $event)">复制</button></div>
+              <div class="msg-actions"><button class="msg-copy text-[11px] px-2 py-0.5 border border-line rounded-md bg-panel text-dim hover:text-accent hover:border-accent" type="button" @click="copyMsg(it.raw, $event)">复制</button></div>
             </div>
             <!-- 系统气泡 -->
             <div v-else-if="it.t === 'sys'" class="msg sys">
               <div class="who">系统</div>
               <div class="body">{{ it.text }}</div>
-              <div class="msg-actions"><button class="act msg-copy" type="button" @click="copyMsg(it.text, $event)">复制</button></div>
+              <div class="msg-actions"><button class="msg-copy text-[11px] px-2 py-0.5 border border-line rounded-md bg-panel text-dim hover:text-accent hover:border-accent" type="button" @click="copyMsg(it.text, $event)">复制</button></div>
             </div>
             <!-- 答复气泡（assistant / error / sys） -->
             <div v-else class="msg" :class="it.kind">
@@ -111,7 +111,7 @@
                 <div v-if="it.kind === 'sys'" class="text">{{ it.text }}</div>
                 <div v-else class="text" v-html="replyHtml(it)"></div>
               </div>
-              <div class="msg-actions"><button class="act msg-copy" type="button" @click="copyMsg(it.raw, $event)">复制</button></div>
+              <div class="msg-actions"><button class="msg-copy text-[11px] px-2 py-0.5 border border-line rounded-md bg-panel text-dim hover:text-accent hover:border-accent" type="button" @click="copyMsg(it.raw, $event)">复制</button></div>
             </div>
           </template>
         </div>
@@ -232,7 +232,7 @@
     <div class="modal-card">
       <div class="modal-head">
         <h2>设置</h2>
-        <button id="settingsClose" class="ghost" type="button" @click="settingsOpen = false">✕</button>
+        <button id="settingsClose" class="px-2.5 py-2 border border-line rounded-lg bg-transparent text-fg text-[13px] hover:bg-hover" type="button" @click="settingsOpen = false">✕</button>
       </div>
       <div class="modal-body">
         <div class="field">
@@ -242,10 +242,10 @@
               <option value="">{{ providerList.length ? '— 选择供应商 —' : '（暂无收藏，请在下方添加）' }}</option>
               <option v-for="p in providerList" :key="p.name" :value="p.name">{{ p.name }}  ({{ p.base_url }})</option>
             </select>
-            <button id="providerUse" class="ghost" type="button" @click="providerUseSel">切换</button>
-            <button id="providerDel" class="ghost" type="button" @click="providerDelSel">删除</button>
+            <button id="providerUse" class="px-2.5 py-2 border border-line rounded-lg bg-transparent text-fg text-[13px] hover:bg-hover" type="button" @click="providerUseSel">切换</button>
+            <button id="providerDel" class="px-2.5 py-2 border border-line rounded-lg bg-transparent text-fg text-[13px] hover:bg-hover" type="button" @click="providerDelSel">删除</button>
           </div>
-          <div id="providerCurrent" class="hint">{{ providerCurrent }}</div>
+          <div id="providerCurrent" class="text-dim text-[11px]">{{ providerCurrent }}</div>
         </div>
 
         <div class="field">
@@ -255,21 +255,21 @@
             <input id="pvURL" type="text" placeholder="baseURL（如 https://api.deepseek.com/v1）" v-model="pvURL">
             <input id="pvKey" type="password" placeholder="apiKey（留空=不改已有）" v-model="pvKey">
             <input id="pvModel" type="text" placeholder="默认模型（可留空）" v-model="pvModel">
-            <button id="providerAdd" class="ghost" type="button" @click="providerAdd">保存收藏</button>
+            <button id="providerAdd" class="px-2.5 py-2 border border-line rounded-lg bg-transparent text-fg text-[13px] hover:bg-hover" type="button" @click="providerAdd">保存收藏</button>
           </div>
-          <small id="providerHint" class="hint">{{ providerHint }}</small>
+          <small id="providerHint" class="text-dim text-[11px]">{{ providerHint }}</small>
         </div>
 
         <label class="field">
           <span>模型</span>
           <div class="row">
             <input id="setModel" type="text" placeholder="deepseek-flash" list="modelList" v-model="setModel">
-            <button id="refreshModels" class="ghost" type="button" @click="refreshModels">拉取</button>
+            <button id="refreshModels" class="px-2.5 py-2 border border-line rounded-lg bg-transparent text-fg text-[13px] hover:bg-hover" type="button" @click="refreshModels">拉取</button>
           </div>
           <datalist id="modelList">
             <option v-for="m in modelList" :key="m" :value="m"></option>
           </datalist>
-          <small id="modelHint" class="hint">{{ modelHint }}</small>
+          <small id="modelHint" class="text-dim text-[11px]">{{ modelHint }}</small>
         </label>
 
         <label class="field">
@@ -286,13 +286,13 @@
         <label class="field">
           <span>标题提炼模型（自动会话主题）</span>
           <input id="setTitleModel" type="text" placeholder="留空=用当前主模型，建议填免费小模型" list="modelList" spellcheck="false" v-model="setTitleModel">
-          <small class="hint">对话超过 3 条后会自动提炼 12 字以内的会话主题作为标题。可单独指定一个小/免费模型降低成本。</small>
+          <small class="text-dim text-[11px]">对话超过 3 条后会自动提炼 12 字以内的会话主题作为标题。可单独指定一个小/免费模型降低成本。</small>
         </label>
 
         <label class="field">
           <span>最大历史条数（普通对话）</span>
           <input id="setMaxHistory" type="number" min="1" step="1" placeholder="50" v-model="setMaxHistory">
-          <small class="hint">普通对话模式最多发送的历史消息条数，默认 50；Agent 模式不受此限制。</small>
+          <small class="text-dim text-[11px]">普通对话模式最多发送的历史消息条数，默认 50；Agent 模式不受此限制。</small>
         </label>
 
         <label class="field">
@@ -301,19 +301,19 @@
             <option value="">关闭（默认）</option>
             <option value="1">开启</option>
           </select>
-          <small class="hint">提示词缓存命中率显著下跌（如系统提示被改动、工具列表变化）时给一行提醒，帮助发现成本与延迟上升的原因。</small>
+          <small class="text-dim text-[11px]">提示词缓存命中率显著下跌（如系统提示被改动、工具列表变化）时给一行提醒，帮助发现成本与延迟上升的原因。</small>
         </label>
 
         <label class="field">
           <span>温度 temperature <em>{{ tempTouched ? setTemp : '默认' }}</em></span>
           <input id="setTemp" type="range" min="0" max="2" step="0.1" v-model.number="setTemp" @input="tempTouched = true">
-          <button id="tempClear" class="link" type="button" @click="clearTemp">用默认值</button>
+          <button id="tempClear" class="self-start border-none bg-transparent text-accent text-[12px] p-0" type="button" @click="clearTemp">用默认值</button>
         </label>
 
         <label class="field">
           <span>核采样 top_p <em>{{ toppTouched ? setTopp : '默认' }}</em></span>
           <input id="setTopp" type="range" min="0" max="1" step="0.05" v-model.number="setTopp" @input="toppTouched = true">
-          <button id="toppClear" class="link" type="button" @click="clearTopp">用默认值</button>
+          <button id="toppClear" class="self-start border-none bg-transparent text-accent text-[12px] p-0" type="button" @click="clearTopp">用默认值</button>
         </label>
 
         <label class="field">
@@ -325,21 +325,21 @@
           <span>工作空间根目录</span>
           <div class="row">
             <input id="setWorkspaceRoot" type="text" placeholder="留空 = ~/.mizar/workspaces" spellcheck="false" v-model="setWorkspaceRoot">
-            <button id="wsRootDefault" class="ghost" type="button" @click="setWorkspaceRoot = ''">用默认</button>
+            <button id="wsRootDefault" class="px-2.5 py-2 border border-line rounded-lg bg-transparent text-fg text-[13px] hover:bg-hover" type="button" @click="setWorkspaceRoot = ''">用默认</button>
           </div>
-          <small id="wsRootHint" class="hint"><template v-if="wsRootHint">{{ wsRootHint }} </template>上传的文件按会话存放在 &lt;根目录&gt;/&lt;会话ID&gt;/，Agent 以该目录为工作目录。必须是服务器上的绝对路径。</small>
+          <small id="wsRootHint" class="text-dim text-[11px]"><template v-if="wsRootHint">{{ wsRootHint }} </template>上传的文件按会话存放在 &lt;根目录&gt;/&lt;会话ID&gt;/，Agent 以该目录为工作目录。必须是服务器上的绝对路径。</small>
         </label>
 
         <label class="field">
           <span>工作空间占用</span>
-          <small id="wsUsageLine" class="hint">{{ wsUsageLine }}</small>
+          <small id="wsUsageLine" class="text-dim text-[11px]">{{ wsUsageLine }}</small>
           <div class="row" style="margin-top:6px">
             <input id="wsCleanDays" type="number" min="1" step="1" v-model="cleanDays"
                    style="max-width:90px" title="清理「最后活跃」早于这么多天的会话目录" @input="resetCleanState">
-            <button id="wsCleanScan" class="ghost" type="button" @click="cleanScan">扫描可清理</button>
-            <button id="wsCleanDo" class="ghost" type="button" :disabled="!cleanCandidates.length" @click="cleanDo">确认清理</button>
+            <button id="wsCleanScan" class="px-2.5 py-2 border border-line rounded-lg bg-transparent text-fg text-[13px] hover:bg-hover" type="button" @click="cleanScan">扫描可清理</button>
+            <button id="wsCleanDo" class="px-2.5 py-2 border border-line rounded-lg bg-transparent text-fg text-[13px] hover:bg-hover" type="button" :disabled="!cleanCandidates.length" @click="cleanDo">确认清理</button>
           </div>
-          <small id="wsCleanHint" class="hint">{{ cleanHint }}</small>
+          <small id="wsCleanHint" class="text-dim text-[11px]">{{ cleanHint }}</small>
         </label>
 
         <label class="field">
@@ -348,8 +348,8 @@
         </label>
       </div>
       <div class="modal-foot">
-        <span id="settingsMsg" class="hint">{{ settingsMsg }}</span>
-        <button id="settingsSave" class="primary" type="button" @click="saveSettingsForm">保存并应用</button>
+        <span id="settingsMsg" class="text-dim text-[11px] flex-1">{{ settingsMsg }}</span>
+        <button id="settingsSave" class="px-[18px] py-[9px] border-none rounded-lg bg-accent text-white text-[14px] font-semibold" type="button" @click="saveSettingsForm">保存并应用</button>
       </div>
     </div>
   </div>
@@ -360,14 +360,14 @@
          @dragover.prevent="wsDragOver = true" @dragleave="wsDragOver = false" @drop.prevent="onWsDrop">
       <div class="modal-head">
         <h2>本会话工作空间</h2>
-        <button id="wsClose" class="ghost" type="button" @click="wsOpen = false">✕</button>
+        <button id="wsClose" class="px-2.5 py-2 border border-line rounded-lg bg-transparent text-fg text-[13px] hover:bg-hover" type="button" @click="wsOpen = false">✕</button>
       </div>
       <div class="modal-body">
         <div id="wsRoot" class="ws-root">{{ wsRoot }}</div>
         <div class="ws-actions">
-          <button id="wsUploadBtn" class="ghost" type="button" :disabled="uploading" @click="pickWsFiles">⬆ 上传文件</button>
+          <button id="wsUploadBtn" class="px-2.5 py-2 border border-line rounded-lg bg-transparent text-fg text-[13px] hover:bg-hover" type="button" :disabled="uploading" @click="pickWsFiles">⬆ 上传文件</button>
           <input id="wsFileInput" type="file" multiple hidden ref="wsFileInputEl" @change="onWsFileInputChange">
-          <span id="wsUploadMsg" class="hint">{{ wsUploadMsg }}</span>
+          <span id="wsUploadMsg" class="text-dim text-[11px]">{{ wsUploadMsg }}</span>
         </div>
         <div id="wsProgress" class="ws-progress" v-if="wsProgress != null"><div :style="{width: wsProgress + '%'}"></div></div>
         <div id="wsFiles" class="ws-files">
@@ -412,8 +412,8 @@
         </div>
       </div>
       <div class="modal-foot">
-        <span id="askMsg" class="hint">{{ ask.msg || '' }}</span>
-        <button id="askSubmit" class="primary" type="button" :disabled="ask.busy" @click="submitAsk">确定</button>
+        <span id="askMsg" class="text-dim text-[11px] flex-1">{{ ask.msg || '' }}</span>
+        <button id="askSubmit" class="px-[18px] py-[9px] border-none rounded-lg bg-accent text-white text-[14px] font-semibold" type="button" :disabled="ask.busy" @click="submitAsk">确定</button>
       </div>
     </div>
   </div>
