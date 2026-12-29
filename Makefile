@@ -10,7 +10,8 @@
 #                  arm64 / win7 99% 用不上，已拆成独立按需任务，详见下方。
 #   make release-arm64           按需单独构建 linux/arm64 + 打 tgz
 #   make release-windows-win7    按需单独构建 Win7 兼容版 + 打 tgz
-#   make release-windows-both    Windows 出两份（官方 win10-native + 补丁 win7-compat）
+#                                **只在用户明确要 Win7 版本时才跑**，常规发版不带它
+#   make release-windows-both    同时出两份 Windows（win10-native + win7-compat），同样只在明确要求时用
 #   make release-xz 默认两平台构建 + xz 压缩（发布上传用，体积减少 40%+）
 #   make upx       UPX 压缩（仅在明确要求压缩时用，平时不用）
 #   make clean     清理 dist/
@@ -219,7 +220,8 @@ release-xz-arm64: release-arm64
 release-xz-amd64: release-amd64
 	@xz -T0 -6 -k -f dist/$(BINARY)-linux-amd64 && ls -lh dist/$(BINARY)-linux-amd64.xz | awk '{print $$5, $$9}'
 
-release-xz-windows: release-windows-both
+# 只压已存在的 Windows 产物；win7.exe 不在这里构建（要它就单独 make release-windows-win7）。
+release-xz-windows: release-windows
 	@for f in dist/$(BINARY)-windows-amd64.exe dist/$(BINARY)-win7.exe; do \
 		[ -f "$$f" ] || continue; \
 		xz -T0 -6 -k -f "$$f" && \

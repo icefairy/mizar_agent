@@ -1,3 +1,11 @@
+## [未发布] — 2026-12-29 Win7 兼容版改为按需构建（常规发版不再带）
+
+### 🔧 发布流程
+- **常规发版不再构建 Win7 SP1 兼容版**：`mizar-win7.exe` 需要现场 `make.bash` 一遍打过 go-win7 补丁的 SDK（3~5 分钟），而绝大多数发版用不上。命令保留，只在明确要求时跑：
+  - 本地：`make release-windows-win7`（或 `make release-windows-both`）；
+  - GitHub Actions：`workflow_dispatch` 新增 `with_win7` 开关（默认 false），push tag 触发的自动发版不带 Win7 产物。
+- `make release-xz-windows` 依赖由 `release-windows-both` 改为 `release-windows`（只压已存在的产物，不再顺手编 Win7）；`make release` / `release-xz` / README「构建与发布」口径同步。
+
 ## [v1.0.4] — 2026-12-29 Windows 原生窗口外壳（`-mode gui` 成为默认）· exe 图标
 
 ### ✨ 新特性

@@ -2,9 +2,12 @@ name: release-assets
 
 # 在 GitHub Actions 上构建产物、xz 压缩后上传到指定 release。
 #
-# 产物共 5 个：
+# 默认产物 4 个：
 #   linux-amd64 / linux-arm64 / windows-amd64.exe(官方 SDK, Win8.1+)
-#   / win7.exe(go-win7 补丁 SDK, Win7 SP1) / 以及它们各自的 .xz
+#   / 以及它们各自的 .xz
+# Win7 SP1 兼容版（win7.exe，go-win7 补丁 SDK）**不随常规发版构建** —— 只有
+# workflow_dispatch 勾上 with_win7 才会编（build-win7.sh 还要现场 make.bash SDK，
+# 白花 3~5 分钟，而 99% 的发版用不上）。
 #
 # 为什么要压缩：产物含内嵌 Zig 工具链，未压缩 126/119/168 MB。本地上传到
 # uploads.github.com 的链路很不稳定（大文件常被 RST 或触发「60 秒无数据」超时），
@@ -27,6 +30,10 @@ on:
         default: false
       keep_raw:
         description: '额外保留未压缩产物（默认只留 .xz）'
+        type: boolean
+        default: false
+      with_win7:
+        description: '同时构建 Win7 SP1 兼容版（默认不发，明确要 Win7 才勾）'
         type: boolean
         default: false
 
@@ -63,7 +70,10 @@ jobs:
       # Windows 7 兼容版：用打了 go-win7 补丁的 SDK 编译。
       # SDK 需要现场 make.bash（约 3~5 分钟），放在 $RUNNER_TEMP 下不污染仓库。
       # 失败不阻断整体发布：Win7 版缺失时下面的循环会跳过它。
-      - name: 构建 Windows 7 兼容产物（补丁 SDK）
+      # 默认跳过：Win7 版按需构建（workflow_dispatch 勾 with_win7 才跑），
+      # 常规发版不带它，省掉现场编译 SDK 的 3~5 分钟。
+      - name: 构建 Windows 7 兼容产物（补丁 SDK，按需）
+        if: ${{ inputs.with_win7 }}
         continue-on-error: true
         env:
           GOWIN7ROOT: ${{ runner.temp }}/gowin7/go

@@ -316,9 +316,12 @@ git push github vX.Y.Z
 
 ```bash
 make build      # 默认 strip，不嵌 Zig
-make release    # strip + 多平台发布构建（各内嵌对应 Zig）
+make release    # strip + 多平台发布构建（各内嵌对应 Zig；linux-amd64 + windows-amd64）
+make icon       # 重生成 Windows exe 图标 + DPI 清单（docs/logo.svg → logo.ico → rsrc .syso）
 ./mizar --help
 ```
+
+> Win7 SP1 兼容版只在明确要求时构建：`make release-windows-win7`（或 `make release-windows-both`）。常规 `make release` 与 tag 触发的 GitHub Actions 都**不出** Win7 产物（Actions 手动 `workflow_dispatch` 勾 `with_win7` 才编）。
 
 ---
 
@@ -329,7 +332,7 @@ make release    # strip + 多平台发布构建（各内嵌对应 Zig）
 - **一包一架构**：发版前用 `scripts/zigdist-select.sh <平台>` 重排 `internal/zigboot/zigdist/`，每个二进制只带自己那份归档；本地 `make build` 默认不嵌 Zig
 - **目标侧命令**：`/zig` 状态、`/zig init` 原子释放到 `~/.cache/mizar/zig/<平台>/`（`MIZAR_ZIG_CACHE` 可改，`-f` 强制）、`/zig path`、`/zig clean`、`/zig new-mcp ./myserver` 生成 MCP server 骨架
 - **发版侧命令**：`make zig-fetch` / `make zig-embed` / `make zig-clean`，或 `scripts/fetch-zig.sh --arch x86_64-linux|aarch64-linux|x86_64-windows`（32 路并发分片下载）
-- **Windows 两份产物**：Win7 SP1（`mizar-win7.exe`）与 Win8.1/10/11（`mizar-windows-amd64.exe`），业务代码一致，仅编译器不同；`-version` 与日志会显示构建标识
+- **Windows 产物**：Win8.1/10/11（`mizar-windows-amd64.exe`，官方 SDK）是常规发布产物；Win7 SP1 兼容版（`mizar-win7.exe`，go-win7 补丁 SDK）业务代码一致、仅编译器不同，**按需构建**（`make release-windows-win7`，或 Actions 手动跑时勾 `with_win7`），常规发版不带它；`-version` 与日志会显示构建标识
 
 完整说明见 [docs/zig-plugin-forms.md](docs/zig-plugin-forms.md)。
 
