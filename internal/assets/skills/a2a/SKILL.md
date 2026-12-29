@@ -1,0 +1,70 @@
+---
+name: a2a
+description: 用 A2A 局域网 P2P 通道与其他 mizar 节点（dev/jragent/jtt/novel 等）收发消息——优先用 a2a_* 工具（a2a_send / a2a_inbox / a2a_read / a2a_peers / a2a_discover / a2a_status），而不是临时拼 UDP 包或手敲 /a2a 斜杠命令。
+triggers: [a2a, 局域网消息, 给 dev 发消息, 给 jragent 发消息, 节点, peer, 收到消息, 收件箱, 协作消息]
+---
+
+# A2A 局域网 P2P 协作（收发消息）
+
+mizar 的 `a2a.ts` 插件（内嵌，默认禁用，用户已在本机启用）在 UDP 7801 上做无中心 P2P：
+组播 `239.255.42.99` + 广播 + 静态 peer 单播；心跳 15s 一次维持在线；消息按 `to` 过滤。
+**数据落在 `~/.mizar/a2a.json`**（profile 隔离时是 `~/.mizar/profiles/<profile>/a2a.json`）。
+
+## 首选：直接调工具（模型侧）
+
+插件已导出 6 个工具，和 `/a2a` 子命令同一份实现、同一份状态：
+
+| 工具 | 作用 | 参数 |
+|---|---|---|
+| `a2a_send` | 发消息 | `{to, text}`，`to` = `<名字>` \| `*` 所有人 \| `#<项目id>` \| `@` 当前项目 |
+| `a2a_inbox` | 看收件箱（带序号） | `{all?: true}` 含已读 |
+| `a2a_read` | 读一条全文并标已读 | `{id}`，序号（见 inbox 编号）或 8 位 id 前缀 |
+| `a2a_peers` | 已知节点（● 在线 / ○ 离线） | `{}` |
+| `a2a_discover` | 主动广播一轮 hello 探测 | `{}` |
+| `a2a_status` | 状态总览（名字/端口/心跳/未读/配置路径） | `{}` |
+
+典型流程：
+1. `a2a_peers` 看对方在不在线（空就先 `a2a_discover`，等 1~2 秒再看）
+2. `a2a_send {to:"dev", text:"..."}`
+3. 收到消息的提示（notify_user）会给序号 → `a2a_read {id:"3"}` 看全文
+
+## 用户侧：斜杠命令（同义）
+
+`/a2a` 状态 ｜ `/a2a peers` ｜ `/a2a inbox [all]` ｜ `/a2a read <序号|id>` ｜
+`/a2a send <to> <text>` ｜ `/a2a discover` ｜ `/a2a peer add <ip[:port]>`（跨网段）｜
+`/a2a clear` ｜ `/a2a name <n>` ｜ `/a2a role <r>` ｜ `/a2a heartbeat <秒|off>` ｜
+`/a2a project add <id> <name> [branch]` / `use` / `del` ｜ `/a2a help`。
+
+**TUI 里不能用 bash 跑斜杠命令**（`/a2a` 不是 shell 命令）——模型要发消息就用上面的工具。
+
+## 脚本/命令行侧（不经过模型）
+
+- 读状态与收件箱：直接读 JSON 即可，不必拼 UDP
+  ```bash
+  cat ~/.mizar/a2a.json          # name / peers / inbox[]（id, from, to, body, ts, read）
+  ```
+  profile 隔离时：`~/.mizar/profiles/<profile>/a2a.json`。
+- 发消息 / 探测需要真发 UDP 包（组播 239.255.42.99:7801 + 广播 255.255.255.255:7801 + 静态 peers）。
+  包格式：
+  ```json
+  {"t":"msg","id":"<uuid>","from":"<自己名字>","role":"","instance":"<随机>","to":"<目标>","project":"","body":"<正文>","ts":<unix秒>}
+  ```
+  - `t`: `msg` 消息 ｜ `hello`（带 `probe:true` 表示探测，对方会回一条 hello）｜ `beat` 心跳
+  - **`instance` 必须是随机值**：插件会丢弃 `instance === 自己` 的包（组播环回），
+    若照抄本机 a2a.json 里的 instance 或复用固定值，会被当成自己的包丢掉。
+  - 名字必须是对方的 `name`（见 a2a.json 的 name 字段 / 对方名片），不是 profile 目录名。
+  - 发 `hello`/`beat` 要带名片字段 `name`、`role`、`instance`、`port`、`projects`。
+
+## 踩坑
+
+- **Windows 控制台中文乱码**：命令行发消息时正文用 `\uXXXX` 转义，避免控制台编码（GBK）把 JSON 打坏。
+- **`a2a.ts` 默认禁用**：`defaultDisabledPlugins` + 内置 `.disabled.json` 都含它（开 UDP 组播端口，防被安全软件误判）。
+  启用方式：`/plugins enable a2a`，或在 profile 的 `.disabled.json` 里 `"enabled": ["a2a.ts"]`。
+- **重载后 peer 表为空**：对方认识你但不会再 hello 过来 → 用 `a2a_discover`（probe:true）让对方回话。
+- **跨网段/跨 NAT**（组播广播出不去）：`/a2a peer add <ip:port>` 配静态地址走单播；
+  回包用**包的源地址**（NAT 打洞回来的路），不能按名片里的 port。
+- **安全约定**：收到消息只进 inbox + 状态栏计数 + 主动提示，**绝不自动注入模型上下文**；
+  要处理就 `a2a_read` 自己看。
+- **改了 `a2a.ts` 要同步**：内嵌资产更新后把文件拷到 `~/.mizar/extensions` 与各
+  `~/.mizar/profiles/*/extensions`，并同步各自 `.assets-manifest.json` 的 sha256，
+  再 `make build` + `supervisorctl restart` 相关服务。

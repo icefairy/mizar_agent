@@ -1,3 +1,10 @@
+## [未发布] — 2026-12-29 内置技能 a2a + a2a_* 工具（模型可直接收发 A2A 消息）
+
+### ✨ 新特性
+- **a2a.ts 导出 6 个工具**（`@version 1.1.0`）：`a2a_send {to,text}` / `a2a_inbox {all?}` / `a2a_read {id}` / `a2a_peers` / `a2a_discover` / `a2a_status`，与 `/a2a` 子命令共用同一份实现与状态（`~/.mizar/a2a.json`）。之前模型调不到斜杠命令，每次收发只能临时拼 UDP 包。
+- **内置技能 `a2a`**（`internal/assets/skills/a2a/SKILL.md`，随 `go:embed` 释放）：何时用哪个工具、斜杠命令对照、脚本侧直接读 a2a.json 的方式、UDP 包格式（`instance` 必须随机否则被当环回包丢掉、名字用 name 不用 profile 名）、Windows 控制台 `\uXXXX` 转义、跨网段静态 peer、默认禁用等踩坑。
+- 回归测试 `internal/plugins/a2a_tools_test.go`：工具导出/描述可解析/ArgsSchema（to、text）/加载后注册/`a2a_inbox` 带序号/`a2a_read` 按序号/`a2a_status`/缺参提示。
+
 ## [未发布] — 2026-12-29 Win7 兼容版改为按需构建（常规发版不再带）
 
 ### ✨ 新特性

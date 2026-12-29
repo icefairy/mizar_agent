@@ -1,4 +1,4 @@
-// @version 1.0.0
+// @version 1.1.0
 /**
  * A2A —— 局域网 P2P 智能体协作（自发现 + 消息 + 状态栏）
  *
@@ -854,4 +854,83 @@ export function command_a2a(args: string): string {
   if (sub === "clear") return cmdClear(s);
   if (sub === "help" || sub === "-h" || sub === "--help") return cmdHelp();
   return "未知子命令: " + sub + "\n" + cmdHelp();
+}
+
+// ── 工具（给模型直接调用，等价于 /a2a 子命令） ────────────────
+//
+// 为什么要有工具：斜杠命令（/a2a ...）只能用户自己敲，模型调不到；
+// 没有工具时每次收发都得临时拼 UDP 包。这里把收发动作包装成工具，
+// 模型直接 a2a_send / a2a_inbox / a2a_read 即可（走同一份 state 与协议）。
+
+function parseToolArgs(args: string): any {
+  let raw: any = {};
+  try { raw = JSON.parse(args || "{}"); } catch (e) { raw = {}; }
+  if (raw && raw.args) {
+    try { return typeof raw.args === "string" ? JSON.parse(raw.args) : raw.args; } catch (e) { return {}; }
+  }
+  return raw || {};
+}
+
+/**
+ * 通过 A2A 局域网通道给其他 mizar 节点发消息（等价 /a2a send）。
+ * 何时用：需要通知同网段或已配静态地址的同事 agent（如 dev、jragent）时。
+ * 参数: {to: string 目标 <名字>|*|#项目id|@, text: string 消息正文}
+ */
+export function tool_a2a_send(args: string): string {
+  const p = parseToolArgs(args);
+  const to = String(p.to || "").trim();
+  const text = String(p.text || p.body || p.message || "").trim();
+  if (!to) return "❌ 需要 to（<名字> | * 所有人 | #<项目id> | @ 当前项目）";
+  if (!text) return "❌ 需要 text（消息正文）";
+  return cmdSend(loadState(), to + " " + text);
+}
+
+/**
+ * 查看 A2A 收件箱（等价 /a2a inbox）。
+ * 何时用：想知道有没有人发消息过来时；序号可用于 a2a_read。
+ * 参数: {all?: boolean 是否包含已读}
+ */
+export function tool_a2a_inbox(args: string): string {
+  const p = parseToolArgs(args);
+  return cmdInbox(loadState(), p.all ? "all" : "");
+}
+
+/**
+ * 读一条 A2A 消息全文并标记已读（等价 /a2a read）。
+ * 何时用：a2a_inbox 看到有未读、需要看正文时。
+ * 参数: {id: string 序号或 8 位 id 前缀}
+ */
+export function tool_a2a_read(args: string): string {
+  const p = parseToolArgs(args);
+  const key = String(p.id || p.seq || p.n || "").trim();
+  if (!key) return "❌ 需要 id（序号见 a2a_inbox，或 8 位 id 前缀）";
+  return cmdRead(loadState(), key);
+}
+
+/**
+ * 列出 A2A 已知节点（在线/离线、角色、项目、地址）（等价 /a2a peers）。
+ * 何时用：发消息前先看对方在不在线。
+ * 参数: {}
+ */
+export function tool_a2a_peers(args: string): string {
+  return cmdPeers(loadState());
+}
+
+/**
+ * 主动广播一轮 hello 探测同网段 A2A 节点（等价 /a2a discover）。
+ * 何时用：a2a_peers 为空、或刚改完配置想看谁能收到。
+ * 参数: {}
+ */
+export function tool_a2a_discover(args: string): string {
+  discover();
+  return "已广播一轮 hello（当前已知 " + peerCount() + " 个）。稍等 1~2 秒再看 a2a_peers。";
+}
+
+/**
+ * 查看 A2A 状态总览（名字、监听、心跳、inbox 未读数、配置文件路径）（等价 /a2a）。
+ * 何时用：排查收发不通、确认自己是哪个名字/端口时。
+ * 参数: {}
+ */
+export function tool_a2a_status(args: string): string {
+  return cmdStatus(loadState());
 }
