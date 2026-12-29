@@ -702,6 +702,9 @@ function cmdClear(s: A2AState): string {
  * A2A 局域网 P2P 协作（自发现 + 消息 + 状态栏）。用户主动查看，不自动注入模型上下文。
  * 用法: /a2a ｜ /a2a help 查看全部子命令
  * @timeout 30s
+ * @complete peers discover heartbeat inbox read send project name role clear help
+ * @complete project: add use del
+ * @complete heartbeat: off
  */
 export function command_a2a(args: string): string {
   const s = loadState();

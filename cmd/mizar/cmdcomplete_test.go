@@ -9,10 +9,14 @@ package main
 //   4. 非命令输入（绝对路径消息）不插手。
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"mizar/internal/agent"
+	"mizar/internal/engine"
+	"mizar/internal/plugins"
 )
 
 // testCommand 构造带补全器的命令。
@@ -179,5 +183,36 @@ func TestAttachCommandCompleters(t *testing.T) {
 	chat, _ := reg.Get("chat")
 	if chat.ArgComplete != nil {
 		t.Fatalf("未登记补全器的命令不应被改动")
+	}
+}
+
+// 插件命令的 @complete 注解应一路走到 TUI/REPL 共用的 completeCommandToken。
+// 回归背景：/a2a 等插件命令的子命令此前按 Tab 无候选（ArgComplete 只在插件命令
+// 的注册链路里被漏掉，只有内置命令表才有补全器）。
+func TestPluginCommandCompleteFlowsToToken(t *testing.T) {
+	dir := t.TempDir()
+	src := `/**
+ * 演示插件命令。
+ * @complete peers discover heartbeat project
+ * @complete project: add use del
+ */
+export function command_demo(args: string): string { return args; }
+function tool_x(a: string): string { return "x"; }`
+	if err := os.WriteFile(filepath.Join(dir, "demo.ts"), []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	pm := plugins.NewManager(dir, &engine.HostFuncs{Log: func(string) {}})
+	if _, failed := pm.LoadAll(); len(failed) > 0 {
+		t.Fatalf("加载失败: %v", failed)
+	}
+	// 走启动路径的转换（pluginAgentCommands），与实际注册完全同源
+	cmds := pluginAgentCommands(pm)
+	_, cands, _, _ := completeCommandToken("/demo pro", cmds)
+	if got := strings.Join(cands, ","); got != "project" {
+		t.Fatalf("第一层补全错误: %v", cands)
+	}
+	_, cands, _, _ = completeCommandToken("/demo project ", cmds)
+	if got := strings.Join(cands, ","); got != "add,del,use" {
+		t.Fatalf("第二层补全错误（应为 add/use/del 排序后）: %v", cands)
 	}
 }

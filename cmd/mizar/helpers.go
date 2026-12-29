@@ -485,7 +485,7 @@ func buildBashEchoContent(cmd, output string, err error) string {
 	return sb.String()
 }
 
-// pluginAgentCommands 把插件管理器的命令转成 agent.Command（保留超时与 Ack）。
+// pluginAgentCommands 把插件管理器的命令转成 agent.Command（保留超时、Ack 与参数补全）。
 // 三个调用点（启动注册、/plugins 启停、热重载）共用，避免转换时漏字段。
 func pluginAgentCommands(pm *plugins.Manager) []agent.Command {
 	pcs := pm.Commands()
@@ -498,6 +498,7 @@ func pluginAgentCommands(pm *plugins.Manager) []agent.Command {
 			Run:         c.Run,
 			Timeout:     c.Timeout,
 			Ack:         c.Ack,
+			ArgComplete: c.ArgComplete,
 		})
 	}
 	return out

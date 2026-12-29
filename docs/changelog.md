@@ -1,5 +1,12 @@
 ## [未发布] — 2026-12-29 Win7 兼容版改为按需构建（常规发版不再带）
 
+### 🐛 修复
+- **插件命令（如 `/a2a`）的子命令不支持 Tab 补全**：`agent.Command.ArgComplete` 此前只在内置命令补全表（`cmd/mizar/cmdcomplete.go`）里挂过，插件命令的注册链路 `plugins.Command → pluginAgentCommands → agent.Command` 根本没有这个字段，按 Tab 只能回退显示命令描述。
+  - `plugins.Command` 新增 `ArgComplete`，由命令注释里的 **`@complete`** 注解静态声明候选（与既有 `@timeout`/`@ack` 同一套 `parseCmdMeta` 解析）：`@complete peers discover inbox` 声明第一层候选；`@complete project: add use del` 声明「已输入 project 后」的下一层候选。可写多行累加。
+  - 三个转换点（`pluginAgentCommands`、`agent.New` 内的插件命令注册、热重载）都透传 `ArgComplete`，热重载不丢候选；编译期/运行期都零 JS 调用开销。
+  - `internal/assets/extensions/a2a.ts` 的 `command_a2a` 补上 `@complete` 声明（peers/discover/heartbeat/inbox/read/send/project/name/role/clear/help，project 下 add/use/del，heartbeat 下 off）。
+  - 测试：`internal/plugins/cmdcomplete_test.go`（注解解析 + 内置 a2a 资产守卫）。
+
 ### 🔧 发布流程
 - **常规发版不再构建 Win7 SP1 兼容版**：`mizar-win7.exe` 需要现场 `make.bash` 一遍打过 go-win7 补丁的 SDK（3~5 分钟），而绝大多数发版用不上。命令保留，只在明确要求时跑：
   - 本地：`make release-windows-win7`（或 `make release-windows-both`）；
