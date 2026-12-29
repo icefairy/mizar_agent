@@ -1214,6 +1214,11 @@ func main() {
 		// UISetStatus：插件写状态栏命名段（status_bar(key, text)）。
 		// TUI 第一行与 WebUI 状态栏共用 internal/uistatus 注册表。
 		UISetStatus: uistatus.Set,
+		// UINotify：插件主动给用户推一条提示（notify_user(text)）。
+		// 走既有 uiNotices 扇出：TUI 状态栏 toast / WebUI notice / IM 网关主渠道。
+		// 接收者在各运行模式启动时才注册，所以这里是函数值（运行期解析），
+		// 不是启动时的快照。
+		UINotify: emitUINotice,
 		// DBQuery：内置数据库查询（sqlite3/mysql/postgres），插件 db_query() 直达
 		DBQuery: engine.DBQueryFn,
 		// DBExecBatch：事务批量执行，插件 db_exec_batch() 直达（连接池复用）

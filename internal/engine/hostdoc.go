@@ -173,6 +173,12 @@ POSIX 路径拼接，自动处理分隔符。变参。
 示例: ws_emit("plugin_update", json_encode({v: 1}))`},
 
 	// ---- 状态栏 ----
+	{Name: "notify_user", Brief: "主动给用户推一条提示（toast/网关）", Full: `notify_user(text) -> void
+主动给用户推一条轻提示：TUI 状态栏 toast（约 8 秒）/ WebUI notice / IM 网关主渠道
+（飞书，配了 home_channel 时）都会收到。
+用于「插件收到外部消息，必须让用户知道」这类事（与 status_bar 的常驻段互补）。
+**不要**用它把外部内容塞进模型上下文——提示只是提醒，内容仍要用户主动查看。
+示例: notify_user("📨 A2A 消息 1a2b3c4d 来自 alice → /a2a read 1a2b3c4d")`},
 	{Name: "status_bar", Brief: "写状态栏命名段（如 peer 3 msg 2）", Full: `status_bar(key, text) -> bool
 在状态栏写一个「命名段」：TUI 第一行（项目行）末尾 + WebUI 状态栏都会显示。
 key 是段的标识（同名覆盖），text 为空串 = 删除该段。返回是否真的变了（变了才重绘）。

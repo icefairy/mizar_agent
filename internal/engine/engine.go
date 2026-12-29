@@ -86,6 +86,11 @@ type HostFuncs struct {
 	// 返回是否发生了变化。TUI 第一行与 WebUI 状态栏共用同一份注册表（internal/uistatus）。
 	// nil 时不注册 status_bar。
 	UISetStatus func(key, text string) bool
+	// UINotify 主动给用户推一条提示（notify_user(text)）：TUI 状态栏 toast /
+	// WebUI notice / IM 网关主渠道（飞书）都会收到。用于「插件收到外部消息，
+	// 提醒用户来看」这类必须让用户知道的事（与 status_bar 常驻段互补）。
+	// nil 时不注册 notify_user。
+	UINotify func(text string)
 	// WSClient 插件 WS 客户端桥（连外部 WS 服务，如飞书长连接）。
 	WSClient *WSClientBridge
 	// DBQuery 内置数据库查询：db_query(driver, dsn, sql) -> JSON。
@@ -302,6 +307,9 @@ func (e *Engine) registerHostFuncs() error {
 	}
 	if h.UISetStatus != nil {
 		reg("status_bar", h.UISetStatus)
+	}
+	if h.UINotify != nil {
+		reg("notify_user", h.UINotify)
 	}
 	if h.DBQuery != nil {
 		guarded("db_query", h.DBQuery)

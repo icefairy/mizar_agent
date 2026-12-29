@@ -1,0 +1,616 @@
+// @version 1.0.0
+/**
+ * A2A —— 局域网 P2P 智能体协作（自发现 + 消息 + 状态栏）
+ *
+ * 无中心：每个 mizar 实例监听 UDP 7801（组播 239.255.42.99 + 广播 255.255.255.255）。
+ * 发现是「一次性」的：启动时广播一轮 hello，之后不再周期探测；
+ * 想重新探测就手动 /a2a discover。消息走同一通道，按 to 过滤。
+ *
+ * 安全约定：**收到消息只进 inbox + 状态栏计数 + 主动提示用户（notify_user），
+ * 绝不自动注入模型上下文**。用户必须主动 /a2a read <id> 查看，自己决定怎么处理。
+ *
+ * 身份：name（用户可改，默认 profile 名）+ role + 项目列表（用户自定义 id）。
+ * 项目不依赖文件夹名 —— 同一个项目在不同人机器上的目录不同，靠 id 对齐。
+ *
+ * 命令：
+ *   /a2a                        状态总览
+ *   /a2a peers                  列出 peer（不按项目限制）
+ *   /a2a inbox                  收件箱
+ *   /a2a read <id>              看一条消息（标已读）
+ *   /a2a send <to> <text>       发消息  to: <name> | * | #<项目id> | @
+ *   /a2a project [add|use|del]  项目管理
+ *   /a2a name <name>            改名字
+ *   /a2a role <role>            改角色
+ *   /a2a clear                  清空收件箱
+ */
+
+const DEFAULT_PORT = 7801;
+const DEFAULT_GROUP = "239.255.42.99";
+const PEER_FORGET_SEC = 180; // 超过这个时间没再见到 hello → 从表里删掉（在收到新 hello 时顺带清理）
+const MAX_INBOX = 200;
+const MAX_SEEN = 500;
+
+interface Project {
+  id: string;
+  name: string;
+  branch?: string;
+}
+
+interface PeerInfo {
+  name: string;
+  role: string;
+  projects: Project[];
+  instance: string;
+  addr: string;
+  seen: number; // unix 秒
+}
+
+interface Msg {
+  id: string;
+  from: string;
+  fromRole: string;
+  to: string;
+  project: string;
+  body: string;
+  ts: number;
+  read: boolean;
+}
+
+interface A2AState {
+  name: string;
+  role: string;
+  port: number;
+  group: string;
+  secret: string;
+  projects: Project[];
+  current: string;
+  inbox: Msg[];
+}
+
+// ── 路径 ──────────────────────────────────────
+
+function mizarDir(): string {
+  let h = "";
+  try { h = env("MIZAR_HOME") || env("HOME") || env("USERPROFILE") || ""; } catch (e) { /* ignore */ }
+  const home = (h || ".").replace(/\/+$/, "");
+  let prof = "";
+  try { prof = env("MIZAR_PROFILE") || ""; } catch (e) { prof = ""; }
+  prof = prof.replace(/[^A-Za-z0-9._-]/g, "");
+  return prof && prof !== "." && prof !== ".."
+    ? home + "/.mizar/profiles/" + prof
+    : home + "/.mizar";
+}
+
+function statePath(): string {
+  return mizarDir() + "/a2a.json";
+}
+
+// ── 状态（进程内缓存 + 落盘） ──────────────────
+
+let st: A2AState | null = null;
+
+function loadState(): A2AState {
+  if (st) return st;
+  let raw = "";
+  try { raw = fs_read(statePath()); } catch (e) { /* 首次没有文件 */ }
+  let o: any = {};
+  if (raw) { try { o = JSON.parse(raw); } catch (e) { o = {}; } }
+  let prof = "";
+  try { prof = env("MIZAR_PROFILE") || ""; } catch (e) { prof = ""; }
+  const port = Number(o.port);
+  st = {
+    name: String(o.name || prof || "default"),
+    role: String(o.role || ""),
+    port: port > 0 ? port : DEFAULT_PORT,
+    group: String(o.group || DEFAULT_GROUP),
+    secret: String(o.secret || ""),
+    projects: Array.isArray(o.projects) ? o.projects : [],
+    current: String(o.current || ""),
+    inbox: Array.isArray(o.inbox) ? o.inbox : [],
+  };
+  return st;
+}
+
+function saveState(): void {
+  if (!st) return;
+  try {
+    fs_write(statePath(), JSON.stringify(st, null, 2) + "\n");
+  } catch (e) {
+    try { log("a2a saveState: " + e); } catch (e2) { /* ignore */ }
+  }
+}
+
+// ── 运行时（不落盘） ──────────────────────────
+
+let udpSock = "";
+let myInstance = "";
+const peers: Record<string, PeerInfo> = {};
+const seen: Record<string, number> = {};
+let seenOrder: string[] = [];
+
+function seenId(id: string): boolean {
+  if (seen[id]) return true;
+  seen[id] = time_unix();
+  seenOrder.push(id);
+  while (seenOrder.length > MAX_SEEN) {
+    const old = seenOrder.shift();
+    if (old) delete seen[old];
+  }
+  return false;
+}
+
+// ── 状态栏 ────────────────────────────────────
+
+function peerCount(): number {
+  return Object.keys(peers).length;
+}
+
+function unreadCount(): number {
+  const s = loadState();
+  let n = 0;
+  for (let i = 0; i < s.inbox.length; i++) {
+    if (!s.inbox[i].read) n++;
+  }
+  return n;
+}
+
+function updateStatusBar(): void {
+  const text = "peer " + peerCount() + " msg " + unreadCount();
+  try { status_bar("a2a", text); } catch (e) { /* status_bar 不可用时忽略 */ }
+}
+
+// ── 广播 / 发现 ────────────────────────────────
+
+function myCard(): any {
+  const s = loadState();
+  const projs: any[] = [];
+  for (let i = 0; i < s.projects.length; i++) {
+    projs.push({ id: s.projects[i].id, name: s.projects[i].name });
+  }
+  return {
+    name: s.name,
+    role: s.role,
+    instance: myInstance,
+    projects: projs,
+    ts: time_unix(),
+  };
+}
+
+function sendUDP(addr: string, data: string): void {
+  if (!udpSock) return;
+  try { udp_send(udpSock, addr, data); } catch (e) { /* ignore */ }
+}
+
+// broadcastHello(probe=true) 广播一次 hello。
+// probe=true 表示「我在探测，收到请回我一条 hello」（启动 / /a2a discover 用）。
+// 对方收到 probe 会回一条 probe=false 的 hello —— 只回一次，不会互相刷。
+function broadcastHello(probe: boolean): void {
+  const s = loadState();
+  const pkt = Object.assign({ t: "hello", id: uuid(), probe: probe }, myCard());
+  const data = JSON.stringify(pkt);
+  sendUDP(s.group + ":" + s.port, data);
+  sendUDP("255.255.255.255:" + s.port, data);
+}
+
+function toMatches(to: string, s: A2AState): boolean {
+  if (to === "*") return true;
+  if (to === s.name) return true;
+  if (to.charAt(0) === "#") {
+    const pid = to.slice(1);
+    for (let i = 0; i < s.projects.length; i++) {
+      if (s.projects[i].id === pid) return true;
+    }
+    return false;
+  }
+  return false;
+}
+
+function handleHello(p: any): void {
+  const name = String(p.name || "");
+  const s = loadState();
+  if (!name || name === s.name) return;
+  const isNew = !peers[name];
+  const projs: Project[] = [];
+  if (Array.isArray(p.projects)) {
+    for (let i = 0; i < p.projects.length; i++) {
+      const x = p.projects[i] || {};
+      if (x.id) projs.push({ id: String(x.id), name: String(x.name || "") });
+    }
+  }
+  peers[name] = {
+    name: name,
+    role: String(p.role || ""),
+    projects: projs,
+    instance: String(p.instance || ""),
+    addr: "",
+    seen: time_unix(),
+  };
+  if (isNew) {
+    try { log("a2a: 新 peer " + name + " (" + peers[name].role + ")"); } catch (e) { /* ignore */ }
+    // 新 peer 第一次见 → 立刻广播一次自己的 hello，让对方也马上知道我们（只回一次，收敛）
+    broadcastHello(false);
+  }
+  // 对方在探测（启动 / /a2a discover）→ 回一条 hello，让对方也拿到我们的名片。
+  // 不设这个「回话」，重载后 peer 表为空时对方已经认识我们、不会再 hello 过来。
+  if (p.probe === true) {
+    broadcastHello(false);
+  }
+  updateStatusBar();
+}
+
+function handleMsg(p: any): void {
+  const id = String(p.id || "");
+  if (!id) return;
+  if (seenId(id)) return;
+  const s = loadState();
+  const to = String(p.to || "");
+  if (!toMatches(to, s)) return;
+  const m: Msg = {
+    id: id,
+    from: String(p.from || ""),
+    fromRole: String(p.role || ""),
+    to: to,
+    project: String(p.project || ""),
+    body: String(p.body || ""),
+    ts: Number(p.ts) || time_unix(),
+    read: false,
+  };
+  s.inbox.push(m);
+  while (s.inbox.length > MAX_INBOX) s.inbox.shift();
+  saveState();
+  updateStatusBar();
+  // 主动提示用户（TUI toast / WebUI notice / IM 网关主渠道都会收到）。
+  // 只提示「有新消息 + 怎么查看」，绝不把消息正文塞进模型上下文 —— 要不要
+  // 处理由用户自己 /a2a read 之后决定。
+  try {
+    const brief = m.body.length > 40 ? m.body.slice(0, 40) + "…" : m.body;
+    notify_user("📨 A2A 消息 " + m.id.slice(0, 8) + " 来自 " + m.from +
+      "（" + ago(m.ts) + "）：" + brief.replace(/\n/g, " ") +
+      "  → /a2a read " + m.id.slice(0, 8));
+  } catch (e) { /* notify_user 不可用时静默 */ }
+  try { log("a2a: 收到消息 " + id.slice(0, 8) + " 来自 " + m.from + " → " + to); } catch (e) { /* ignore */ }
+}
+
+function onPacket(data: string, _fromAddr: string): void {
+  let p: any;
+  try { p = JSON.parse(data); } catch (e) { return; }
+  if (!p || typeof p !== "object") return;
+  if (p.instance === myInstance) return; // 自己发的包（组播环回）
+  const t = String(p.t || "");
+  if (t === "hello") { handleHello(p); return; }
+  if (t === "msg") { handleMsg(p); return; }
+}
+
+// prunePeers 清理太久没见到的 peer（不跑定时器，收到 hello 时顺带调一次）。
+function prunePeers(): void {
+  const now = time_unix();
+  const keys = Object.keys(peers);
+  for (let i = 0; i < keys.length; i++) {
+    if (now - peers[keys[i]].seen > PEER_FORGET_SEC) {
+      delete peers[keys[i]];
+    }
+  }
+}
+
+// discover 主动探测一轮：广播一次 hello，同网段节点收到后会回 hello。
+function discover(): void {
+  prunePeers();
+  broadcastHello(true);
+}
+
+// ── 生命周期 ──────────────────────────────────
+
+export function plugin_init(): void {
+  const s = loadState();
+  myInstance = uuid();
+  try {
+    udpSock = udp_listen(s.group + ":" + s.port, onPacket);
+  } catch (e) {
+    try { log("a2a: udp_listen 失败: " + e); } catch (e2) { /* ignore */ }
+  }
+  broadcastHello(true); // 启动探测一轮（不周期执行：避免被安全软件当扫描行为）
+  updateStatusBar();
+  try {
+    log("a2a 已启动: " + s.name + " @" + s.group + ":" + s.port);
+  } catch (e) { /* ignore */ }
+}
+
+export function plugin_cleanup(): void {
+  if (udpSock) {
+    try { udp_close(udpSock); } catch (e) { /* ignore */ }
+    udpSock = "";
+  }
+  try { status_bar("a2a", ""); } catch (e) { /* ignore */ }
+}
+
+// ── 辅助 ──────────────────────────────────────
+
+function ago(ts: number): string {
+  const d = time_unix() - ts;
+  if (d < 0) return "刚刚";
+  if (d < 60) return d + " 秒前";
+  if (d < 3600) return Math.floor(d / 60) + " 分钟前";
+  if (d < 86400) return Math.floor(d / 3600) + " 小时前";
+  return Math.floor(d / 86400) + " 天前";
+}
+
+function projLabel(projs: Project[]): string {
+  if (!projs || projs.length === 0) return "—";
+  const out: string[] = [];
+  for (let i = 0; i < projs.length; i++) {
+    out.push(projs[i].id + (projs[i].name ? "(" + projs[i].name + ")" : ""));
+  }
+  return out.join(", ");
+}
+
+// ── 命令实现 ──────────────────────────────────
+
+function cmdHelp(): string {
+  return [
+    "A2A 局域网 P2P 协作（/a2a）",
+    "  /a2a                          状态总览",
+    "  /a2a peers                    列出 peer（不按项目限制）",
+    "  /a2a discover                 主动探测一轮（广播 hello；启动时已自动探一次）",
+    "  /a2a inbox                    收件箱",
+    "  /a2a read <id>                看一条消息（标已读）",
+    "  /a2a send <to> <text>         发消息",
+    "      to: <名字> | * (所有人) | #<项目id> | @ (当前项目)",
+    "  /a2a project                  列出项目",
+    "  /a2a project add <id> <name> [branch]   添加项目（id 自定义，不依赖目录名）",
+    "  /a2a project use <id>         切换当前项目",
+    "  /a2a project del <id>         删除项目",
+    "  /a2a name <name>              设置本机名字",
+    "  /a2a role <role>              设置角色（如 dev / jragent）",
+    "  /a2a clear                    清空收件箱",
+    "",
+    "安全：收到消息只进 inbox + 状态栏计数 + 主动提示（toast/网关），不注入模型上下文。",
+    "      想看就用 /a2a read <id>，自己决定要不要交给 agent。",
+  ].join("\n");
+}
+
+function cmdStatus(s: A2AState): string {
+  const lines: string[] = [];
+  lines.push("A2A 状态");
+  lines.push("  我: " + s.name + (s.role ? " (" + s.role + ")" : "") +
+    "  instance " + (myInstance ? myInstance.slice(0, 8) : "?"));
+  lines.push("  监听: " + s.group + ":" + s.port + (udpSock ? "" : "  ⚠ 未启动"));
+  let projLine = "  项目: ";
+  if (s.projects.length === 0) {
+    projLine += "（无）— 用 /a2a project add <id> <name> 添加";
+  } else {
+    const ps: string[] = [];
+    for (let i = 0; i < s.projects.length; i++) {
+      const p = s.projects[i];
+      ps.push((p.id === s.current ? "[" : "") + p.id + (p.id === s.current ? "]" : "") +
+        (p.name ? "=" + p.name : ""));
+    }
+    projLine += ps.join("  ");
+  }
+  lines.push(projLine);
+  lines.push("  peers: " + peerCount() + " 已知（/a2a discover 可重新探测一轮）");
+  lines.push("  inbox: " + unreadCount() + " 未读 / " + s.inbox.length + " 条");
+  lines.push("  配置: " + statePath());
+  lines.push("  用法: /a2a help");
+  return lines.join("\n");
+}
+
+function cmdPeers(s: A2AState): string {
+  const keys = Object.keys(peers);
+  if (keys.length === 0) {
+    return "还没有发现任何 peer。\n" +
+      "  试一下 /a2a discover 主动探测一轮（同网段其他 mizar 实例会回 hello）。\n" +
+      "  检查: /a2a 看监听状态；网段是否一致（组播 239.255.42.99）。";
+  }
+  keys.sort();
+  const lines: string[] = ["peers (" + keys.length + " 已知，最后见到时间):"];
+  for (let i = 0; i < keys.length; i++) {
+    const p = peers[keys[i]];
+    lines.push("  " + p.name +
+      (p.role ? " (" + p.role + ")" : "") +
+      "  [" + projLabel(p.projects) + "]" +
+      "  " + ago(p.seen));
+  }
+  lines.push("  /a2a discover 重新探测一轮（广播 hello，同网段节点会回应）");
+  return lines.join("\n");
+}
+
+function cmdInbox(s: A2AState, rest: string): string {
+  const all = rest === "all" || rest === "-a";
+  const lines: string[] = [];
+  let shown = 0;
+  const rows: string[] = [];
+  for (let i = 0; i < s.inbox.length; i++) {
+    const m = s.inbox[i];
+    if (!all && m.read) continue;
+    shown++;
+    const body = m.body.length > 60 ? m.body.slice(0, 60) + "…" : m.body;
+    rows.push("  " + m.id.slice(0, 8) + "  " + m.from + " → " + m.to +
+      (m.read ? "  [已读]" : "  [未读]") +
+      "  " + ago(m.ts) + "\n      " + body.replace(/\n/g, " "));
+  }
+  lines.push("inbox: " + unreadCount() + " 未读 / " + s.inbox.length + " 条" +
+    (all ? "" : "（只列未读，加 all 看全部）"));
+  if (shown === 0) {
+    lines.push("  （空）");
+  } else {
+    lines.push(rows.join("\n"));
+  }
+  lines.push("  /a2a read <id> 看全文；/a2a clear 清空");
+  return lines.join("\n");
+}
+
+function cmdRead(s: A2AState, rest: string): string {
+  const key = (rest || "").trim();
+  if (!key) return "用法: /a2a read <id>（id 用 /a2a inbox 看到的 8 位前缀）";
+  let hit: Msg | null = null;
+  for (let i = 0; i < s.inbox.length; i++) {
+    if (s.inbox[i].id.indexOf(key) === 0) { hit = s.inbox[i]; break; }
+  }
+  if (!hit) return "没找到 id 为 " + key + " 的消息";
+  if (!hit.read) {
+    hit.read = true;
+    saveState();
+    updateStatusBar();
+  }
+  const lines: string[] = [];
+  lines.push("── 消息 " + hit.id.slice(0, 8) + " ──");
+  lines.push("  来自: " + hit.from + (hit.fromRole ? " (" + hit.fromRole + ")" : ""));
+  lines.push("  发送: " + hit.to + (hit.project ? "  项目 " + hit.project : ""));
+  lines.push("  时间: " + ago(hit.ts));
+  lines.push("");
+  lines.push(hit.body);
+  lines.push("");
+  lines.push("（已标为已读。要不要把它交给 agent 由你决定——复制上面内容自己发。）");
+  return lines.join("\n");
+}
+
+function cmdSend(s: A2AState, rest: string): string {
+  const sp = rest.indexOf(" ");
+  if (sp < 0) {
+    return "用法: /a2a send <to> <text>\n  to: <名字> | * (所有人) | #<项目id> | @ (当前项目)";
+  }
+  const to0 = rest.slice(0, sp);
+  const text = rest.slice(sp + 1).trim();
+  if (!text) return "消息内容不能为空";
+  let to = to0;
+  let project = "";
+  if (to === "@") {
+    if (!s.current) return "还没设置当前项目（先 /a2a project use <id>）";
+    to = "#" + s.current;
+    project = s.current;
+  } else if (to.charAt(0) === "#") {
+    project = to.slice(1);
+  }
+  if (!udpSock) return "A2A 未启动（UDP 监听失败，看 /a2a 状态）";
+  const pkt = {
+    t: "msg",
+    id: uuid(),
+    from: s.name,
+    role: s.role,
+    instance: myInstance,
+    to: to,
+    project: project,
+    body: text,
+    ts: time_unix(),
+  };
+  const data = JSON.stringify(pkt);
+  let sent = 0;
+  try { udp_send(udpSock, s.group + ":" + s.port, data); sent++; } catch (e) { /* ignore */ }
+  try { udp_send(udpSock, "255.255.255.255:" + s.port, data); sent++; } catch (e) { /* ignore */ }
+  if (sent === 0) return "发送失败（组播和广播都没发出去）";
+  return "✅ 已发送 → " + to + "（" + text.length + " 字）";
+}
+
+function cmdProject(s: A2AState, rest: string): string {
+  const f = rest.split(/\s+/).filter((x) => x.length > 0);
+  if (f.length === 0) {
+    if (s.projects.length === 0) {
+      return "还没有项目。\n  添加: /a2a project add <id> <name> [branch]\n  例: /a2a project add PA mizar main";
+    }
+    const lines: string[] = ["项目 (" + s.projects.length + "):"];
+    for (let i = 0; i < s.projects.length; i++) {
+      const p = s.projects[i];
+      lines.push("  " + (p.id === s.current ? "* " : "  ") + p.id + "  " + p.name +
+        (p.branch ? "  ⎇ " + p.branch : ""));
+    }
+    lines.push("  * = 当前项目（/a2a send @ ... 发给它）");
+    return lines.join("\n");
+  }
+  const sub = f[0].toLowerCase();
+  if (sub === "add") {
+    if (f.length < 3) return "用法: /a2a project add <id> <name> [branch]";
+    const id = f[1];
+    for (let i = 0; i < s.projects.length; i++) {
+      if (s.projects[i].id === id) return "项目 id 已存在: " + id + "（先 del 或换 id）";
+    }
+    const p: Project = { id: id, name: f[2] };
+    if (f.length > 3) p.branch = f[3];
+    s.projects.push(p);
+    if (!s.current) s.current = id;
+    saveState();
+    return "✅ 已添加项目 " + id + " = " + p.name + (p.branch ? " (" + p.branch + ")" : "") +
+      (s.current === id ? "（已设为当前）" : "");
+  }
+  if (sub === "use") {
+    if (f.length < 2) return "用法: /a2a project use <id>";
+    for (let i = 0; i < s.projects.length; i++) {
+      if (s.projects[i].id === f[1]) {
+        s.current = f[1];
+        saveState();
+        return "✅ 当前项目 → " + f[1] + " (" + s.projects[i].name + ")";
+      }
+    }
+    return "没有这个项目: " + f[1];
+  }
+  if (sub === "del" || sub === "rm") {
+    if (f.length < 2) return "用法: /a2a project del <id>";
+    for (let i = 0; i < s.projects.length; i++) {
+      if (s.projects[i].id === f[1]) {
+        s.projects.splice(i, 1);
+        if (s.current === f[1]) s.current = s.projects.length > 0 ? s.projects[0].id : "";
+        saveState();
+        return "✅ 已删除项目 " + f[1];
+      }
+    }
+    return "没有这个项目: " + f[1];
+  }
+  return "未知子命令: " + sub + "（add | use | del）";
+}
+
+function cmdName(s: A2AState, rest: string): string {
+  const v = rest.trim();
+  if (!v) return "当前名字: " + s.name + "\n用法: /a2a name <新名字>";
+  if (v.length > 32) return "名字太长（最多 32 字）";
+  s.name = v;
+  saveState();
+  broadcastHello(true);
+  return "✅ 名字已设为 " + v + "（已广播）";
+}
+
+function cmdRole(s: A2AState, rest: string): string {
+  const v = rest.trim();
+  if (!v) return "当前角色: " + (s.role || "（未设）") + "\n用法: /a2a role <角色，如 dev>";
+  s.role = v;
+  saveState();
+  broadcastHello(true);
+  return "✅ 角色已设为 " + v;
+}
+
+function cmdClear(s: A2AState): string {
+  const n = s.inbox.length;
+  s.inbox = [];
+  saveState();
+  updateStatusBar();
+  return "✅ 已清空收件箱（" + n + " 条）";
+}
+
+// ── 主命令 ────────────────────────────────────
+
+/**
+ * A2A 局域网 P2P 协作（自发现 + 消息 + 状态栏）。用户主动查看，不自动注入模型上下文。
+ * 用法: /a2a ｜ /a2a help 查看全部子命令
+ * @timeout 30s
+ */
+export function command_a2a(args: string): string {
+  const s = loadState();
+  const raw = (args || "").trim();
+  if (!raw) return cmdStatus(s);
+  const sp = raw.indexOf(" ");
+  const sub = (sp < 0 ? raw : raw.slice(0, sp)).toLowerCase();
+  const rest = sp < 0 ? "" : raw.slice(sp + 1).trim();
+  if (sub === "peers") return cmdPeers(s);
+  if (sub === "discover" || sub === "scan") {
+    discover();
+    return "已广播一轮 hello（同网段 mizar 节点收到后会回 hello）。\n" +
+      "稍等一两秒再 /a2a peers 看结果（当前已知 " + peerCount() + " 个）。";
+  }
+  if (sub === "inbox") return cmdInbox(s, rest);
+  if (sub === "read") return cmdRead(s, rest);
+  if (sub === "send") return cmdSend(s, rest);
+  if (sub === "project") return cmdProject(s, rest);
+  if (sub === "name") return cmdName(s, rest);
+  if (sub === "role") return cmdRole(s, rest);
+  if (sub === "clear") return cmdClear(s);
+  if (sub === "help" || sub === "-h" || sub === "--help") return cmdHelp();
+  return "未知子命令: " + sub + "\n" + cmdHelp();
+}

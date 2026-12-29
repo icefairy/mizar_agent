@@ -696,6 +696,7 @@ func (m *Manager) saveDisabledPlugins() {
 var defaultDisabledPlugins = []string{
 	"memory_hmem.ts",  // 需自建 HMEM 服务；SQLite 版 memory.ts 为默认后端
 	"time_context.ts", // 时间感知：按间隔注入当前时间，默认关闭（注入会扰动 volatile 缓存）
+	"a2a.ts",          // 局域网 P2P 协作：开 UDP 组播端口，默认关闭（避免被安全软件误判为扫描）
 }
 
 // LoadDisabledPlugins 从插件目录的 .disabled.json 读入禁用清单（启动时调用）。

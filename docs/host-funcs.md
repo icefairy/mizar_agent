@@ -36,6 +36,7 @@
 - url_parse(u) — 解析 URL 返回 JSON
 - count_tokens(text) — 估算文本 token 数
 - ws_emit(event, dataJSON) — 向 WS 客户端推送事件
+- notify_user(text) — 主动给用户推一条提示（toast/网关）
 - status_bar(key, text) — 写状态栏命名段（如 peer 3 msg 2）
 - lsp_register_diagnostic(name, fn) — 注册 LSP 诊断提供者
 - lsp_register_completion(name, fn) — 注册 LSP 补全提供者
