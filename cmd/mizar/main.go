@@ -1624,9 +1624,7 @@ func main() {
 	for _, s := range skm.All() {
 		stats.Ensure(s.Name)
 	}
-	for _, f := range skLoaded {
-		log.Printf("技能加载: %s", f)
-	}
+	// 逐条「技能加载: xxx」不再刷屏（列表可用 /skills 查）；失败仍要报。
 	for f, e := range skFailed {
 		log.Printf("技能失败: %s: %v", f, e)
 	}
