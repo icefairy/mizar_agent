@@ -17,6 +17,11 @@ type Engine struct {
 	vm          *goja.Runtime
 	host        *HostFuncs
 	closed      bool
+	// vmMu 保护 goja Runtime 的并发调用：goja 明确 Runtime 非并发安全。
+	// serve/gui 模式下插件管理器是进程级共享的（agentPool 多会话真并发），
+	// 两个会话同时调用同一插件的 tool_*/command_* 会在同一个 Runtime 上
+	// 并发执行 JS——轻则结果串台，重则崩溃/死锁。TUI 单会话没暴露过。
+	vmMu        sync.Mutex
 	callTimeout time.Duration
 	runTimeout  time.Duration
 	// hostBudget 宿主函数调用预算（P3）：防「一次回调里调一万次」这类放大攻击。
@@ -405,7 +410,13 @@ func (e *Engine) registerHostFuncs() error {
 			if !ok {
 				return fmt.Errorf("ws_onmessage: 第二个参数必须是函数")
 			}
-			return wc.OnMessage(id, fn, e.vm)
+			// 回调在 WS 读循环 goroutine 里执行，必须持引擎 VM 锁串行化
+			// （goja Runtime 非并发安全，见 Engine.vmMu）。
+			return wc.OnMessage(id, fn, e.vm, func(invoke func()) {
+				e.vmMu.Lock()
+				defer e.vmMu.Unlock()
+				invoke()
+			})
 		})
 		reg("ws_close", func(id string) error { return wc.Close(id) })
 	}
@@ -452,6 +463,8 @@ func (e *Engine) RunScript(name, src string) (err error) {
 	if e.closed {
 		return fmt.Errorf("engine closed")
 	}
+	e.vmMu.Lock()
+	defer e.vmMu.Unlock()
 	// panic 隔离
 	defer func() {
 		if r := recover(); r != nil {
@@ -468,17 +481,30 @@ func (e *Engine) RunScript(name, src string) (err error) {
 	return nil
 }
 
-// Call 调用 JS 中的函数，args 为参数，返回 Go 值。30s 超时 + panic 隔离。
+// Call 调用 JS 中的函数，args 为参数，返回 Go 值。默认超时 + panic 隔离。
+// 调用超时取 SetCallTimeout 设置的值（命令层可按 @timeout 声明临时抬高，见 CallWithTimeout）。
 func (e *Engine) Call(fn string, args ...any) (res any, err error) {
+	return e.CallWithTimeout(e.callTimeout, fn, args...)
+}
+
+// CallWithTimeout 与 Call 同构，但显式指定本次调用的超时（0=用引擎默认值）。
+// 供命令层把 @timeout 声明（如 /market 的 300s）传导到 goja 中断层——否则
+// 外层给了 300s、内层 30s 就 Interrupt，慢命令照样被掐死。
+func (e *Engine) CallWithTimeout(timeout time.Duration, fn string, args ...any) (res any, err error) {
 	if e.closed {
 		return nil, fmt.Errorf("engine closed")
 	}
+	e.vmMu.Lock()
+	defer e.vmMu.Unlock()
 	defer func() {
 		if r := recover(); r != nil {
 			err = fmt.Errorf("panic in call %s: %v", fn, r)
 		}
 	}()
-	timer := time.AfterFunc(e.callTimeout, func() { e.vm.Interrupt("call timed out") })
+	if timeout <= 0 {
+		timeout = e.callTimeout
+	}
+	timer := time.AfterFunc(timeout, func() { e.vm.Interrupt("call timed out") })
 	defer timer.Stop()
 	f, ok := goja.AssertFunction(e.vm.Get(fn))
 	if !ok {
@@ -501,6 +527,8 @@ func (e *Engine) Has(fn string) bool {
 	if e.closed {
 		return false
 	}
+	e.vmMu.Lock()
+	defer e.vmMu.Unlock()
 	_, ok := goja.AssertFunction(e.vm.Get(fn))
 	return ok
 }
@@ -510,6 +538,8 @@ func (e *Engine) GlobalNames() ([]string, error) {
 	if e.closed {
 		return nil, fmt.Errorf("engine closed")
 	}
+	e.vmMu.Lock()
+	defer e.vmMu.Unlock()
 	val, err := e.vm.RunString("Object.getOwnPropertyNames(globalThis)")
 	if err != nil {
 		return nil, err

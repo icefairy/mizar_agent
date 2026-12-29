@@ -4491,8 +4491,11 @@ exit 2 = 拒绝（stderr 作为原因）；其它非零/超时 = 记日志放行
 				srv.EmitToWS("subagent_progress", fmt.Sprintf(`{"id":%q,"line":%q}`, id, line))
 			})
 		}
-		// 强制重载使 ws_emit 对已加载插件生效
-		pm.ReloadAll()
+		// 强制重载使 ws_emit 对已加载插件生效。
+		// 重载会 Close 旧引擎，必须同步命令注册表（reloadPlugins 同一套路径）：
+		// 否则注册表里的 Run 闭包仍指向已关闭的引擎，/market 这类插件命令
+		// 一调用就报 "engine closed"（Windows GUI 实测复现）。
+		reloadPlugins(pm, a)
 		log.Printf("Server 模式启动: %s (http=%v rpc=%v ws=%v)", *addr, *httpOn, *rpcOn, *wsOn)
 		log.Printf("  OpenAI 兼容:   POST %s/v1/chat/completions", *addr)
 		log.Printf("  JSON-RPC 2.0:   POST %s/rpc (agent.run/steer/abort)", *addr)
