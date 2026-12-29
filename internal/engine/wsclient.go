@@ -81,7 +81,9 @@ func (b *WSClientBridge) Send(id, data string) error {
 }
 
 // OnMessage 注册收消息回调（回调 JS 函数，接收原始文本）。
-func (b *WSClientBridge) OnMessage(id string, cb goja.Callable, vm *goja.Runtime) error {
+// invokeVM 在回调执行期间持有引擎的 VM 互斥锁（goja Runtime 非并发安全：
+// WS 读循环 goroutine 直接调 cb 会与主调用链并发跑在同一 VM 上）。
+func (b *WSClientBridge) OnMessage(id string, cb goja.Callable, vm *goja.Runtime, invokeVM func(func())) error {
 	c, ok := b.get(id)
 	if !ok {
 		return fmt.Errorf("ws_onmessage: conn %s not found", id)
@@ -92,8 +94,14 @@ func (b *WSClientBridge) OnMessage(id string, cb goja.Callable, vm *goja.Runtime
 			if err != nil {
 				return // 连接关闭/出错，结束读循环
 			}
-			// 在 goja 运行时中安全调用回调（收到消息，传原始文本）
-			_, _ = cb(goja.Undefined(), vm.ToValue(string(data)))
+			// 在 goja 运行时中安全调用回调（收到消息，传原始文本）。
+			// invokeVM 为 nil 时（老调用方/测试）退回直接调用。
+			arg := vm.ToValue(string(data))
+			if invokeVM != nil {
+				invokeVM(func() { _, _ = cb(goja.Undefined(), arg) })
+			} else {
+				_, _ = cb(goja.Undefined(), arg)
+			}
 		}
 	}()
 	return nil

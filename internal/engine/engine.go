@@ -410,7 +410,13 @@ func (e *Engine) registerHostFuncs() error {
 			if !ok {
 				return fmt.Errorf("ws_onmessage: 第二个参数必须是函数")
 			}
-			return wc.OnMessage(id, fn, e.vm)
+			// 回调在 WS 读循环 goroutine 里执行，必须持引擎 VM 锁串行化
+			// （goja Runtime 非并发安全，见 Engine.vmMu）。
+			return wc.OnMessage(id, fn, e.vm, func(invoke func()) {
+				e.vmMu.Lock()
+				defer e.vmMu.Unlock()
+				invoke()
+			})
 		})
 		reg("ws_close", func(id string) error { return wc.Close(id) })
 	}
