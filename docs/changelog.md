@@ -11,6 +11,15 @@
 - **WebUI 压缩提示可见性**：压缩开始/退避给出可见提示，提示改为内联系统消息落进对话流（替代易被错过的 toast），notice 事件与落盘消息共享 seq 防刷新后重复渲染。
 - **TUI CPU 优化**：减少空闲与流式重绘；`bash` 拒绝 attach 自身进程的调试命令，防止 ptrace 自锁。
 
+## [未发布] — 2026-12-29 Windows `-mode gui`：原生窗口外壳（WebView2），不再依赖默认浏览器
+
+### ✨ 新特性
+- **`-mode gui`（别名 `desktop` / `window` / `app`，也可写 config 的 `"run_mode": "gui"`）**：Windows 上起本地 Web UI 后不再弹系统默认浏览器，而是用一个原生窗口承载同一套页面。关闭窗口 → 优雅关闭服务并退出；控制台黑框在窗口开起来后自动隐藏（`ShowWindow(GetConsoleWindow(), SW_HIDE)`）。
+  - 选型 `github.com/jchv/go-webview2`：**纯 Go、无 cgo**（`CGO_ENABLED=0` 的静态构建链与 Win7 分支构建都不受影响），`WebView2Loader.dll`（x64 ~134KB）由 `go:embed` 打进二进制；窗口 1280×860、标题「开阳 Mizar」、用户数据目录 `~/.mizar/webview2`（避免落到 Program Files 下不可写）。
+  - 仍然**免登**：窗口打开的是同一个一次性 `/web/login-ticket?ticket=…` 链接；新增 `waitPortReady()` 轮询 dial 等服务真正监听（原来的固定 `sleep 400ms` 在慢机器上会让窗口抢跑、白页 + ticket 失效）。
+  - **回退**：WebView2 不可用（Win7 / 精简系统未装 Runtime）或非 Windows 平台，自动退回默认浏览器打开并打印地址，不阻塞使用。
+  - 改动：`cmd/mizar/runmode.go`（`normalizeRunMode` 识别 gui 及其别名）、`cmd/mizar/gui_windows.go` / `gui_other.go`（新）、`cmd/mizar/main.go`（runMode 分发 + 打开窗口分支 + `waitPortReady`）、`cmd/mizar/runmode_test.go`（gui 用例）。
+
 ## [未发布] — 2026-12-28 Windows TUI 输入法在文本中间插字只剩首字在位
 
 ### 🐛 修复

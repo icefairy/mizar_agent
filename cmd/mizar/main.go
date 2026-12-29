@@ -138,6 +138,24 @@ func hostPort(addr string) string {
 	return addr
 }
 
+// waitPortReady 等本地服务真的监听上再开窗口/浏览器。
+// 之前统一 sleep 400ms 是赌运气：机器慢或端口探测失败时窗口会抢跑，
+// 白页 + ticket 一次性失效（用户只能重开）。改为轮询 dial，超时就当失败返回。
+func waitPortReady(addr string, timeout time.Duration) {
+	deadline := time.Now().Add(timeout)
+	for {
+		c, err := net.DialTimeout("tcp", addr, 200*time.Millisecond)
+		if err == nil {
+			_ = c.Close()
+			return
+		}
+		if time.Now().After(deadline) {
+			return
+		}
+		time.Sleep(120 * time.Millisecond)
+	}
+}
+
 // randPassword 生成 n 位随机密码（Web UI 首次启动用）。
 func randPassword(n int) string {
 	const chars = "abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789"
@@ -759,7 +777,7 @@ func main() {
 
 		// Server 模式（持久运行 daemon）
 		serve  = flag.Bool("serve", false, "启动 Server 模式（Web UI，持久运行）")
-		mode   = flag.String("mode", "", "运行模式: serve(webui) | gateway(IM 网关) | cli(终端交互)；未设置时读 config.run_mode，仍空则 Windows 默认 serve")
+		mode   = flag.String("mode", "", "运行模式: gui(Windows 原生窗口外壳，推荐) | serve(webui，用浏览器打开) | gateway(IM 网关) | cli(终端交互)；未设置时读 config.run_mode，仍空则 Windows 默认 serve")
 		addr   = flag.String("addr", ":3003", "Server 监听地址")
 		token  = flag.String("token", "", "Server Bearer token (空=不认证)")
 		httpOn = flag.Bool("http", true, "Server: 启用 OpenAI 兼容 HTTP")
@@ -1116,10 +1134,12 @@ func main() {
 		cfgRunMode = cfg.RunMode
 	}
 	runMode := effectiveRunMode(*mode, cfgRunMode, runtime.GOOS, *serve, *gwOn)
+	// gui 模式 = serve 模式 + 用原生窗口（而非浏览器）打开 Web UI。
+	guiMode := runMode == "gui" && !*gwScan && !*gwProbe
 	// gw-scan/gw-probe 是网关专属的一次性排障命令，沿用原流程，不被默认 serve 干扰。
 	if !*gwScan && !*gwProbe {
 		switch runMode {
-		case "serve":
+		case "serve", "gui":
 			*serve = true
 			*gwOn = false // 显式 -serve 与 -gateway 冲突时，serve 优先
 		case "gateway":
@@ -4463,14 +4483,39 @@ exit 2 = 拒绝（stderr 作为原因）；其它非零/超时 = 记日志放行
 		// 延迟 400ms 等 srv.Start() 真正开始监听，避免浏览器抢跑连不上。
 		if ticket := srv.NewLoginTicket(); ticket != "" {
 			openURL := "http://" + hostPort(*addr) + "/web/login-ticket?ticket=" + ticket
-			fmt.Printf("   正在打开浏览器: %s\n\n", openURL)
-			go func() {
-				time.Sleep(400 * time.Millisecond)
-				if err := builtins.OpenInBrowser(openURL); err != nil {
-					// 打不开不算失败：地址已打印，用户可手动复制；ticket 过期会自动回登录页。
-					log.Printf("自动打开浏览器失败（请手动访问上面地址）: %v", err)
+			if guiMode {
+				// -mode gui：用原生窗口（Windows: Edge WebView2）承载 Web UI，不碰系统浏览器。
+				// 窗口关闭 = 用户要退出 → 优雅关服务（Start 随即返回 ErrServerClosed，main 结束）。
+				if guiHelp := guiUnsupportedNudge(); guiHelp != "" {
+					log.Printf("%s", guiHelp)
 				}
-			}()
+				fmt.Printf("   正在打开应用窗口（-mode gui），关闭窗口即退出…\n\n")
+				go func() {
+					waitPortReady(hostPort(*addr), 5*time.Second)
+					if err := runGUIWindow(openURL); err != nil {
+						// 打不开窗口不算失败：退回原来的默认浏览器路径，地址也已打印。
+						log.Printf("原生窗口不可用（%v），回退默认浏览器", err)
+						if err := builtins.OpenInBrowser(openURL); err != nil {
+							log.Printf("自动打开浏览器失败（请手动访问上面地址）: %v", err)
+						}
+						return
+					}
+					ctxG, cancelG := ctxpkg.WithTimeout(ctxpkg.Background(), 5*time.Second)
+					defer cancelG()
+					if err := srv.Shutdown(ctxG); err != nil {
+						log.Printf("关闭服务异常: %v", err)
+					}
+				}()
+			} else {
+				fmt.Printf("   正在打开浏览器: %s\n\n", openURL)
+				go func() {
+					time.Sleep(400 * time.Millisecond)
+					if err := builtins.OpenInBrowser(openURL); err != nil {
+						// 打不开不算失败：地址已打印，用户可手动复制；ticket 过期会自动回登录页。
+						log.Printf("自动打开浏览器失败（请手动访问上面地址）: %v", err)
+					}
+				}()
+			}
 		}
 		// 优雅退出（2026-11-15 审计修复）：Server.Shutdown 此前全仓零调用，
 		// 也没有任何信号处理 → Ctrl+C 直接杀进程，会话/DB/插件服务器来不及收尾。

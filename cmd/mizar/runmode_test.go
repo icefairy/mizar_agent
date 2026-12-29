@@ -18,6 +18,13 @@ func TestEffectiveRunMode(t *testing.T) {
 		{"alias cli", "cli", "", "windows", "interactive", false, false},
 		{"canonical cli", "cli", "", "linux", "interactive", false, false},
 		{"unknown mode falls to platform", "bogus", "", "windows", "serve", false, false},
+		// gui：原生窗口外壳（Windows 用 WebView2 承载 Web UI）
+		{"gui mode flag", "gui", "", "windows", "gui", false, false},
+		{"gui alias desktop", "desktop", "", "windows", "gui", false, false},
+		{"gui alias window", "window", "", "linux", "gui", false, false},
+		{"gui from config", "", "gui", "windows", "gui", false, false},
+		{"serve flag wins over gui", "gui", "", "windows", "serve", true, false},
+		{"gateway flag wins over gui", "gui", "gui", "windows", "gateway", false, true},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -34,6 +41,7 @@ func TestNormalizeRunMode(t *testing.T) {
 		"SERVE": "serve", " server ": "serve", "web": "serve", "WebUI": "serve",
 		"GW": "gateway", "Gateway": "gateway",
 		"cli": "interactive", "tui": "interactive", "CLI": "interactive", "terminal": "interactive",
+		"gui": "gui", "GUI": "gui", " desktop ": "gui", "window": "gui", "app": "gui",
 		"": "", "unknown": "",
 	} {
 		if got := normalizeRunMode(in); got != want {

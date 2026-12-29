@@ -151,6 +151,18 @@ mizar -gw-probe    # 自检：凭据 / 机器人身份 / 长连接
 
 ⚠️ 不要和其它机器人框架共用同一个 `app_id`（消息会被随机抢走）。
 
+### 6.6 Windows 原生窗口外壳（`-mode gui`）
+```bash
+mizar -mode gui          # Windows：起本地 Web UI + 原生窗口（不弹默认浏览器）
+mizar -mode gui -addr :3003
+```
+窗口用系统自带的 Edge **WebView2** 承载同一套 Web UI（标题「开阳 Mizar」、1280×860、数据目录 `~/.mizar/webview2`），**免登**（加载一次性 `/web/login-ticket` 链接）；关闭窗口即优雅关闭服务并退出，控制台黑框在窗口开起来后自动隐藏。
+
+- 别名：`desktop` / `window` / `app`；想长期生效写 `~/.mizar/config.json` 的 `"run_mode": "gui"`
+- **回退**：目标机没装 WebView2 Runtime（Win7 / 精简系统）时自动退回默认浏览器打开，并打印地址
+- 原生外壳只 Windows 有；其它平台 `-mode gui` 提示后同样回退浏览器
+- 纯 Go 实现（`github.com/jchv/go-webview2`，内嵌 `WebView2Loader.dll`），**不需要 cgo**，交叉编译链不变
+
 ### 7. 会话记忆
 - 按工作目录自动恢复/创建会话（path-scoped），JSONL 持久化，每条消息带毫秒时间戳
 - 退出时记账到 `~/.mizar/sessions/last-session.json`，`mizar -c` 续接全局最后一次会话

@@ -88,7 +88,8 @@ type Config struct {
 	MCPServers []engine.MCPServerConf `json:"mcp_servers,omitempty"`
 	// Web Web UI 配置（-serve 模式下提供网页界面 + 登录鉴权）。
 	Web *WebConfig `json:"web,omitempty"`
-	// RunMode 启动运行模式：serve（Web UI）| gateway（IM 网关）| interactive（终端交互）。
+	// RunMode 启动运行模式：gui（原生窗口外壳，Windows 用 WebView2 承载 Web UI）|
+	// serve（Web UI，用浏览器打开）| gateway（IM 网关）| interactive（终端交互）。
 	// 未设置时：Windows 默认 serve（双击即用、降低门槛），其它平台默认 interactive（保留终端习惯）。
 	// 命令行 -serve/-gateway/-mode 优先。见 cmd/mizar/main.go 的 effectiveRunMode。
 	RunMode string `json:"run_mode,omitempty"`

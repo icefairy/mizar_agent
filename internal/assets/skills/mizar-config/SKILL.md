@@ -86,7 +86,7 @@ JSON 结构（`Config`），**只有这些键名有效**：
 | `mouse` | bool | TUI 鼠标上报 |
 | `image_read` | bool | 图片作为视觉附件发送（默认 false，需多模态网关） |
 | `user_color` / `ai_color` | string | TUI 配色（默认 white / green） |
-| `run_mode` | string | 启动模式：`serve`（Web UI）｜`gateway`（IM 网关）｜`interactive`（终端 TUI）。**未设置时 Windows 默认 `serve`、其它平台默认 `interactive`**；命令行 `-serve`/`-gateway`/`-mode` 优先。见 §3 |
+| `run_mode` | string | 启动模式：`gui`（Windows 原生窗口外壳，WebView2 承载 Web UI，不弹浏览器）｜`serve`（Web UI）｜`gateway`（IM 网关）｜`interactive`（终端 TUI）。**未设置时 Windows 默认 `serve`、其它平台默认 `interactive`**；命令行 `-serve`/`-gateway`/`-mode` 优先。见 §3 |
 
 ### 注入与记忆
 
@@ -205,7 +205,7 @@ Windows 默认以 `serve` 模式启动（无 `-serve` 也会进 Web UI），并*
 | `-task "..."` | 非交互单次执行 |
 | `-tui=false` | 用经典 readline 而不是 Bubble Tea TUI |
 | `-serve -addr :3005 -token xx` | 起 HTTP/WS/WebUI 服务 |
-| `-mode serve\|gateway\|cli` | 显式指定运行模式；未传时读 `config.run_mode`，仍空则 Windows 默认 `serve`、其它平台进 TUI。别名：`server`/`web`/`webui`、`gw`、`interactive`/`tui`/`terminal`（`cli` 为首选写法） |
+| `-mode gui\|serve\|gateway\|cli` | 显式指定运行模式；未传时读 `config.run_mode`，仍空则 Windows 默认 `serve`、其它平台进 TUI。`gui` = 起 Web UI 后用原生窗口打开（Windows: WebView2，关窗即退出；WebView2 不可用或非 Windows 自动回退浏览器）。别名：`desktop`/`window`/`app`、`server`/`web`/`webui`、`gw`、`interactive`/`tui`/`terminal`（`cli` 为首选写法） |
 | `-no-compact` | 禁用会话压缩 |
 | `-no-mcp` | 不初始化 MCP（不注入 `mcp_call`） |
 | `-no-assets` | 不释放内置插件/技能 |
