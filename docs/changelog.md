@@ -1,5 +1,9 @@
 ## [未发布] — 2026-12-29 Win7 兼容版改为按需构建（常规发版不再带）
 
+### ✨ 新特性
+- **`/a2a read` 支持按序号读消息**：`/a2a inbox` 每条前加编号（`1.` `2.` …，= inbox 数组下标+1，`inbox all` 同口径），`/a2a read 2` 直接读第 2 条；仍兼容 8 位 id 前缀。收到消息的 notify 提示也改成 `→ /a2a read <序号>`（原先给的 8 位 id 要手动复制）。
+  - 改动：`internal/assets/extensions/a2a.ts`（cmdInbox 编号、cmdRead 数字分支、help/提示文案、handleMsg 通知），`internal/engine/hostdoc.go` 的 notify_user 示例同步。
+
 ### 🐛 修复
 - **插件命令（如 `/a2a`）的子命令不支持 Tab 补全**：`agent.Command.ArgComplete` 此前只在内置命令补全表（`cmd/mizar/cmdcomplete.go`）里挂过，插件命令的注册链路 `plugins.Command → pluginAgentCommands → agent.Command` 根本没有这个字段，按 Tab 只能回退显示命令描述。
   - `plugins.Command` 新增 `ArgComplete`，由命令注释里的 **`@complete`** 注解静态声明候选（与既有 `@timeout`/`@ack` 同一套 `parseCmdMeta` 解析）：`@complete peers discover inbox` 声明第一层候选；`@complete project: add use del` 声明「已输入 project 后」的下一层候选。可写多行累加。
