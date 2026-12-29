@@ -84,12 +84,10 @@ func (m *tuiModel) dupKeyGuard(event *tcell.EventKey, now time.Time) bool {
 	return false
 }
 
-// caretSnapshot 记录一次插入前的输入框状态，用于事后判断插入落在哪儿。
-// inserted 可以是单个字符（普通按键），也可以是一整段文本（粘贴突发落盘 /
-// 输入法一次提交的多字词）。
+// caretSnapshot 记录一次输入前的输入框状态，用于事后判断插入落在哪儿。
 type caretSnapshot struct {
-	before   string
-	inserted string
+	before string
+	rune   rune
 }
 
 // snapshotBeforeKey 在把可打印字符交给 tview 之前记一份快照。
@@ -97,24 +95,25 @@ func (m *tuiModel) snapshotBeforeKey(r rune) {
 	if m.inputField == nil {
 		return
 	}
-	m.caretFix = &caretSnapshot{before: m.inputField.GetText(), inserted: string(r)}
+	m.caretFix = &caretSnapshot{before: m.inputField.GetText(), rune: r}
 }
 
-// insertedTextOffset 由「插入前后的两段文本」和「插入的那段文本」推算插入位置。
+// insertedRuneOffset 由「插入前后的两段文本」和「插入的那个字符」推算插入位置。
 //
-// 返回 (byteOffset, true)：插入后这段文本占据 after[off:off+len(inserted)]。
+// 返回 (byteOffset, true)：插入后该字符占据 after[off:off+len(string(r))]。
 // 若有多个位置都讲得通（文本里有重复字串，例如 "aaaa" 里插一个 'a'），
 // 返回 false —— 宁可不纠偏，也不能猜错位置把光标挪到别处。
-func insertedTextOffset(before, after, inserted string) (int, bool) {
-	if inserted == "" || len(after) != len(before)+len(inserted) {
+func insertedRuneOffset(before, after string, r rune) (int, bool) {
+	s := string(r)
+	if s == "" || len(after) != len(before)+len(s) {
 		return 0, false
 	}
 	hit := -1
-	for off := 0; off+len(inserted) <= len(after); off++ {
-		if after[off:off+len(inserted)] != inserted {
+	for off := 0; off+len(s) <= len(after); off++ {
+		if after[off:off+len(s)] != s {
 			continue
 		}
-		if after[:off]+after[off+len(inserted):] == before {
+		if after[:off]+after[off+len(s):] == before {
 			if hit >= 0 {
 				return 0, false // 有歧义
 			}
@@ -127,12 +126,7 @@ func insertedTextOffset(before, after, inserted string) (int, bool) {
 	return hit, true
 }
 
-// insertedRuneOffset 是 insertedTextOffset 的单字符便捷版。
-func insertedRuneOffset(before, after string, r rune) (int, bool) {
-	return insertedTextOffset(before, after, string(r))
-}
-
-// repairInputCaret 把输入框光标拨回上一次插入点之后。
+// repairInputCaret 把输入框光标拨回上一次字符插入点之后。
 //
 // 必须在事件循环线程调用（InputCapture 内）。只在输入框已经绘制过
 // （lastWidth > 0）时动手——未绘制时 tview 的行缓存还是空的，Select 可能
@@ -147,11 +141,11 @@ func (m *tuiModel) repairInputCaret() {
 		return
 	}
 	after := m.inputField.GetText()
-	off, ok := insertedTextOffset(fx.before, after, fx.inserted)
+	off, ok := insertedRuneOffset(fx.before, after, fx.rune)
 	if !ok {
 		return
 	}
-	pos := off + len(fx.inserted)
+	pos := off + len(string(fx.rune))
 	if pos < 0 || pos > m.inputField.GetTextLength() {
 		return
 	}

@@ -30,6 +30,13 @@
   开头挪到最终 `return event` 前（被攒批吞掉/被消费的按键不该记快照）。
   测试：`TestPasteBurstInsertsAtCursorNotEnd`、`TestInsertedTextOffset`。
 
+### ✨ 新特性
+- **内部命令 `/cd <path>` 与自动切换工作目录技能**：新增进程级 `agent.WorkDirs()` 集中管理，切换时同步 `os.Chdir`、所有会话 Agent 的 `WorkDir`、后台复盘项目名与 TUI/WebUI 状态栏；网关把目录写回 `gateway.json`（重启保持）。新增 `always:true` 内置技能 `auto-cd`，引导模型在用户明确提到路径且任务不简单时先 `/cd` 再开工，避免相对路径/项目技能错落到启动目录（如 `project-root`）。
+
+## [v1.0.3] — 2026-12-29 WebUI Vue 3 + Tailwind 迁移、飞书文件收发与上下文/工具输出健壮性
+
+### ✨ 新特性
+
 ## [v1.0.3] — 2026-12-29 WebUI Vue 3 + Tailwind 迁移、飞书文件收发与上下文/工具输出健壮性
 
 ### ✨ 新特性

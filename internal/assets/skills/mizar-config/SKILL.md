@@ -218,7 +218,7 @@ Windows 默认以 `gui` 模式启动（无 `-mode` 也会进 Web UI），用**�
 ### 斜杠命令（交互里）
 
 `/help` `/config` `/model` `/provider` `/session` `/sessions` `/new` `/fork` `/reset`
-`/compact` `/think` `/plan` `/grill` `/goal` `/todos` `/queue` `/stop` `/abort`
+`/cd` `/compact` `/think` `/plan` `/grill` `/goal` `/todos` `/queue` `/stop` `/abort`
 `/skills` `/skill_search` `/template` `/tasks` `/mcp` `/plugins` `/reload` `/reload_plugins`
 `/enable_plugin` `/disable_plugin` `/permission` `/hooks` `/trust` `/search` `/export`
 `/handoff` `/subagents` `/chat` `/apikey` `/save` `/color` `/mouse` `/quit` `/policy`
@@ -248,7 +248,7 @@ Windows 默认以 `gui` 模式启动（无 `-mode` 也会进 Web UI），用**�
 | 字段 | 说明 |
 |---|---|
 | `enabled` | 总开关（默认 false，显式 opt-in） |
-| `workdir` | 网关里 Agent 的工作目录 |
+| `workdir` | 网关里 Agent 的工作目录（`/cd <path>` 切换后会写回此字段，重启保持） |
 | `max_concurrent` | 并发轮数上限（默认 4） |
 | `access.allow_all` | 放行所有人（⚠ 与 `permission_mode=auto` 组合高危，启动会警告） |
 | `access.allowed_users` | 白名单（飞书 open_id）；空且未开 allow_all 时只回一句「未授权」 |
@@ -278,6 +278,7 @@ mizar -gateway     # 起网关
 | `/status` `/id` `/help` | 状态 / 会话与 chat id / 帮助 |
 | `/stop` `/new` | 停止当前任务 / 清空本会话上下文 |
 | `/queue <消息>` | 排队，本轮结束再处理（直接发消息=实时纠正 steer） |
+| `/cd <路径>` | 切换工作目录（`/cd` 查看当前）；同步 TUI/WebUI 状态栏、bash 与项目技能沉淀，并写回 `gateway.json` |
 | `/compact` | 手动压缩本会话上下文 |
 | **`/restart`** | **重启网关，让原地更新过的二进制生效**（`/restart force` 强制中断任务）。第一次执行时自动探测启动方式（`SUPERVISOR_*`→`supervisorctl restart`；`INVOCATION_ID`/cgroup `.service`→`systemctl restart`；裸进程→`syscall.Exec` 原地换映像），并把结论写成技能 `~/.mizar/skills/gateway-restart/SKILL.md` |
 

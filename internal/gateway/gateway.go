@@ -483,6 +483,7 @@ func (s *chatSession) ensureAgent() *agent.Agent {
 	if ag == nil {
 		return nil
 	}
+	agent.WorkDirs().RegisterAgent(ag)
 	ag.MetricsSource = "gateway"
 	ag.ConvID = s.convID
 	ag.SessionUUID = s.convID

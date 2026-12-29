@@ -170,19 +170,3 @@ func TestRepairInputCaretNoop(t *testing.T) {
 	}
 	m.repairInputCaret() // 没有快照时不该 panic
 }
-
-// TestInsertedTextOffset：多字符（输入法一次提交 / 粘贴突发落盘）同样能推算插入位置。
-func TestInsertedTextOffset(t *testing.T) {
-	if off, ok := insertedTextOffset("abcd", "ab中文cd", "中文"); !ok || off != 2 {
-		t.Fatalf("中间插入多字: got (%d,%v) want (2,true)", off, ok)
-	}
-	if off, ok := insertedTextOffset("abcd", "abcd你好", "你好"); !ok || off != 4 {
-		t.Fatalf("末尾插入多字: got (%d,%v) want (4,true)", off, ok)
-	}
-	if _, ok := insertedTextOffset("aaaa", "aaaaaa", "aa"); ok {
-		t.Fatal("重复字串有歧义时应返回 false")
-	}
-	if _, ok := insertedTextOffset("abcd", "abXYcd", "中文"); ok {
-		t.Fatal("插入内容不匹配时应返回 false")
-	}
-}

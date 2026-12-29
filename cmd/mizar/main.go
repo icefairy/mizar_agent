@@ -1838,6 +1838,8 @@ func main() {
 
 	a.PluginDir = extAbs
 	a.WorkDir = wd
+	agent.WorkDirs().Init(wd)
+	agent.WorkDirs().RegisterAgent(a)
 	// 默认启用弱模型宽容策略：死循环检测 + 解析失败降级 + LLM 故障重试
 	a.Tuner = agent.DefaultTuner()
 	// 完成度自检：模型在待办清单还有未完成项时就说「完成了」结束本轮，
@@ -3858,6 +3860,54 @@ exit 2 = 拒绝（stderr 作为原因）；其它非零/超时 = 记日志放行
 			}
 		},
 	})
+	// 内置 /cd 命令：显式切换工作目录（TUI / WebUI / 网关共用，见 internal/agent/workdir.go）
+	a.Commands.Register(agent.Command{
+		Name:        "cd",
+		Description: "切换工作目录（/cd <path>；/cd 查看当前目录；支持 ~ 和相对路径）",
+		ArgComplete: func(args string) []string {
+			done, _ := splitArgs(args)
+			base := ""
+			if len(done) > 0 {
+				base = done[len(done)-1]
+			}
+			dir := filepath.Dir(base)
+			if !filepath.IsAbs(dir) {
+				dir = filepath.Join(agent.WorkDirs().Current(), dir)
+			}
+			entries, err := os.ReadDir(dir)
+			if err != nil {
+				return nil
+			}
+			var out []string
+			for _, e := range entries {
+				if !e.IsDir() || strings.HasPrefix(e.Name(), ".") {
+					continue
+				}
+				cand := e.Name()
+				if base != "" && (strings.HasSuffix(base, string(filepath.Separator)) || strings.HasSuffix(base, "/")) {
+					cand = base + e.Name()
+				}
+				out = append(out, cand)
+			}
+			return out
+		},
+		Run: func(args string) (string, error) {
+			arg := strings.TrimSpace(args)
+			if arg == "" {
+				return fmt.Sprintf("当前工作目录: %s", agent.WorkDirs().Current()), nil
+			}
+			// 只允许一个路径参数；带空格的路径请加引号（避免 "/path 看看" 误切）
+			fields := strings.Fields(arg)
+			if len(fields) > 1 {
+				return "", fmt.Errorf("用法: /cd <目录路径>（路径含空格请用引号；/cd 查看当前目录）")
+			}
+			dir, err := agent.WorkDirs().Set(fields[0])
+			if err != nil {
+				return "", err
+			}
+			return fmt.Sprintf("✓ 已切换工作目录: %s", dir), nil
+		},
+	})
 	// 内置 /compact 命令：手动触发上下文压缩
 	a.Commands.Register(agent.Command{
 		Name:        "compact",
@@ -4306,6 +4356,7 @@ exit 2 = 拒绝（stderr 作为原因）；其它非零/超时 = 记日志放行
 			}
 			a.WorkDir = gwWd
 			wd = gwWd
+			agent.WorkDirs().Init(gwWd)
 			// BgReview 在前面（约 1850 行）就按启动目录创建了，这里同步到网关 workdir，
 			// 否则复盘仍按家目录产出 project-<家目录名> 技能。SetWorkDir 自带 nil 保护。
 			a.BgReview.SetWorkDir(gwWd)
@@ -4416,6 +4467,8 @@ exit 2 = 拒绝（stderr 作为原因）；其它非零/超时 = 记日志放行
 			cfg.MaxConcurrentRuns = diskCfg.MaxConcurrentRuns
 		}
 		srv := server.New(cfg, a, st)
+		// /cd 切换工作目录后状态栏即时刷新（status 读 s.agent.WorkDir）
+		srv.WireWorkDirHook()
 		// Web 问答通道：把 ask_user_question / exit_plan_mode 的阻塞回调
 		// 接到 WebUI 弹窗（之前 Server 模式这两个工具只能降级为「请自行决策」）。
 		// 不设超时——用户可能很久才回来选，题目过期比多等更糟。
