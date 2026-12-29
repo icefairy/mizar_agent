@@ -11,7 +11,7 @@
  * 消息走同一通道，按 to 过滤。
  *
  * 安全约定：**收到消息只进 inbox + 状态栏计数 + 主动提示用户（notify_user），
- * 绝不自动注入模型上下文**。用户必须主动 /a2a read <id> 查看，自己决定怎么处理。
+ * 绝不自动注入模型上下文**。用户必须主动 /a2a read <序号> 查看，自己决定怎么处理。
  *
  * 身份：name（用户可改，默认 profile 名）+ role + 项目列表（用户自定义 id）。
  * 项目不依赖文件夹名 —— 同一个项目在不同人机器上的目录不同，靠 id 对齐。
@@ -20,7 +20,7 @@
  *   /a2a                        状态总览
  *   /a2a peers                  列出 peer（不按项目限制）
  *   /a2a inbox                  收件箱
- *   /a2a read <id>              看一条消息（标已读）
+ *   /a2a read <序号|id>         看一条消息（标已读）
  *   /a2a send <to> <text>       发消息  to: <name> | * | #<项目id> | @
  *   /a2a project [add|use|del]  项目管理
  *   /a2a name <name>            改名字
@@ -375,9 +375,9 @@ function handleMsg(p: any): void {
   // 处理由用户自己 /a2a read 之后决定。
   try {
     const brief = m.body.length > 40 ? m.body.slice(0, 40) + "…" : m.body;
-    notify_user("📨 A2A 消息 " + m.id.slice(0, 8) + " 来自 " + m.from +
+    notify_user("📨 A2A 消息 #" + s.inbox.length + " 来自 " + m.from +
       "（" + ago(m.ts) + "）：" + brief.replace(/\n/g, " ") +
-      "  → /a2a read " + m.id.slice(0, 8));
+      "  → /a2a read " + s.inbox.length);
   } catch (e) { /* notify_user 不可用时静默 */ }
   try { log("a2a: 收到消息 " + id.slice(0, 8) + " 来自 " + m.from + " → " + to); } catch (e) { /* ignore */ }
 }
@@ -486,7 +486,7 @@ function cmdHelp(): string {
     "  /a2a discover                 主动探测一轮（广播 hello；启动时已自动探一次）",
     "  /a2a heartbeat [秒|off]       心跳间隔（默认 15s；0/off 关闭）",
     "  /a2a inbox                    收件箱",
-    "  /a2a read <id>                看一条消息（标已读）",
+    "  /a2a read <序号|id>           看一条消息（标已读，序号见 /a2a inbox）",
     "  /a2a send <to> <text>         发消息",
     "      to: <名字> | * (所有人) | #<项目id> | @ (当前项目)",
     "  /a2a project                  列出项目",
@@ -501,7 +501,7 @@ function cmdHelp(): string {
     "  /a2a clear                    清空收件箱",
     "",
     "安全：收到消息只进 inbox + 状态栏计数 + 主动提示（toast/网关），不注入模型上下文。",
-    "      想看就用 /a2a read <id>，自己决定要不要交给 agent。",
+    "      想看就用 /a2a read <序号>，自己决定要不要交给 agent。",
   ].join("\n");
 }
 
@@ -569,7 +569,7 @@ function cmdInbox(s: A2AState, rest: string): string {
     if (!all && m.read) continue;
     shown++;
     const body = m.body.length > 60 ? m.body.slice(0, 60) + "…" : m.body;
-    rows.push("  " + m.id.slice(0, 8) + "  " + m.from + " → " + m.to +
+    rows.push("  " + (i + 1) + ". " + m.id.slice(0, 8) + "  " + m.from + " → " + m.to +
       (m.read ? "  [已读]" : "  [未读]") +
       "  " + ago(m.ts) + "\n      " + body.replace(/\n/g, " "));
   }
@@ -580,18 +580,25 @@ function cmdInbox(s: A2AState, rest: string): string {
   } else {
     lines.push(rows.join("\n"));
   }
-  lines.push("  /a2a read <id> 看全文；/a2a clear 清空");
+  lines.push("  /a2a read <序号|id> 看全文（序号就是上面的编号）；/a2a clear 清空");
   return lines.join("\n");
 }
 
 function cmdRead(s: A2AState, rest: string): string {
   const key = (rest || "").trim();
-  if (!key) return "用法: /a2a read <id>（id 用 /a2a inbox 看到的 8 位前缀）";
+  if (!key) return "用法: /a2a read <序号>（序号用 /a2a inbox 列表里的编号，也支持 8 位 id 前缀）";
   let hit: Msg | null = null;
-  for (let i = 0; i < s.inbox.length; i++) {
-    if (s.inbox[i].id.indexOf(key) === 0) { hit = s.inbox[i]; break; }
+  if (/^[0-9]+$/.test(key)) {
+    // 序号 = inbox 数组下标 + 1（与 /a2a inbox 显示的编号一致）
+    const n = parseInt(key, 10);
+    if (n >= 1 && n <= s.inbox.length) hit = s.inbox[n - 1];
+    if (!hit) return "没有序号为 " + key + " 的消息（共 " + s.inbox.length + " 条，看 /a2a inbox all）";
+  } else {
+    for (let i = 0; i < s.inbox.length; i++) {
+      if (s.inbox[i].id.indexOf(key) === 0) { hit = s.inbox[i]; break; }
+    }
+    if (!hit) return "没找到 id 为 " + key + " 的消息";
   }
-  if (!hit) return "没找到 id 为 " + key + " 的消息";
   if (!hit.read) {
     hit.read = true;
     saveState();
