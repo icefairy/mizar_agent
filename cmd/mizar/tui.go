@@ -998,6 +998,13 @@ func (m *tuiModel) stopProjScroll() {
 	m.projScrollOn.Store(false)
 }
 
+// TUI 启动时把状态栏项目行接到工作目录变更回调：/cd 后即时刷新目录与 git 分支。
+func (m *tuiModel) attachWorkDirHook() {
+	agent.WorkDirs().SetOnChange(func(dir string) {
+		m.refreshProjectInfoAsync()
+	})
+}
+
 // refreshProjectInfo 同步采集项目信息（会跑 git 命令）。
 //
 // ⚠ 只允许在「事件循环尚未启动/已停止」时调用（如 newTuiModel 构造期）。
@@ -1759,6 +1766,8 @@ func newTuiModel(a *agent.Agent, st *session.Store, sid string, titleCache *sess
 	}
 	// 项目行初值：工作目录 + git 分支 + 改动计数（仅启动时跑一次 git）
 	m.refreshProjectInfo()
+	// /cd 切工作目录后即时刷新项目行（目录、git 分支、改动数）
+	m.attachWorkDirHook()
 	// 从配置加载颜色设置
 	if cfg, err := config.Load(config.DefaultPath()); err == nil {
 		if cfg.UserColor != "" {

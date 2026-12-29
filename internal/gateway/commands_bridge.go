@@ -156,6 +156,42 @@ func (g *Gateway) cmdQueue(s *chatSession, args string) cmdReply {
 	return cmdReply{Handled: true, Text: "（当前空闲，直接开跑）"}
 }
 
+// cmdCd 切换网关工作目录（/cd <path>），同步进程 cwd、所有会话 Agent、BgReview，
+// 并把新目录写回 gateway.json，让重启后仍在目标项目里。
+func (g *Gateway) cmdCd(s *chatSession, args string) cmdReply {
+	arg := strings.TrimSpace(args)
+	if arg == "" {
+		return cmdReply{Handled: true, Text: "当前工作目录: " + agent.WorkDirs().Current()}
+	}
+	fields := strings.Fields(arg)
+	if len(fields) > 1 {
+		return cmdReply{Handled: true, Text: "用法: /cd <目录路径>（路径含空格请用引号；/cd 查看当前目录）"}
+	}
+	dir, err := agent.WorkDirs().Set(fields[0])
+	if err != nil {
+		return cmdReply{Handled: true, Text: "✗ " + err.Error()}
+	}
+	// 写回 gateway.json（失败不影响本次生效）
+	g.mu.Lock()
+	g.cfg.WorkDir = dir
+	cfgPath := g.cfgPath
+	snapshot := *g.cfg
+	g.mu.Unlock()
+	// 同步到当前会话已克隆的 Agent（registry 注册的实例化回调拿不到会话指针）
+	if s != nil {
+		if ag := s.currentAgent(); ag != nil {
+			ag.WorkDir = dir
+			ag.ReloadTools()
+		}
+	}
+	if cfgPath != "" {
+		if err := SaveConfig(cfgPath, &snapshot); err != nil {
+			return cmdReply{Handled: true, Text: fmt.Sprintf("✓ 已切换工作目录: %s\n（写回 gateway.json 失败，重启后会回到旧目录：%v）", dir, err)}
+		}
+	}
+	return cmdReply{Handled: true, Text: fmt.Sprintf("✓ 已切换工作目录: %s", dir)}
+}
+
 // cmdCompact 手动压缩本会话上下文（与 CLI 的 /compact 同义，但作用在内核
 // 克隆出的会话 Agent 上，而不是模板实例）。
 func (g *Gateway) cmdCompact(s *chatSession, args string) cmdReply {

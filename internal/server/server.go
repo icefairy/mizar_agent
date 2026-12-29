@@ -460,6 +460,15 @@ func (s *Server) EmitToWS(event, dataJSON string) {
 	s.hub.broadcast(map[string]any{"type": "event", "event": event, "data": data})
 }
 
+// WireWorkDirHook 把 /cd 的目录变更接到 WebUI 状态栏刷新：
+// 状态栏每 1.5s 轮询 /web/api/status，它读 s.agent.WorkDir；/cd 切完
+// 同步更新模板实例与所有会话实例，并推一条 notice 让当前页面即时反馈。
+func (s *Server) WireWorkDirHook() {
+	agent.WorkDirs().SetOnChange(func(dir string) {
+		s.EmitNotice("", "📁 工作目录已切换: "+dir)
+	})
+}
+
 // EmitNotice 向 WebUI 推送一条轻提示（ui_notice 事件，前端渲染为底部 toast）。
 // convID 为空时广播给所有会话视图（不分会话的全局提示）。走 s.emit 以便断线补齐。
 func (s *Server) EmitNotice(convID, text string) {

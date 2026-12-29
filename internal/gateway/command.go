@@ -54,6 +54,8 @@ func (g *Gateway) runCommand(s *chatSession, text string) cmdReply {
 		return cmdReply{Handled: true, Text: g.idText(s)}
 	case "queue", "排队":
 		return g.cmdQueue(s, args)
+	case "cd", "切换目录", "工作目录":
+		return g.cmdCd(s, args)
 	case "compact", "压缩":
 		return g.cmdCompact(s, args)
 	case "reply", "stream", "mode", "回复模式":
@@ -75,6 +77,7 @@ func (g *Gateway) helpText() string {
 		"/stop — 停止正在跑的任务（丢弃排队）\n" +
 		"/new — 清空本会话上下文，重新开始\n" +
 		"/queue <消息> — 排队，不打断当前任务（直接发消息=实时纠正）\n" +
+		"/cd <路径> — 切换工作目录（/cd 查看当前；同步状态栏、bash 与项目技能沉淀）\n" +
 		"/compact — 手动压缩上下文（可带摘要指引）\n" +
 		"/reply — 看/切换回复模式（stream 流式编辑实时看进展 / whole 整段一次发）\n" +
 		"/send <路径> — 把服务器上的文件/图片发到这个聊天\n" +

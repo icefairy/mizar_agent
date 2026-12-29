@@ -47,6 +47,7 @@ func (p *agentPool) forConv(convID string) *agent.Agent {
 		return a
 	}
 	a := p.template.Clone()
+	agent.WorkDirs().RegisterAgent(a)
 	// 行为指标来源标注（分层看数据用：WebUI 与 CLI 的步数分布不该混在一张表里）
 	a.MetricsSource = "webui"
 	// 写入会话归属：Hooks 是进程级共享的，钩子只能从 HookContext.SessionID
@@ -79,8 +80,13 @@ func (p *agentPool) drop(convID string) {
 		return
 	}
 	p.mu.Lock()
+	a := p.byConv[convID]
 	delete(p.byConv, convID)
 	p.mu.Unlock()
+	// 会话删除时注销实例，避免 /cd 的同步集合长期累积失效指针
+	if a != nil {
+		agent.WorkDirs().UnregisterAgent(a)
+	}
 }
 
 // busyConvs 返回当前真有 loop 在跑的会话 id 列表（供状态查询）。
