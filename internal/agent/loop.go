@@ -391,10 +391,13 @@ func New(llm LLM, pm *plugins.Manager) *Agent {
 		PlanMode:   NewPlanMode(),
 		GrillMode:  NewGrillMode(),
 	}
-	// 插件导出的 command_* 函数注册为斜杠命令
+	// 插件导出的 command_* 函数注册为斜杠命令。
+	// Timeout/Ack 一并带上：慢命令（@timeout 300s）的即时提示（@ack）与
+	// 长超时都靠这两个字段——只带 Run 会让嵌入式调用方拿到「无提示、
+	// 5s 默认超时」的残缺命令（与 pluginAgentCommands 对齐，防字段漂移）。
 	for _, c := range pm.Commands() {
 		cc := c
-		a.Commands.Register(Command{Name: cc.Name, Description: cc.Description, PluginFile: cc.PluginFile, Run: cc.Run})
+		a.Commands.Register(Command{Name: cc.Name, Description: cc.Description, PluginFile: cc.PluginFile, Run: cc.Run, Timeout: cc.Timeout, Ack: cc.Ack})
 	}
 	return a
 }

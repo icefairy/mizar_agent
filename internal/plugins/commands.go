@@ -45,23 +45,27 @@ func (m *Manager) collectCommands(filename string, vm *engine.Engine) []Command 
 		}
 		cmdName := strings.TrimPrefix(name, "command_")
 		timeout, ack := parseCmdMeta(pluginFuncComment(src, name), defaultPluginCmdTimeout)
-		cmds = append(cmds, Command{
+		cmd := Command{
 			Name:        cmdName,
 			Description: describePluginFunc(src, name),
 			PluginFile:  filename,
 			Timeout:     timeout,
 			Ack:         ack,
-			Run: func(args string) (string, error) {
-				res, err := vm.Call(name, args)
-				if err != nil {
-					return "", err
-				}
-				if res == nil {
-					return "", nil
-				}
-				return fmt.Sprintf("%v", res), nil
-			},
-		})
+		}
+		cmd.Run = func(args string) (string, error) {
+			// 命令声明的 @timeout（如 /market 的 300s）传导到引擎调用层：
+			// 否则外层 DispatchAsync 给了 300s，内层 goja 30s 就 Interrupt，
+			// 批量安装这类慢命令照样被掐死（"call timed out"）。
+			res, err := vm.CallWithTimeout(cmd.Timeout, name, args)
+			if err != nil {
+				return "", err
+			}
+			if res == nil {
+				return "", nil
+			}
+			return fmt.Sprintf("%v", res), nil
+		}
+		cmds = append(cmds, cmd)
 	}
 	return cmds
 }
