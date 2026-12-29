@@ -3,8 +3,9 @@
  * A2A —— 局域网 P2P 智能体协作（自发现 + 消息 + 状态栏）
  *
  * 无中心：每个 mizar 实例监听 UDP 7801（组播 239.255.42.99 + 广播 255.255.255.255）。
- * 发现是「一次性」的：启动时广播一轮 hello，之后不再周期探测；
- * 想重新探测就手动 /a2a discover。消息走同一通道，按 to 过滤。
+ * 发现：启动时广播一轮 hello（探测，收到会回 hello）；之后靠**心跳 beat**
+ * （默认 15 秒一次，单向、不要求回复）维持在线状态。想立刻重探用 /a2a discover。
+ * 消息走同一通道，按 to 过滤。
  *
  * 安全约定：**收到消息只进 inbox + 状态栏计数 + 主动提示用户（notify_user），
  * 绝不自动注入模型上下文**。用户必须主动 /a2a read <id> 查看，自己决定怎么处理。
@@ -21,12 +22,15 @@
  *   /a2a project [add|use|del]  项目管理
  *   /a2a name <name>            改名字
  *   /a2a role <role>            改角色
+ *   /a2a heartbeat [秒|off]     心跳间隔（默认 15s）
+ *   /a2a discover               主动探测一轮
  *   /a2a clear                  清空收件箱
  */
 
 const DEFAULT_PORT = 7801;
 const DEFAULT_GROUP = "239.255.42.99";
-const PEER_FORGET_SEC = 180; // 超过这个时间没再见到 hello → 从表里删掉（在收到新 hello 时顺带清理）
+const DEFAULT_HEARTBEAT_SEC = 15; // 心跳间隔（秒）；0 = 关闭心跳
+const PEER_FORGET_SEC = 180; // 超过这个时间没再见到 hello/beat → 从表里删掉
 const MAX_INBOX = 200;
 const MAX_SEEN = 500;
 
@@ -62,6 +66,7 @@ interface A2AState {
   port: number;
   group: string;
   secret: string;
+  heartbeat_sec?: number; // 心跳间隔（秒）；0 = 关闭；缺省 = DEFAULT_HEARTBEAT_SEC
   projects: Project[];
   current: string;
   inbox: Msg[];
@@ -98,12 +103,14 @@ function loadState(): A2AState {
   let prof = "";
   try { prof = env("MIZAR_PROFILE") || ""; } catch (e) { prof = ""; }
   const port = Number(o.port);
+  const hb = o.heartbeat_sec === undefined || o.heartbeat_sec === null ? DEFAULT_HEARTBEAT_SEC : Number(o.heartbeat_sec);
   st = {
     name: String(o.name || prof || "default"),
     role: String(o.role || ""),
     port: port > 0 ? port : DEFAULT_PORT,
     group: String(o.group || DEFAULT_GROUP),
     secret: String(o.secret || ""),
+    heartbeat_sec: isFinite(hb) && hb >= 0 ? Math.floor(hb) : DEFAULT_HEARTBEAT_SEC,
     projects: Array.isArray(o.projects) ? o.projects : [],
     current: String(o.current || ""),
     inbox: Array.isArray(o.inbox) ? o.inbox : [],
@@ -124,6 +131,7 @@ function saveState(): void {
 
 let udpSock = "";
 let myInstance = "";
+let heartbeatTimer = "";
 const peers: Record<string, PeerInfo> = {};
 const seen: Record<string, number> = {};
 let seenOrder: string[] = [];
@@ -141,7 +149,27 @@ function seenId(id: string): boolean {
 
 // ── 状态栏 ────────────────────────────────────
 
+// peerTTL 判定「在线」的阈值：3 个心跳周期，至少 45 秒。
+function peerTTL(): number {
+  const hb = loadState().heartbeat_sec;
+  const base = (hb === undefined ? DEFAULT_HEARTBEAT_SEC : hb);
+  if (base <= 0) return PEER_FORGET_SEC;
+  return Math.max(45, base * 3);
+}
+
+// peerCount 在线 peer 数（最近 peerTTL 秒内见过 hello/beat）。
 function peerCount(): number {
+  const now = time_unix();
+  const ttl = peerTTL();
+  let n = 0;
+  const keys = Object.keys(peers);
+  for (let i = 0; i < keys.length; i++) {
+    if (now - peers[keys[i]].seen <= ttl) n++;
+  }
+  return n;
+}
+
+function knownCount(): number {
   return Object.keys(peers).length;
 }
 
@@ -190,6 +218,38 @@ function broadcastHello(probe: boolean): void {
   const data = JSON.stringify(pkt);
   sendUDP(s.group + ":" + s.port, data);
   sendUDP("255.255.255.255:" + s.port, data);
+}
+
+// broadcastBeat 心跳：只带名片，不要求回复（收到不触发任何回包）。
+function broadcastBeat(): void {
+  const s = loadState();
+  const pkt = Object.assign({ t: "beat", id: uuid() }, myCard());
+  const data = JSON.stringify(pkt);
+  sendUDP(s.group + ":" + s.port, data);
+  sendUDP("255.255.255.255:" + s.port, data);
+}
+
+// handleBeat 心跳：更新 peer 的 seen（未知节点也顺手收下名片，但不回包）。
+function handleBeat(p: any): void {
+  const name = String(p.name || "");
+  const s = loadState();
+  if (!name || name === s.name) return;
+  const old = peers[name];
+  if (!old) {
+    handleHello(p);
+    return;
+  }
+  old.seen = time_unix();
+  if (p.role !== undefined) old.role = String(p.role || "");
+  if (Array.isArray(p.projects)) {
+    const projs: Project[] = [];
+    for (let i = 0; i < p.projects.length; i++) {
+      const x = p.projects[i] || {};
+      if (x.id) projs.push({ id: String(x.id), name: String(x.name || "") });
+    }
+    old.projects = projs;
+  }
+  updateStatusBar();
 }
 
 function toMatches(to: string, s: A2AState): boolean {
@@ -278,6 +338,7 @@ function onPacket(data: string, _fromAddr: string): void {
   if (p.instance === myInstance) return; // 自己发的包（组播环回）
   const t = String(p.t || "");
   if (t === "hello") { handleHello(p); return; }
+  if (t === "beat") { handleBeat(p); return; }
   if (t === "msg") { handleMsg(p); return; }
 }
 
@@ -298,6 +359,22 @@ function discover(): void {
   broadcastHello(true);
 }
 
+// startHeartbeat 启动/重启心跳定时器（间隔取 state.heartbeat_sec；0 = 关闭）。
+function startHeartbeat(): void {
+  if (heartbeatTimer) {
+    try { clear_every(heartbeatTimer); } catch (e) { /* ignore */ }
+    heartbeatTimer = "";
+  }
+  const hb = loadState().heartbeat_sec;
+  const sec = hb === undefined ? DEFAULT_HEARTBEAT_SEC : hb;
+  if (!(sec > 0)) return;
+  heartbeatTimer = every(Math.max(1, Math.floor(sec)) * 1000, () => {
+    broadcastBeat();
+    prunePeers();
+    updateStatusBar();
+  });
+}
+
 // ── 生命周期 ──────────────────────────────────
 
 export function plugin_init(): void {
@@ -308,7 +385,8 @@ export function plugin_init(): void {
   } catch (e) {
     try { log("a2a: udp_listen 失败: " + e); } catch (e2) { /* ignore */ }
   }
-  broadcastHello(true); // 启动探测一轮（不周期执行：避免被安全软件当扫描行为）
+  broadcastHello(true); // 启动探测一轮（一次性；后续靠心跳维持在线）
+  startHeartbeat();     // 心跳（默认 15s 一次，单向 beat，不要求回复）
   updateStatusBar();
   try {
     log("a2a 已启动: " + s.name + " @" + s.group + ":" + s.port);
@@ -316,6 +394,10 @@ export function plugin_init(): void {
 }
 
 export function plugin_cleanup(): void {
+  if (heartbeatTimer) {
+    try { clear_every(heartbeatTimer); } catch (e) { /* ignore */ }
+    heartbeatTimer = "";
+  }
   if (udpSock) {
     try { udp_close(udpSock); } catch (e) { /* ignore */ }
     udpSock = "";
@@ -351,6 +433,7 @@ function cmdHelp(): string {
     "  /a2a                          状态总览",
     "  /a2a peers                    列出 peer（不按项目限制）",
     "  /a2a discover                 主动探测一轮（广播 hello；启动时已自动探一次）",
+    "  /a2a heartbeat [秒|off]       心跳间隔（默认 15s；0/off 关闭）",
     "  /a2a inbox                    收件箱",
     "  /a2a read <id>                看一条消息（标已读）",
     "  /a2a send <to> <text>         发消息",
@@ -387,7 +470,9 @@ function cmdStatus(s: A2AState): string {
     projLine += ps.join("  ");
   }
   lines.push(projLine);
-  lines.push("  peers: " + peerCount() + " 已知（/a2a discover 可重新探测一轮）");
+  const hb = s.heartbeat_sec === undefined ? DEFAULT_HEARTBEAT_SEC : s.heartbeat_sec;
+  lines.push("  peers: " + peerCount() + " 在线 / " + knownCount() + " 已知（在线阈值 " + peerTTL() + "s）");
+  lines.push("  心跳: " + (hb > 0 ? hb + " 秒一次（/a2a heartbeat <秒> 可改）" : "已关闭（/a2a heartbeat 15 开启）"));
   lines.push("  inbox: " + unreadCount() + " 未读 / " + s.inbox.length + " 条");
   lines.push("  配置: " + statePath());
   lines.push("  用法: /a2a help");
@@ -402,13 +487,16 @@ function cmdPeers(s: A2AState): string {
       "  检查: /a2a 看监听状态；网段是否一致（组播 239.255.42.99）。";
   }
   keys.sort();
-  const lines: string[] = ["peers (" + keys.length + " 已知，最后见到时间):"];
+  const now = time_unix();
+  const ttl = peerTTL();
+  const lines: string[] = ["peers (" + peerCount() + " 在线 / " + keys.length + " 已知，在线阈值 " + ttl + "s):"];
   for (let i = 0; i < keys.length; i++) {
     const p = peers[keys[i]];
-    lines.push("  " + p.name +
+    const on = now - p.seen <= ttl;
+    lines.push("  " + (on ? "●" : "○") + " " + p.name +
       (p.role ? " (" + p.role + ")" : "") +
       "  [" + projLabel(p.projects) + "]" +
-      "  " + ago(p.seen));
+      "  " + (on ? ago(p.seen) : "离线 " + ago(p.seen)));
   }
   lines.push("  /a2a discover 重新探测一轮（广播 hello，同网段节点会回应）");
   return lines.join("\n");
@@ -576,6 +664,30 @@ function cmdRole(s: A2AState, rest: string): string {
   return "✅ 角色已设为 " + v;
 }
 
+function cmdHeartbeat(s: A2AState, rest: string): string {
+  const cur = s.heartbeat_sec === undefined ? DEFAULT_HEARTBEAT_SEC : s.heartbeat_sec;
+  const v = rest.trim().toLowerCase();
+  if (!v) {
+    return "心跳间隔: " + (cur > 0 ? cur + " 秒" : "已关闭") +
+      "\n用法: /a2a heartbeat <秒>（1~3600）｜ /a2a heartbeat off（关闭）";
+  }
+  if (v === "off" || v === "0") {
+    s.heartbeat_sec = 0;
+    saveState();
+    startHeartbeat(); // 会清掉旧定时器
+    return "✅ 心跳已关闭（仍可用 /a2a discover 手动探测）";
+  }
+  const n = Number(v);
+  if (!isFinite(n) || n < 1 || n > 3600 || Math.floor(n) !== n) {
+    return "用法: /a2a heartbeat <秒，1~3600 的整数> 或 off\n当前: " +
+      (cur > 0 ? cur + " 秒" : "已关闭");
+  }
+  s.heartbeat_sec = n;
+  saveState();
+  startHeartbeat();
+  return "✅ 心跳间隔已设为 " + n + " 秒（在线阈值 " + peerTTL() + " 秒）";
+}
+
 function cmdClear(s: A2AState): string {
   const n = s.inbox.length;
   s.inbox = [];
@@ -610,6 +722,7 @@ export function command_a2a(args: string): string {
   if (sub === "project") return cmdProject(s, rest);
   if (sub === "name") return cmdName(s, rest);
   if (sub === "role") return cmdRole(s, rest);
+  if (sub === "heartbeat" || sub === "hb") return cmdHeartbeat(s, rest);
   if (sub === "clear") return cmdClear(s);
   if (sub === "help" || sub === "-h" || sub === "--help") return cmdHelp();
   return "未知子命令: " + sub + "\n" + cmdHelp();
