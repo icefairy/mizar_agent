@@ -7,6 +7,7 @@ import (
 
 	"mizar/internal/agent"
 	"mizar/internal/config"
+	"mizar/internal/uistatus"
 )
 
 // ============================================================================
@@ -253,5 +254,8 @@ func (s *Server) handleWebStatus(w http.ResponseWriter, r *http.Request) {
 		// running_conv 保留单值兼容旧前端。
 		"running_conv":  s.firstRunningConv(),
 		"running_convs": s.runningConvsSnapshot(),
+		// 插件状态段（status_bar 宿主函数写入，如 A2A 的 "peer 3 msg 2"）。
+		// 机器级事实，与 TUI 第一行共用 internal/uistatus 同一份注册表。
+		"status_items": uistatus.List(),
 	})
 }

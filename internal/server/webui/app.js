@@ -1042,6 +1042,12 @@
           proj += '<span class="k"> │ </span><span class="v">' + mc + '</span>';
           seg.push(proj);
         }
+        // 插件状态段（status_bar 宿主函数写入，如 A2A "peer 3 msg 2"）：
+        // 机器级事实，与 TUI 第一行同源（internal/uistatus）。
+        const si = Array.isArray(j.status_items) ? j.status_items : [];
+        if (si.length) {
+          seg.push(si.map((it) => '<span class="v yellow">' + esc(it.text || "") + '</span>').join('<span class="k"> | </span>'));
+        }
         const t = j.tokens || {};
         seg.push('<span class="k">tokens: </span><span class="v">' + fmtTok(t.total) +
           '</span><span class="k">(in:' + fmtTok(t.in) + ' out:' + fmtTok(t.out) + ')</span>');

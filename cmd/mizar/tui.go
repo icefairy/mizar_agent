@@ -23,6 +23,7 @@ import (
 	"mizar/internal/config"
 	"mizar/internal/diag"
 	"mizar/internal/session"
+	"mizar/internal/uistatus"
 )
 
 // =============================================================================
@@ -921,6 +922,11 @@ func (m *tuiModel) projBarDirect() {
 				m.stopProjScroll()
 			}
 		}
+	}
+	// 插件状态段（uistatus，如 A2A 的 "peer 3 msg 2"）：拼在项目行末尾。
+	// 这是机器级事实（不属于某个会话），空则整段不出现。
+	if seg := uistatus.Line(); seg != "" {
+		line += "  │ " + seg
 	}
 	// 模式段单独上色：正常/计划/拷问三种状态必须一眼可辨，
 	// 其余部分保持 grey（项目行是次要信息，不该抢聊天区的注意力）。
@@ -3519,6 +3525,14 @@ func runTUI(a *agent.Agent, st *session.Store, sessionID *string, titleCache *se
 	m.mcpStats = mcpStats
 	// 后台自学习等轻提示 → 状态栏 toast（仅在有写入时才推，见 BackgroundReview）。
 	registerUINotice(func(_, text string) { m.showNotice(text) })
+	// 插件状态段（status_bar 宿主函数）变化 → 重绘项目行（第一行）。
+	// 回调可能来自任意 goroutine（插件定时器/收包），必须投递回事件循环。
+	uistatus.OnChange(func() {
+		if !m.running.Load() {
+			return
+		}
+		m.app.QueueUpdateDraw(func() { m.projBarDirect() })
+	})
 	if err := m.Run(); err != nil {
 		fmt.Fprintf(os.Stderr, "TUI 退出: %v，回退经典模式\n", err)
 		fmt.Println(banner())

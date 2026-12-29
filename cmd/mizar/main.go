@@ -59,6 +59,7 @@ import (
 	"mizar/internal/skills"
 	"mizar/internal/systask"
 	"mizar/internal/trust"
+	"mizar/internal/uistatus"
 	"mizar/internal/userhooks"
 	"mizar/internal/win32"
 )
@@ -1210,6 +1211,9 @@ func main() {
 		Log: func(msg string) { log.Print(msg) },
 		// Env：插件读环境变量（HOME 做跨平台兜底，见 pluginEnv）。
 		Env: pluginEnv,
+		// UISetStatus：插件写状态栏命名段（status_bar(key, text)）。
+		// TUI 第一行与 WebUI 状态栏共用 internal/uistatus 注册表。
+		UISetStatus: uistatus.Set,
 		// DBQuery：内置数据库查询（sqlite3/mysql/postgres），插件 db_query() 直达
 		DBQuery: engine.DBQueryFn,
 		// DBExecBatch：事务批量执行，插件 db_exec_batch() 直达（连接池复用）
@@ -1240,6 +1244,10 @@ func main() {
 	runtimeMCPRegistry = mcpReg
 	// NetBridge：插件 TCP 网络能力（listen/dial/send/recv/close/stop），实现分布式通信/自定义协议
 	host.NetBridge = engine.NewNetBridge()
+	// UDPBridge：插件 UDP 能力（udp_listen/udp_send/udp_close）——局域网自发现用（广播/组播）
+	host.UDPBridge = engine.NewUDPBridge()
+	// LanScan：网段存活探测（lan_scan）——UDP 组播被网络设备拦掉时的发现兜底
+	host.LanScan = engine.LanScan
 	// FTPBridge：插件 FTP 客户端（connect/list/upload/download/mkdir/rmdir/delete/rename/close）
 	host.FTPBridge = engine.NewFTPBridge()
 	// WSClient：插件 WS 客户端（连外部长连接服务，如飞书），ws_connect/send/onmessage/close

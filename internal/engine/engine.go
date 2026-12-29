@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/dop251/goja"
@@ -14,19 +15,25 @@ import (
 
 // Engine 是 goja 运行时 + 宿主函数注册的封装。
 type Engine struct {
-	vm          *goja.Runtime
-	host        *HostFuncs
-	closed      bool
+	vm     *goja.Runtime
+	host   *HostFuncs
+	closed atomic.Bool
 	// vmMu 保护 goja Runtime 的并发调用：goja 明确 Runtime 非并发安全。
 	// serve/gui 模式下插件管理器是进程级共享的（agentPool 多会话真并发），
 	// 两个会话同时调用同一插件的 tool_*/command_* 会在同一个 Runtime 上
 	// 并发执行 JS——轻则结果串台，重则崩溃/死锁。TUI 单会话没暴露过。
-	vmMu        sync.Mutex
+	// 用可重入锁：JS 执行中可能同步回调宿主函数（hook_on），宿主函数又同步
+	// 调回 JS（同一 goroutine），普通 Mutex 会自锁死（TestHookOnGoja 就是这种）。
+	vmMu        reentrantMutex
 	callTimeout time.Duration
 	runTimeout  time.Duration
 	// hostBudget 宿主函数调用预算（P3）：防「一次回调里调一万次」这类放大攻击。
 	// nil = 不限（默认，保持现行为）。
 	hostBudget *hostBudget
+	// 周期回调表（every 宿主函数）：Engine.Close 时全部停止。
+	timerMu   sync.Mutex
+	timers    map[string]*jsTimer
+	nextTimer int
 }
 
 const defaultTimeout = 30 * time.Second
@@ -75,6 +82,10 @@ type HostFuncs struct {
 	Env func(name string) string
 	// WSEmit 向所有 WS 客户端广播自定义事件（event + JSON 数据）。
 	WSEmit func(event, dataJSON string)
+	// UISetStatus 写状态栏命名段（status_bar(key, text)）：text 为空=删除该段。
+	// 返回是否发生了变化。TUI 第一行与 WebUI 状态栏共用同一份注册表（internal/uistatus）。
+	// nil 时不注册 status_bar。
+	UISetStatus func(key, text string) bool
 	// WSClient 插件 WS 客户端桥（连外部 WS 服务，如飞书长连接）。
 	WSClient *WSClientBridge
 	// DBQuery 内置数据库查询：db_query(driver, dsn, sql) -> JSON。
@@ -99,6 +110,11 @@ type HostFuncs struct {
 	HostListen func(addr string, handler func(requestJSON string) string) (string, error)
 	// NetBridge 插件 TCP 网络能力（listen/dial/send/recv/close/stop）。
 	NetBridge *NetBridge
+	// UDPBridge 插件 UDP 网络能力（udp_listen/udp_send/udp_close）——
+	// 局域网自发现用（广播/组播）。nil 时不注册。
+	UDPBridge *UDPBridge
+	// LanScan 并发探测网段内存活主机（lan_scan / lan_ips）。nil 时不注册。
+	LanScan func(prefix string, port, timeoutMs int) (string, error)
 	// FTPBridge 插件 FTP 客户端能力（connect/list/upload/download/mkdir/rmdir/delete/rename/close）。
 	FTPBridge *FTPBridge
 	// BrowserBridge 插件真实浏览器驱动（CDP 直连客户机已有的 Chrome/Chromium/Edge/Brave/Firefox）。
@@ -265,11 +281,27 @@ func (e *Engine) registerHostFuncs() error {
 	if h.Sleep != nil {
 		reg("sleep", h.Sleep)
 	}
+	// 周期回调（goja 无事件循环，周期行为只能由 Go 侧驱动）：
+	// every(ms, cb) -> timerID，clear_every(timerID)。回调持 vmMu 串行执行。
+	reg("every", func(ms int, cb goja.Value) (string, error) {
+		if cb == nil || goja.IsUndefined(cb) || goja.IsNull(cb) {
+			return "", fmt.Errorf("every: 回调不能为空")
+		}
+		fn, ok := goja.AssertFunction(cb)
+		if !ok {
+			return "", fmt.Errorf("every: 第二个参数必须是函数")
+		}
+		return e.StartEvery(ms, fn)
+	})
+	reg("clear_every", func(id string) error { return e.StopEvery(id) })
 	if h.Env != nil {
 		reg("env", h.Env)
 	}
 	if h.WSEmit != nil {
 		reg("ws_emit", h.WSEmit)
+	}
+	if h.UISetStatus != nil {
+		reg("status_bar", h.UISetStatus)
 	}
 	if h.DBQuery != nil {
 		guarded("db_query", h.DBQuery)
@@ -295,6 +327,8 @@ func (e *Engine) registerHostFuncs() error {
 				return fmt.Errorf("hook_on: 第二个参数必须是函数")
 			}
 			return h.HookOn(event, func(ctxJSON string) (string, error) {
+				e.vmMu.Lock()
+				defer e.vmMu.Unlock()
 				res, err := fn(goja.Undefined(), e.vm.ToValue(ctxJSON))
 				if err != nil {
 					return "", err
@@ -309,7 +343,7 @@ func (e *Engine) registerHostFuncs() error {
 	if h.HostListen != nil {
 		// host_listen(addr, jsHandler) 启动 HTTP 服务器，收到请求后调用 JS handler。
 		// JS handler 接收 requestJSON，返回 responseJSON。
-		// 跨 goroutine 安全：用 sync.Mutex 保护 goja 调用。
+		// 跨 goroutine 安全：回调统一走 vmMu（可重入锁）串行化 goja 调用。
 		reg("host_listen", func(addr string, cb goja.Value) (string, error) {
 			if cb == nil || goja.IsUndefined(cb) || goja.IsNull(cb) {
 				return "", fmt.Errorf("host_listen: 回调不能为空")
@@ -318,10 +352,9 @@ func (e *Engine) registerHostFuncs() error {
 			if !ok {
 				return "", fmt.Errorf("host_listen: 第二个参数必须是函数")
 			}
-			var mu sync.Mutex
 			return h.HostListen(addr, func(reqJSON string) string {
-				mu.Lock()
-				defer mu.Unlock()
+				e.vmMu.Lock()
+				defer e.vmMu.Unlock()
 				res, err := fn(goja.Undefined(), e.vm.ToValue(reqJSON))
 				if err != nil {
 					return fmt.Sprintf(`{"status":500,"body":"%s"}`, err.Error())
@@ -343,6 +376,8 @@ func (e *Engine) registerHostFuncs() error {
 				return "", fmt.Errorf("tcp_listen: 第二个参数必须是函数")
 			}
 			return nb.Listen(addr, func(connID, remoteAddr string) {
+				e.vmMu.Lock()
+				defer e.vmMu.Unlock()
 				_, _ = fn(goja.Undefined(), e.vm.ToValue(connID), e.vm.ToValue(remoteAddr))
 			})
 		})
@@ -354,11 +389,39 @@ func (e *Engine) registerHostFuncs() error {
 				return fmt.Errorf("tcp_onrecv: 第二个参数必须是函数")
 			}
 			return nb.OnRecv(connID, func(data string) {
+				e.vmMu.Lock()
+				defer e.vmMu.Unlock()
 				_, _ = fn(goja.Undefined(), e.vm.ToValue(data))
 			})
 		})
 		reg("tcp_close", func(connID string) error { return nb.Close(connID) })
 		reg("tcp_stop", func(serverID string) error { return nb.Stop(serverID) })
+	}
+
+	// UDP 网络能力（局域网自发现）：udp_listen/udp_send/udp_close
+	if h.UDPBridge != nil {
+		ub := h.UDPBridge
+		reg("udp_listen", func(addr string, cb goja.Value) (string, error) {
+			if cb == nil || goja.IsUndefined(cb) || goja.IsNull(cb) {
+				return "", fmt.Errorf("udp_listen: 回调不能为空")
+			}
+			fn, ok := goja.AssertFunction(cb)
+			if !ok {
+				return "", fmt.Errorf("udp_listen: 第二个参数必须是函数")
+			}
+			return ub.Listen(addr, func(data, remoteAddr string) {
+				// 收包在独立 goroutine：必须持 vmMu 串行化（goja Runtime 非并发安全）
+				e.vmMu.Lock()
+				defer e.vmMu.Unlock()
+				_, _ = fn(goja.Undefined(), e.vm.ToValue(data), e.vm.ToValue(remoteAddr))
+			})
+		})
+		reg("udp_send", func(id, addr, data string) error { return ub.Send(id, addr, data) })
+		reg("udp_close", func(id string) error { return ub.Close(id) })
+	}
+	if h.LanScan != nil {
+		guarded("lan_scan", h.LanScan)
+		reg("lan_ips", LanIPs)
 	}
 
 	// FTP 客户端：ftp_connect/list/upload/download/mkdir/rmdir/delete/rename/close
@@ -460,7 +523,7 @@ func FSReadRangeFn(path string, offset, length int64) (string, int64, error) {
 
 // RunScript 执行一段 JS 源码，30s 超时防死循环。
 func (e *Engine) RunScript(name, src string) (err error) {
-	if e.closed {
+	if e.IsClosed() {
 		return fmt.Errorf("engine closed")
 	}
 	e.vmMu.Lock()
@@ -473,8 +536,8 @@ func (e *Engine) RunScript(name, src string) (err error) {
 	}()
 	// 30s 超时（goja 全局中断，脚本执行过久时抛出 *InterruptedError）
 	timer := time.AfterFunc(e.runTimeout, func() { e.vm.Interrupt("script timed out") })
-	defer timer.Stop()
 	_, err = e.vm.RunScript(name, src)
+	e.clearStaleInterrupt(timer)
 	if err != nil {
 		return fmt.Errorf("run script %s: %w", name, err)
 	}
@@ -491,7 +554,7 @@ func (e *Engine) Call(fn string, args ...any) (res any, err error) {
 // 供命令层把 @timeout 声明（如 /market 的 300s）传导到 goja 中断层——否则
 // 外层给了 300s、内层 30s 就 Interrupt，慢命令照样被掐死。
 func (e *Engine) CallWithTimeout(timeout time.Duration, fn string, args ...any) (res any, err error) {
-	if e.closed {
+	if e.IsClosed() {
 		return nil, fmt.Errorf("engine closed")
 	}
 	e.vmMu.Lock()
@@ -515,6 +578,7 @@ func (e *Engine) CallWithTimeout(timeout time.Duration, fn string, args ...any) 
 		params = append(params, e.vm.ToValue(a))
 	}
 	rv, err := f(goja.Undefined(), params...)
+	e.clearStaleInterrupt(timer)
 	if err != nil {
 		return nil, fmt.Errorf("call %s: %w", fn, err)
 	}
@@ -522,9 +586,53 @@ func (e *Engine) CallWithTimeout(timeout time.Duration, fn string, args ...any) 
 	return res, nil
 }
 
+// invokeJS 在持 vmMu 的前提下调用一个 JS 回调（every 定时器、网络回调等 Go 侧 goroutine 入口）。
+// 与 CallWithTimeout 同构，但直接接收 goja.Callable（不走全局名查找）。
+// 超时用 vm.Interrupt，panic 隔离，结束后清掉可能残留的中断标志。
+func (e *Engine) invokeJS(what string, fn goja.Callable, timeout time.Duration) (res any, err error) {
+	if fn == nil {
+		return nil, fmt.Errorf("%s: 回调为空", what)
+	}
+	if e.IsClosed() {
+		return nil, fmt.Errorf("engine closed")
+	}
+	e.vmMu.Lock()
+	defer e.vmMu.Unlock()
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("panic in %s: %v", what, r)
+		}
+	}()
+	if timeout <= 0 {
+		timeout = e.callTimeout
+	}
+	timer := time.AfterFunc(timeout, func() { e.vm.Interrupt(what + " timed out") })
+	defer timer.Stop()
+	rv, err := fn(goja.Undefined())
+	e.clearStaleInterrupt(timer)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", what, err)
+	}
+	if rv == nil || goja.IsUndefined(rv) || goja.IsNull(rv) {
+		return nil, nil
+	}
+	return rv.Export(), nil
+}
+
+// clearStaleInterrupt 在调用返回后清掉中断标志。
+// 为什么需要：time.AfterFunc 的 Interrupt 有可能在 JS 恰好返回的瞬间触发
+// （timer.Stop 返回 false），此时中断标志已置位但没人消费 —— goja 文档明确说
+// 「Runtime 空闲时被 Interrupt，下一次 Run* 会立刻被中断」，表现为下一次调用
+// 莫名其妙报 "call timed out"。持 vmMu 时清标志是安全的（此时没有 JS 在跑）。
+func (e *Engine) clearStaleInterrupt(t *time.Timer) {
+	if t != nil && !t.Stop() {
+		e.vm.ClearInterrupt()
+	}
+}
+
 // Has 检查 JS 中是否存在某函数。
 func (e *Engine) Has(fn string) bool {
-	if e.closed {
+	if e.IsClosed() {
 		return false
 	}
 	e.vmMu.Lock()
@@ -535,7 +643,7 @@ func (e *Engine) Has(fn string) bool {
 
 // GlobalNames 返回全局对象上的所有属性名（含函数）。
 func (e *Engine) GlobalNames() ([]string, error) {
-	if e.closed {
+	if e.IsClosed() {
 		return nil, fmt.Errorf("engine closed")
 	}
 	e.vmMu.Lock()
@@ -557,9 +665,13 @@ func (e *Engine) GlobalNames() ([]string, error) {
 	return out, nil
 }
 
-// Close 释放引擎。
+// IsClosed 引擎是否已关闭（周期回调 goroutine 用它判断是否该退出）。
+func (e *Engine) IsClosed() bool { return e.closed.Load() }
+
+// Close 释放引擎：标记关闭并停止全部周期回调（every 注册的定时器）。
 func (e *Engine) Close() {
-	e.closed = true
+	e.closed.Store(true)
+	e.stopAllTimers()
 }
 
 // CompileTS 用 esbuild 把 TS 源码编译为 ES2018 JS（goja 兼容目标）。

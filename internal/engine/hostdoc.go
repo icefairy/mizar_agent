@@ -64,6 +64,17 @@ JSON 字符串解析为 JS 对象。非法 JSON 抛错。
 	{Name: "sleep", Brief: "休眠毫秒", Full: `sleep(ms) -> void
 阻塞休眠指定毫秒。轮询场景配合使用。
 示例: sleep(1000)  // 等 1 秒`},
+	{Name: "every", Brief: "周期回调（Go 侧驱动，毫秒）", Full: `every(ms, cb) -> timerID
+注册周期回调：每 ms 毫秒调用 cb() 一次，返回 timerID（用 clear_every 停止）。
+goja 没有事件循环/定时器，周期行为只能靠它。最小 50ms（更小会被夹到 50，
+防毫秒级回调把引擎 VM 锁占满、其他调用全被饿死）。
+回调在独立 goroutine 里跑，但**持引擎 VM 锁串行执行**，与工具调用互斥；
+单次回调超过引擎默认超时（30s）会被中断。
+引擎卸载/热重载（plugin_cleanup）时全部定时器自动停止，不用手动清。
+示例: const t = every(5000, () => log("tick"));  ...  clear_every(t)`},
+	{Name: "clear_every", Brief: "停止周期回调", Full: `clear_every(timerID) -> void
+停止 every() 注册的周期回调。未找到该 id 会抛异常（幂等由插件自己保证）。
+示例: clear_every(t)`},
 	{Name: "llm_chat", Brief: "调用大模型对话", Full: `llm_chat(messagesJSON) -> string
 调用配置的大模型，messages 为 OpenAI 格式 JSON 数组，返回 assistant 文本。
 示例: llm_chat(json_encode([{role: "user", content: "你好"}]))`},
@@ -161,6 +172,15 @@ POSIX 路径拼接，自动处理分隔符。变参。
 向所有 WebSocket 客户端推送自定义事件（Server 模式）。
 示例: ws_emit("plugin_update", json_encode({v: 1}))`},
 
+	// ---- 状态栏 ----
+	{Name: "status_bar", Brief: "写状态栏命名段（如 peer 3 msg 2）", Full: `status_bar(key, text) -> bool
+在状态栏写一个「命名段」：TUI 第一行（项目行）末尾 + WebUI 状态栏都会显示。
+key 是段的标识（同名覆盖），text 为空串 = 删除该段。返回是否真的变了（变了才重绘）。
+是机器级常驻信息（不属于某个会话），与 toast（showNotice 的短暂提示）不同。
+**安全约定**：插件只写状态栏，不要用 volatile.append 把外部消息塞进模型上下文——
+让用户自己看、自己决定怎么处理（用 /a2a 之类的内部命令主动查看）。
+示例: status_bar("a2a", "peer 3 msg 2");  status_bar("a2a", "")  // 清空`},
+
 	// ---- LSP ----
 	{Name: "lsp_register_diagnostic", Brief: "注册 LSP 诊断提供者", Full: `lsp_register_diagnostic(name, fn) -> error
 注册诊断提供者，fn(uri) => string（诊断 JSON）。
@@ -186,6 +206,37 @@ connID 是服务端对这条连接的句柄，可用 tcp_send/tcp_onrecv/tcp_clo
 关闭连接。对已关闭的连接再次调用会抛异常（幂等由插件自己保证）。`},
 	{Name: "tcp_stop", Brief: "停止 TCP 服务器", Full: `tcp_stop(serverID) -> void
 停止监听并关闭 server 持有的所有连接。`},
+
+	// ---- UDP 网络（局域网自发现）----
+	{Name: "udp_listen", Brief: "监听 UDP 端口（支持组播）", Full: `udp_listen(addr, onPacket) -> sockID
+监听 UDP 数据报。onPacket(data, remoteAddr) 每收到一包回调一次（持 VM 锁串行）。
+addr 形式:
+  ":7801"                → 绑定全部网卡的本机端口
+  "0.0.0.0:7801"         → 同上
+  "239.255.42.99:7801"   → 组播组：绑定端口后 JoinGroup（自动开 SO_REUSEADDR，
+                           多进程可共享同一端口，适合每台机器都跑一个插件）
+收包回调在独立 goroutine 中执行，已持引擎 VM 锁，与工具调用互斥。
+示例: udp_listen(":7801", (data, from) => log(from + " " + data))`},
+	{Name: "udp_send", Brief: "发送 UDP 数据报（广播/组播/单播）", Full: `udp_send(sockID, addr, data) -> void
+向 addr 发一个 UDP 数据报。addr 可为 "255.255.255.255:7801"（广播）、
+"239.255.42.99:7801"（组播）、"192.168.1.10:7801"（单播）。
+Go 的 UDP socket 默认已置 SO_BROADCAST，广播可直接用。
+注意：组播/广播只在同一二层网段内可达，跨网段需路由支持。
+示例: udp_send(sock, "239.255.42.99:7801", json_encode({name: "alice"}))`},
+	{Name: "udp_close", Brief: "关闭 UDP 套接字", Full: `udp_close(sockID) -> void
+关闭 udp_listen 返回的套接字，停止收包。`},
+	{Name: "lan_scan", Brief: "并发探测网段内存活主机（TCP 连接探测）", Full: `lan_scan(prefix, port, timeoutMs) -> JSON
+并发 TCP 连接探测一个网段里哪些主机开着 port（发现兜底：UDP 组播被网络设备
+拦掉时用）。
+prefix: "192.168.1"（末段 1..254）或 CIDR "192.168.1.0/24"
+timeoutMs: 单主机超时（默认 300，上限 5000）
+返回: {"scanned":254,"alive":[{"ip":"192.168.1.10","ms":12}],"ms":180}
+并发 64 路，不阻塞太久（/24 网段一般 1s 内出结果）。
+示例: lan_scan("192.168.1", 7801, 300)`},
+	{Name: "lan_ips", Brief: "本机非回环 IPv4 地址（JSON 数组）", Full: `lan_ips() -> JSON
+返回本机非回环 IPv4 地址数组（JSON），如 ["192.168.1.10"]。
+用于在 hello 消息里自报地址（对面据此回连 TCP/HTTP）。
+示例: const ips = JSON.parse(lan_ips());`},
 
 	// ---- FTP 客户端 ----
 	{Name: "ftp_connect", Brief: "FTP 登录", Full: `ftp_connect(host, port, user, pass) -> ftpID

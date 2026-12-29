@@ -14,6 +14,8 @@
 - shell_exec(cmd) — 执行 shell 命令
 - log(msg) — 写日志
 - sleep(ms) — 休眠毫秒
+- every(ms, cb) — 周期回调（Go 侧驱动，毫秒）
+- clear_every(timerID) — 停止周期回调
 - llm_chat(messagesJSON) — 调用大模型对话
 - ai_chat(reqJSON) — 直连大模型对话（非流式，全参数）
 - ai_chat_stream(reqJSON, onDelta) — 直连大模型对话（流式）
@@ -34,6 +36,7 @@
 - url_parse(u) — 解析 URL 返回 JSON
 - count_tokens(text) — 估算文本 token 数
 - ws_emit(event, dataJSON) — 向 WS 客户端推送事件
+- status_bar(key, text) — 写状态栏命名段（如 peer 3 msg 2）
 - lsp_register_diagnostic(name, fn) — 注册 LSP 诊断提供者
 - lsp_register_completion(name, fn) — 注册 LSP 补全提供者
 - tcp_listen(addr, onAccept) — 启动 TCP 服务器
@@ -42,6 +45,11 @@
 - tcp_onrecv(connID, cb) — 注册 TCP 接收回调
 - tcp_close(connID) — 关闭 TCP 连接
 - tcp_stop(serverID) — 停止 TCP 服务器
+- udp_listen(addr, onPacket) — 监听 UDP 端口（支持组播）
+- udp_send(sockID, addr, data) — 发送 UDP 数据报（广播/组播/单播）
+- udp_close(sockID) — 关闭 UDP 套接字
+- lan_scan(prefix, port, timeoutMs) — 并发探测网段内存活主机（TCP 连接探测）
+- lan_ips() — 本机非回环 IPv4 地址（JSON 数组）
 - ftp_connect(host, port, user, pass) — FTP 登录
 - ftp_list(ftpID, dir) — FTP 列目录
 - ftp_upload(ftpID, localPath, remotePath) — FTP 上传
