@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<!--
+  mizar.exe 的应用清单（由 rsrc 编进 cmd/mizar/rsrc_windows_amd64.syso）。
+
+  为什么需要：
+    1) DPI：不声明 DPI 感知时 Windows 会把整个窗口位图拉伸，-mode gui 的
+       WebView2 界面在高分屏上发虚。这里要 PerMonitorV2（Win10 1703+），
+       老系统退回 per-monitor，再退回 system 感知。
+    2) 控件版本：要 Common Controls 6.0，否则窗口用 Win95 风格的老控件。
+    3) 长路径：longPathAware 与 Go 侧的长路径处理对齐。
+
+  注意：rsrc 按「先 manifest（id=1）、后图标（id=2）」的顺序分配资源 ID，
+  cmd/mizar/gui_windows.go 里的 guiIconResID 必须与之一致（=2）。
+-->
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <assemblyIdentity type="win32" name="Mizar.Agent" version="1.0.0.0" processorArchitecture="amd64"/>
+  <description>Mizar (开阳) —— 极简自举 Agent</description>
+  <dependency>
+    <dependentAssembly>
+      <assemblyIdentity type="win32" name="Microsoft.Windows.Common-Controls" version="6.0.0.0"
+                        processorArchitecture="amd64" publicKeyToken="6595b64144ccf1df" language="*"/>
+    </dependentAssembly>
+  </dependency>
+  <application xmlns="urn:schemas-microsoft-com:asm.v3">
+    <windowsSettings>
+      <dpiAware xmlns="http://schemas.microsoft.com/SMI/2005/WindowsSettings">true/pm</dpiAware>
+      <dpiAwareness xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">permonitorv2,permonitor,system</dpiAwareness>
+      <longPathAware xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">true</longPathAware>
+    </windowsSettings>
+  </application>
+  <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1">
+    <application>
+      <supportedOS Id="{e2011457-1546-43c5-a5fe-008deee3d3f0}"/><!-- Vista -->
+      <supportedOS Id="{35138b9a-5d96-4fbd-8e2d-a2440225f93a}"/><!-- Win7 -->
+      <supportedOS Id="{4a2f28e3-53b9-4441-ba9c-d69d4a4a6e38}"/><!-- Win8 -->
+      <supportedOS Id="{1f676c76-80e1-4239-95bb-83d0f6d0da78}"/><!-- Win8.1 -->
+      <supportedOS Id="{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}"/><!-- Win10/11 -->
+    </application>
+  </compatibility>
+</assembly>

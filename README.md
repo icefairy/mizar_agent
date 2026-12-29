@@ -151,17 +151,20 @@ mizar -gw-probe    # 自检：凭据 / 机器人身份 / 长连接
 
 ⚠️ 不要和其它机器人框架共用同一个 `app_id`（消息会被随机抢走）。
 
-### 6.6 Windows 原生窗口外壳（`-mode gui`）
+### 6.6 Windows 原生窗口外壳（`-mode gui`，Windows 默认模式）
 ```bash
-mizar -mode gui          # Windows：起本地 Web UI + 原生窗口（不弹默认浏览器）
+mizar                    # Windows 双击 exe 即此模式：本地 Web UI + 原生窗口
 mizar -mode gui -addr :3003
+mizar -mode serve        # 想用浏览器打开时指定
 ```
 窗口用系统自带的 Edge **WebView2** 承载同一套 Web UI（标题「开阳 Mizar」、1280×860、数据目录 `~/.mizar/webview2`），**免登**（加载一次性 `/web/login-ticket` 链接）；关闭窗口即优雅关闭服务并退出，控制台黑框在窗口开起来后自动隐藏。
 
-- 别名：`desktop` / `window` / `app`；想长期生效写 `~/.mizar/config.json` 的 `"run_mode": "gui"`
+- **Windows 未配置 `-mode` / `run_mode` 时默认就是 `gui`**（其它平台仍默认 `interactive` 终端）
+- 别名：`desktop` / `window` / `app`；也可以用 `~/.mizar/config.json` 的 `"run_mode": "gui"` 显式固定
 - **回退**：目标机没装 WebView2 Runtime（Win7 / 精简系统）时自动退回默认浏览器打开，并打印地址
 - 原生外壳只 Windows 有；其它平台 `-mode gui` 提示后同样回退浏览器
 - 纯 Go 实现（`github.com/jchv/go-webview2`，内嵌 `WebView2Loader.dll`），**不需要 cgo**，交叉编译链不变
+- **exe 图标 + 清单**：由 `docs/logo.svg` 生成的 `docs/logo.ico` 与 `cmd/mizar/mizar.exe.manifest` 一起编进 `cmd/mizar/rsrc_windows_amd64.syso`（窗口/任务栏/资源管理器都显示 logo，DPI 感知 PerMonitorV2）；换图标跑 `make icon`
 
 ### 7. 会话记忆
 - 按工作目录自动恢复/创建会话（path-scoped），JSONL 持久化，每条消息带毫秒时间戳

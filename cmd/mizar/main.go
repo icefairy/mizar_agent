@@ -777,7 +777,7 @@ func main() {
 
 		// Server 模式（持久运行 daemon）
 		serve  = flag.Bool("serve", false, "启动 Server 模式（Web UI，持久运行）")
-		mode   = flag.String("mode", "", "运行模式: gui(Windows 原生窗口外壳，推荐) | serve(webui，用浏览器打开) | gateway(IM 网关) | cli(终端交互)；未设置时读 config.run_mode，仍空则 Windows 默认 serve")
+		mode   = flag.String("mode", "", "运行模式: gui(Windows 原生窗口外壳，推荐) | serve(webui，用浏览器打开) | gateway(IM 网关) | cli(终端交互)；未设置时读 config.run_mode，仍空则 Windows 默认 gui")
 		addr   = flag.String("addr", ":3003", "Server 监听地址")
 		token  = flag.String("token", "", "Server Bearer token (空=不认证)")
 		httpOn = flag.Bool("http", true, "Server: 启用 OpenAI 兼容 HTTP")
@@ -1127,7 +1127,7 @@ func main() {
 	}
 
 	// —— 运行模式分发：显式 -serve/-gateway > -mode > config.run_mode > 平台默认 ——
-	// Windows 未配置时默认 serve（双击 exe 直接开 Web UI，降低门槛），
+	// Windows 未配置时默认 gui（双击 exe 直接开原生窗口，降低门槛；窗口不可用才回退浏览器），
 	// 其它平台默认 interactive（保留终端调试习惯）。一次性命令（版本/MCP/工具/任务书等）都在上文已 return，不受影响。
 	cfgRunMode := ""
 	if cfgErr == nil && cfg != nil {

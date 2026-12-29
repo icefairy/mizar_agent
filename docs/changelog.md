@@ -19,6 +19,9 @@
   - 仍然**免登**：窗口打开的是同一个一次性 `/web/login-ticket?ticket=…` 链接；新增 `waitPortReady()` 轮询 dial 等服务真正监听（原来的固定 `sleep 400ms` 在慢机器上会让窗口抢跑、白页 + ticket 失效）。
   - **回退**：WebView2 不可用（Win7 / 精简系统未装 Runtime）或非 Windows 平台，自动退回默认浏览器打开并打印地址，不阻塞使用。
   - 改动：`cmd/mizar/runmode.go`（`normalizeRunMode` 识别 gui 及其别名）、`cmd/mizar/gui_windows.go` / `gui_other.go`（新）、`cmd/mizar/main.go`（runMode 分发 + 打开窗口分支 + `waitPortReady`）、`cmd/mizar/runmode_test.go`（gui 用例）。
+- **Windows 平台默认模式改为 `gui`**（此前是 `serve`）：双击 exe 直接就是应用窗口，不再弹浏览器；`-mode serve` 仍可要回浏览器，其它平台仍默认 `interactive`。`effectiveRunMode` / `runmode_test.go` / `mizar-config` 技能同步。
+- **Windows exe 图标 + 应用清单**：`docs/logo.svg`（矢量）→ `docs/logo.ico`（16/32/48/64/128/256 六尺寸，`scripts/gen_logo_ico.py`：Chrome headless 渲染 1024 透明 PNG → Pillow 打包，本机没有 rsvg/inkscape）+ `cmd/mizar/mizar.exe.manifest`（DPI 感知 PerMonitorV2、Common Controls 6、longPathAware、Win7~Win11 supportedOS）→ rsrc 编成 `cmd/mizar/rsrc_windows_amd64.syso`（产物入库，`make icon` 可重生成）。
+  - 资源 ID 约定：manifest=1、图标组=2（`guiIconResID`，窗口/任务栏用；传 0 会退回 `IDI_APPLICATION` 白纸图标）。
 
 ## [未发布] — 2026-12-28 Windows TUI 输入法在文本中间插字只剩首字在位
 

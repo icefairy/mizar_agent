@@ -24,6 +24,12 @@ import (
 // guiWindowTitle 应用窗口标题。
 const guiWindowTitle = "开阳 Mizar"
 
+// guiIconResID 窗口/任务栏图标在 exe 资源里的 ID（= RT_GROUP_ICON）。
+// 由 rsrc 决定：cmd/mizar/rsrc_windows_amd64.syso 里 manifest 先分配 id=1、
+// 图标组随后拿 id=2 —— 改 manifest 或图标顺序时要同步这里。
+// 传 0 的话 go-webview2 会退回 LoadImage(32512)=IDI_APPLICATION 那个白纸图标。
+const guiIconResID = 2
+
 // guiUnsupportedNudge Windows 原生外壳可用，无需提示。
 func guiUnsupportedNudge() string { return "" }
 
@@ -42,6 +48,7 @@ func runGUIWindow(url string) error {
 			Title:  guiWindowTitle,
 			Width:  1280,
 			Height: 860,
+			IconId: guiIconResID,
 			Center: true,
 		},
 	})

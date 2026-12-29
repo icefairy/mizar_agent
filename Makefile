@@ -38,7 +38,7 @@ LDFLAGS := -s -w
 TRIM    := -trimpath
 GOENV   := CGO_ENABLED=0 GOAMD64=v1
 
-.PHONY: all build debug dynamic test build-zig release release-tgz release-amd64 release-arm64 release-windows release-windows-win7 release-windows-both release-xz release-xz-amd64 release-xz-arm64 release-xz-windows upx clean zig-fetch zig-embed zig-select zig-clean webui-css webui-css-watch
+.PHONY: all build debug dynamic test build-zig release release-tgz release-amd64 release-arm64 release-windows release-windows-win7 release-windows-both release-xz release-xz-amd64 release-xz-arm64 release-xz-windows upx clean zig-fetch zig-embed zig-select zig-clean webui-css webui-css-watch icon
 
 all: build
 
@@ -72,6 +72,14 @@ webui-css:
 	cd tools/webui-css && npm run build
 webui-css-watch:
 	cd tools/webui-css && npm run watch
+
+# Windows 图标 + 应用清单：docs/logo.svg → docs/logo.ico → cmd/mizar/rsrc_windows_amd64.syso。
+# 两个产物都入库（syso 由 Go 在 GOOS=windows 时自动链接），只有换图标/改清单时才重跑。
+# 前置：python3 + Pillow、Chrome/Chromium（headless 渲染 SVG）、go run rsrc（首次会下载模块）。
+icon:
+	python3 scripts/gen_logo_ico.py
+	go run github.com/akavel/rsrc@v0.10.2 -manifest cmd/mizar/mizar.exe.manifest -ico docs/logo.ico -arch amd64 -o cmd/mizar/rsrc_windows_amd64.syso
+	@ls -l docs/logo.ico cmd/mizar/rsrc_windows_amd64.syso
 
 # 默认发布：两平台（linux/amd64 + windows/amd64）strip 构建，纯静态可跨发行版部署
 #
