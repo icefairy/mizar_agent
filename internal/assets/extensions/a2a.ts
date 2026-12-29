@@ -5,6 +5,9 @@
  * 无中心：每个 mizar 实例监听 UDP 7801（组播 239.255.42.99 + 广播 255.255.255.255）。
  * 发现：启动时广播一轮 hello（探测，收到会回 hello）；之后靠**心跳 beat**
  * （默认 15 秒一次，单向、不要求回复）维持在线状态。想立刻重探用 /a2a discover。
+ * 跨网段 / 跨 NAT（组播和广播都出不去）：在 a2a.json 的 "peers" 里配静态地址
+ * （/a2a peer add 10.1.11.194:7801），hello/beat 除了组播广播还会**单播**给它；
+ * 收到对方的包时用**包的源地址**回单播（NAT 打洞回来的那条路，不能按名片端口）。
  * 消息走同一通道，按 to 过滤。
  *
  * 安全约定：**收到消息只进 inbox + 状态栏计数 + 主动提示用户（notify_user），
@@ -24,6 +27,7 @@
  *   /a2a role <role>            改角色
  *   /a2a heartbeat [秒|off]     心跳间隔（默认 15s）
  *   /a2a discover               主动探测一轮
+ *   /a2a peer add <ip:port>     加静态 peer 地址（跨网段时组播到不了，靠单播）
  *   /a2a clear                  清空收件箱
  */
 
@@ -67,6 +71,7 @@ interface A2AState {
   group: string;
   secret: string;
   heartbeat_sec?: number; // 心跳间隔（秒）；0 = 关闭；缺省 = DEFAULT_HEARTBEAT_SEC
+  peers: string[]; // 静态 peer 地址（"ip:port"）——跨网段时组播广播到不了，靠它单播捎带
   projects: Project[];
   current: string;
   inbox: Msg[];
@@ -111,6 +116,8 @@ function loadState(): A2AState {
     group: String(o.group || DEFAULT_GROUP),
     secret: String(o.secret || ""),
     heartbeat_sec: isFinite(hb) && hb >= 0 ? Math.floor(hb) : DEFAULT_HEARTBEAT_SEC,
+    peers: (Array.isArray(o.peers) ? o.peers : []).map(function (x: any) { return String(x || "").trim(); })
+      .filter(function (x: string) { return x.length > 0; }),
     projects: Array.isArray(o.projects) ? o.projects : [],
     current: String(o.current || ""),
     inbox: Array.isArray(o.inbox) ? o.inbox : [],
@@ -199,6 +206,7 @@ function myCard(): any {
     name: s.name,
     role: s.role,
     instance: myInstance,
+    port: s.port, // 对方据此把自己记成「地址 + 端口」，供单播回连
     projects: projs,
     ts: time_unix(),
   };
@@ -209,37 +217,80 @@ function sendUDP(addr: string, data: string): void {
   try { udp_send(udpSock, addr, data); } catch (e) { /* ignore */ }
 }
 
+// extraAddrs 组播/广播之外还要**单播**的对端地址：
+//   1) 配置里的静态 peers（跨网段必需：组播/广播出不了本网段）
+//   2) 从收到的 hello/beat 里学到的对方地址（对端不会再广播过来，靠这个维持）
+// 注意去重（同一地址可能既是静态又被学到）。
+function extraAddrs(): string[] {
+  const s = loadState();
+  const out: string[] = [];
+  const seenAddr: Record<string, boolean> = {};
+  function push(a: string): void {
+    const v = String(a || "").trim();
+    if (!v || seenAddr[v]) return;
+    seenAddr[v] = true;
+    out.push(v);
+  }
+  for (let i = 0; i < s.peers.length; i++) {
+    push(s.peers[i].indexOf(":") > 0 ? s.peers[i] : s.peers[i] + ":" + s.port);
+  }
+  const keys = Object.keys(peers);
+  for (let i = 0; i < keys.length; i++) {
+    const a = peers[keys[i]].addr;
+    if (a) push(a);
+  }
+  return out;
+}
+
+// sendAll 组播 + 广播 + 单播（静态 peers 与已学到的对端地址）。
+function sendAll(data: string, skip?: string): void {
+  const s = loadState();
+  sendUDP(s.group + ":" + s.port, data);
+  sendUDP("255.255.255.255:" + s.port, data);
+  const ex = extraAddrs();
+  for (let i = 0; i < ex.length; i++) {
+    if (skip && ex[i] === skip) continue;
+    sendUDP(ex[i], data);
+  }
+}
+
 // broadcastHello(probe=true) 广播一次 hello。
 // probe=true 表示「我在探测，收到请回我一条 hello」（启动 / /a2a discover 用）。
 // 对方收到 probe 会回一条 probe=false 的 hello —— 只回一次，不会互相刷。
 function broadcastHello(probe: boolean): void {
-  const s = loadState();
   const pkt = Object.assign({ t: "hello", id: uuid(), probe: probe }, myCard());
-  const data = JSON.stringify(pkt);
-  sendUDP(s.group + ":" + s.port, data);
-  sendUDP("255.255.255.255:" + s.port, data);
+  sendAll(JSON.stringify(pkt));
 }
 
 // broadcastBeat 心跳：只带名片，不要求回复（收到不触发任何回包）。
 function broadcastBeat(): void {
-  const s = loadState();
   const pkt = Object.assign({ t: "beat", id: uuid() }, myCard());
-  const data = JSON.stringify(pkt);
-  sendUDP(s.group + ":" + s.port, data);
-  sendUDP("255.255.255.255:" + s.port, data);
+  sendAll(JSON.stringify(pkt));
+}
+
+// addrFrom 从收到的包里推出对方的单播地址：直接用包的**源地址**（ip:port）。
+// 为什么不用名片里的 port：对端如果在本网段，源端口就是它的监听端口；
+// 如果跨 NAT（如 WSL2），源地址是 NAT 映射出来的（IP+临时端口），而这条映射
+// 是我们刚发出的包换来的「洞」——只有回这个地址才进得去。用名片 port 会打到宿主上丢掉。
+function addrFrom(p: any, fromAddr: string): string {
+  const v = String(fromAddr || "").trim();
+  if (!v) return "";
+  return v.indexOf(":") > 0 ? v : "";
 }
 
 // handleBeat 心跳：更新 peer 的 seen（未知节点也顺手收下名片，但不回包）。
-function handleBeat(p: any): void {
+function handleBeat(p: any, fromAddr: string): void {
   const name = String(p.name || "");
   const s = loadState();
   if (!name || name === s.name) return;
   const old = peers[name];
   if (!old) {
-    handleHello(p);
+    handleHello(p, fromAddr);
     return;
   }
   old.seen = time_unix();
+  const a = addrFrom(p, fromAddr);
+  if (a) old.addr = a;
   if (p.role !== undefined) old.role = String(p.role || "");
   if (Array.isArray(p.projects)) {
     const projs: Project[] = [];
@@ -265,7 +316,7 @@ function toMatches(to: string, s: A2AState): boolean {
   return false;
 }
 
-function handleHello(p: any): void {
+function handleHello(p: any, fromAddr?: string): void {
   const name = String(p.name || "");
   const s = loadState();
   if (!name || name === s.name) return;
@@ -282,7 +333,7 @@ function handleHello(p: any): void {
     role: String(p.role || ""),
     projects: projs,
     instance: String(p.instance || ""),
-    addr: "",
+    addr: addrFrom(p, fromAddr || ""),
     seen: time_unix(),
   };
   if (isNew) {
@@ -331,14 +382,14 @@ function handleMsg(p: any): void {
   try { log("a2a: 收到消息 " + id.slice(0, 8) + " 来自 " + m.from + " → " + to); } catch (e) { /* ignore */ }
 }
 
-function onPacket(data: string, _fromAddr: string): void {
+function onPacket(data: string, fromAddr: string): void {
   let p: any;
   try { p = JSON.parse(data); } catch (e) { return; }
   if (!p || typeof p !== "object") return;
   if (p.instance === myInstance) return; // 自己发的包（组播环回）
   const t = String(p.t || "");
-  if (t === "hello") { handleHello(p); return; }
-  if (t === "beat") { handleBeat(p); return; }
+  if (t === "hello") { handleHello(p, fromAddr); return; }
+  if (t === "beat") { handleBeat(p, fromAddr); return; }
   if (t === "msg") { handleMsg(p); return; }
 }
 
@@ -442,6 +493,9 @@ function cmdHelp(): string {
     "  /a2a project add <id> <name> [branch]   添加项目（id 自定义，不依赖目录名）",
     "  /a2a project use <id>         切换当前项目",
     "  /a2a project del <id>         删除项目",
+    "  /a2a peer                     列出静态 peer 地址（跨网段单播用）",
+    "  /a2a peer add <ip[:port]>     添加静态 peer 地址（组播到不了时靠单播）",
+    "  /a2a peer del <ip[:port]>     删除静态 peer 地址",
     "  /a2a name <name>              设置本机名字",
     "  /a2a role <role>              设置角色（如 dev / jragent）",
     "  /a2a clear                    清空收件箱",
@@ -472,6 +526,7 @@ function cmdStatus(s: A2AState): string {
   lines.push(projLine);
   const hb = s.heartbeat_sec === undefined ? DEFAULT_HEARTBEAT_SEC : s.heartbeat_sec;
   lines.push("  peers: " + peerCount() + " 在线 / " + knownCount() + " 已知（在线阈值 " + peerTTL() + "s）");
+  lines.push("  静态地址: " + (s.peers.length > 0 ? s.peers.join(", ") : "（无）— /a2a peer add <ip:port> 跨网段用"));
   lines.push("  心跳: " + (hb > 0 ? hb + " 秒一次（/a2a heartbeat <秒> 可改）" : "已关闭（/a2a heartbeat 15 开启）"));
   lines.push("  inbox: " + unreadCount() + " 未读 / " + s.inbox.length + " 条");
   lines.push("  配置: " + statePath());
@@ -484,6 +539,7 @@ function cmdPeers(s: A2AState): string {
   if (keys.length === 0) {
     return "还没有发现任何 peer。\n" +
       "  试一下 /a2a discover 主动探测一轮（同网段其他 mizar 实例会回 hello）。\n" +
+      "  跨网段（组播/广播出不去）时用 /a2a peer add <ip:port> 加静态地址，走单播。\n" +
       "  检查: /a2a 看监听状态；网段是否一致（组播 239.255.42.99）。";
   }
   keys.sort();
@@ -496,6 +552,7 @@ function cmdPeers(s: A2AState): string {
     lines.push("  " + (on ? "●" : "○") + " " + p.name +
       (p.role ? " (" + p.role + ")" : "") +
       "  [" + projLabel(p.projects) + "]" +
+      (p.addr ? "  " + p.addr : "") +
       "  " + (on ? ago(p.seen) : "离线 " + ago(p.seen)));
   }
   lines.push("  /a2a discover 重新探测一轮（广播 hello，同网段节点会回应）");
@@ -583,9 +640,14 @@ function cmdSend(s: A2AState, rest: string): string {
   };
   const data = JSON.stringify(pkt);
   let sent = 0;
-  try { udp_send(udpSock, s.group + ":" + s.port, data); sent++; } catch (e) { /* ignore */ }
-  try { udp_send(udpSock, "255.255.255.255:" + s.port, data); sent++; } catch (e) { /* ignore */ }
-  if (sent === 0) return "发送失败（组播和广播都没发出去）";
+  const s2 = loadState();
+  try { udp_send(udpSock, s2.group + ":" + s2.port, data); sent++; } catch (e) { /* ignore */ }
+  try { udp_send(udpSock, "255.255.255.255:" + s2.port, data); sent++; } catch (e) { /* ignore */ }
+  const ex = extraAddrs();
+  for (let i = 0; i < ex.length; i++) {
+    try { udp_send(udpSock, ex[i], data); sent++; } catch (e) { /* ignore */ }
+  }
+  if (sent === 0) return "发送失败（组播、广播和单播地址都没发出去）";
   return "✅ 已发送 → " + to + "（" + text.length + " 字）";
 }
 
@@ -664,6 +726,60 @@ function cmdRole(s: A2AState, rest: string): string {
   return "✅ 角色已设为 " + v;
 }
 
+function cmdPeer(s: A2AState, rest: string): string {
+  const f = rest.split(/\s+/).filter((x: string) => x.length > 0);
+  if (f.length === 0) {
+    const lines: string[] = ["静态 peer 地址（跨网段单播用，" + s.peers.length + " 个）:"];
+    if (s.peers.length === 0) {
+      lines.push("  （空）— 加一个: /a2a peer add 10.1.11.194:7801");
+    } else {
+      for (let i = 0; i < s.peers.length; i++) lines.push("  " + s.peers[i]);
+    }
+    const ks = Object.keys(peers);
+    const learned: string[] = [];
+    for (let i = 0; i < ks.length; i++) {
+      if (peers[ks[i]].addr) learned.push(peers[ks[i]].name + " = " + peers[ks[i]].addr);
+    }
+    lines.push("自动学到的地址（" + learned.length + "）: " + (learned.length ? learned.join("  ") : "（无）"));
+    lines.push("  /a2a peer add <ip[:port]> [更多...]   添加（可一次加多个，空格分隔）");
+    lines.push("  /a2a peer del <ip[:port]>             删除");
+    return lines.join("\n");
+  }
+  const sub = f[0].toLowerCase();
+  if (sub === "add") {
+    const args: string[] = f.slice(1);
+    if (args.length === 0) return "用法: /a2a peer add <ip[:port]> [更多...]";
+    const added: string[] = [];
+    for (let i = 0; i < args.length; i++) {
+      const a = args[i].indexOf(":") > 0 ? args[i] : args[i] + ":" + s.port;
+      if (s.peers.indexOf(a) >= 0) continue;
+      s.peers.push(a);
+      added.push(a);
+    }
+    if (added.length === 0) return "这些地址已在列表里";
+    saveState();
+    broadcastHello(true);
+    return "✅ 已添加 " + added.join(", ") + "（已发一轮 hello 探测）";
+  }
+  if (sub === "del" || sub === "rm") {
+    const args: string[] = f.slice(1);
+    if (args.length === 0) return "用法: /a2a peer del <ip[:port]>";
+    const removed: string[] = [];
+    for (let i = 0; i < args.length; i++) {
+      const a = args[i].indexOf(":") > 0 ? args[i] : args[i] + ":" + s.port;
+      const idx = s.peers.indexOf(a);
+      if (idx >= 0) {
+        s.peers.splice(idx, 1);
+        removed.push(a);
+      }
+    }
+    if (removed.length === 0) return "列表里没有这个地址";
+    saveState();
+    return "✅ 已删除 " + removed.join(", ");
+  }
+  return "未知子命令: " + sub + "（add | del）";
+}
+
 function cmdHeartbeat(s: A2AState, rest: string): string {
   const cur = s.heartbeat_sec === undefined ? DEFAULT_HEARTBEAT_SEC : s.heartbeat_sec;
   const v = rest.trim().toLowerCase();
@@ -702,8 +818,9 @@ function cmdClear(s: A2AState): string {
  * A2A 局域网 P2P 协作（自发现 + 消息 + 状态栏）。用户主动查看，不自动注入模型上下文。
  * 用法: /a2a ｜ /a2a help 查看全部子命令
  * @timeout 30s
- * @complete peers discover heartbeat inbox read send project name role clear help
+ * @complete peers discover heartbeat inbox read send project peer name role clear help
  * @complete project: add use del
+ * @complete peer: add del
  * @complete heartbeat: off
  */
 export function command_a2a(args: string): string {
@@ -723,6 +840,7 @@ export function command_a2a(args: string): string {
   if (sub === "read") return cmdRead(s, rest);
   if (sub === "send") return cmdSend(s, rest);
   if (sub === "project") return cmdProject(s, rest);
+  if (sub === "peer") return cmdPeer(s, rest);
   if (sub === "name") return cmdName(s, rest);
   if (sub === "role") return cmdRole(s, rest);
   if (sub === "heartbeat" || sub === "hb") return cmdHeartbeat(s, rest);
