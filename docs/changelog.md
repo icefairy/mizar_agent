@@ -1,3 +1,11 @@
+## [未发布] — 2026-12-29 本地构建默认不再内嵌 Zig；GitHub Actions 出的包仍带 Zig
+
+### 🔧 构建
+- **`Makefile` 新增 `ZIG` 开关（默认 `0`）**：`make build` / `make release` / `release-amd64` / `release-arm64` / `release-windows` / `release-windows-win7` 默认都不再 `zigdist-select` 内嵌 Zig 归档（linux-amd64 由 126MB → 71MB，windows-amd64 168MB → 73MB）。要带 Zig 显式传 `ZIG=1`（`make release ZIG=1`），此时按平台内嵌对应归档的旧行为不变；`make build-zig` 仍可用。
+- **`scripts/build-win7.sh`** 同步：默认 `zigdist-select none`，只有 `ZIG=1` 才嵌 `x86_64-windows`（`make release-windows-win7` 已把 `ZIG` 透传下去）。
+- **`.github/workflows/release-assets.yml`**：GitHub 出的 Release 包一律 `make release ZIG=1` / `make release-arm64 ZIG=1`（新增 step 输出 `flag`，`workflow_dispatch` 勾 `skip_zig` 时 `flag=0` 不嵌）；Win7 步骤同样透传 `ZIG` 环境变量。即「本地精简、GitHub 带 Zig」两套口径。
+- README「构建与发布」「内嵌 Zig 工具链」两节口径同步。
+
 ## [未发布] — 2026-12-29 内置技能 a2a + a2a_* 工具（模型可直接收发 A2A 消息）
 
 ### ✨ 新特性

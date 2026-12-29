@@ -5,6 +5,7 @@
 #   make debug     本机构建（带调试信息，未 strip）
 #   make test      全量测试
 #   make release   默认发布：只 build 两个最常用平台（linux/amd64 + windows/amd64），strip 纯静态
+#                  默认**不内嵌 Zig**（ZIG=0）；需要带 Zig 版本传 ZIG=1（GitHub Actions 就这么出包）
 #                  到 dist/，随后自动打成带版本号的 tgz 放 /data/store/softs/mizar，
 #                  每个平台仅保留最新两个版本（清理逻辑见 release-tgz 目标）。
 #                  arm64 / win7 99% 用不上，已拆成独立按需任务，详见下方。
@@ -38,6 +39,13 @@ VERSION := $(shell sed -n 's/^var version = "\(.*\)"/\1/p' cmd/mizar/main.go)
 LDFLAGS := -s -w
 TRIM    := -trimpath
 GOENV   := CGO_ENABLED=0 GOAMD64=v1
+# 是否把 Zig 工具链 go:embed 进发布产物：
+#   0（默认）—— 本地/常规发布不带 Zig（常用机器上该释放的早已释放，没必要每个包都背 50MB+）
+#   1        —— 按平台内嵌对应归档（GitHub Actions 出的就是这份，目标机 /zig init 可离线释放）
+# 用法: make release ZIG=1
+ZIG ?= 0
+ZIG_ON := $(filter 1,$(ZIG))
+zig_sel = $(if $(ZIG_ON),$(1),none)
 
 .PHONY: all build debug dynamic test build-zig release release-tgz release-amd64 release-arm64 release-windows release-windows-win7 release-windows-both release-xz release-xz-amd64 release-xz-arm64 release-xz-windows upx clean zig-fetch zig-embed zig-select zig-clean webui-css webui-css-watch icon
 
@@ -91,11 +99,11 @@ icon:
 # 归档不在 ~/.cache/zig 时自动跳过内嵌（二进制照常产出，/zig 会提示未内嵌）。
 release:
 	@mkdir -p dist
-	@echo ">>> linux/amd64（内嵌 x86_64-linux Zig）"
-	@scripts/zigdist-select.sh x86_64-linux || true
+	@echo ">>> linux/amd64$(if $(ZIG_ON),（内嵌 x86_64-linux Zig）,（不内嵌 Zig）)"
+	@scripts/zigdist-select.sh $(call zig_sel,x86_64-linux) || true
 	GOOS=linux   GOARCH=amd64 $(GOENV) go build -ldflags="$(LDFLAGS)" $(TRIM) -o dist/$(BINARY)-linux-amd64 $(PKG)
-	@echo ">>> windows/amd64（内嵌 x86_64-windows Zig）"
-	@scripts/zigdist-select.sh x86_64-windows || true
+	@echo ">>> windows/amd64$(if $(ZIG_ON),（内嵌 x86_64-windows Zig）,（不内嵌 Zig）)"
+	@scripts/zigdist-select.sh $(call zig_sel,x86_64-windows) || true
 	GOOS=windows GOARCH=amd64 $(GOENV) go build -ldflags="$(LDFLAGS) -X main.buildTag=win10-native" $(TRIM) -o dist/$(BINARY)-windows-amd64.exe $(PKG)
 	@scripts/zigdist-select.sh none >/dev/null 2>&1 || true
 	@echo "--- dist/ ---"
@@ -133,13 +141,13 @@ release-tgz:
 # 用法: make release-amd64 / make release-arm64
 release-amd64:
 	@mkdir -p dist
-	@scripts/zigdist-select.sh x86_64-linux || true
+	@scripts/zigdist-select.sh $(call zig_sel,x86_64-linux) || true
 	GOOS=linux GOARCH=amd64 $(GOENV) go build -ldflags="$(LDFLAGS)" $(TRIM) -o dist/$(BINARY)-linux-amd64 $(PKG)
 	@ls -lh dist/$(BINARY)-linux-amd64 | awk '{print $$5, $$9}'
 
 release-arm64:
 	@mkdir -p dist
-	@scripts/zigdist-select.sh aarch64-linux || true
+	@scripts/zigdist-select.sh $(call zig_sel,aarch64-linux) || true
 	GOOS=linux GOARCH=arm64 $(GOENV) go build -ldflags="$(LDFLAGS)" $(TRIM) -o dist/$(BINARY)-linux-arm64 $(PKG)
 	@scripts/zigdist-select.sh none >/dev/null 2>&1 || true
 	@$(MAKE) --no-print-directory release-tgz TARBALL_KEYS=linux-arm64
@@ -150,7 +158,7 @@ release-arm64:
 # -X main.buildTag=win10-native 让 -version 自报家门，避免现场装错包。
 release-windows:
 	@mkdir -p dist
-	@scripts/zigdist-select.sh x86_64-windows || true
+	@scripts/zigdist-select.sh $(call zig_sel,x86_64-windows) || true
 	GOOS=windows GOARCH=amd64 $(GOENV) go build -ldflags="$(LDFLAGS) -X main.buildTag=win10-native" $(TRIM) -o dist/$(BINARY)-windows-amd64.exe $(PKG)
 	@scripts/zigdist-select.sh none >/dev/null 2>&1 || true
 	@$(MAKE) --no-print-directory release-tgz TARBALL_KEYS=windows-amd64.exe
@@ -161,7 +169,7 @@ release-windows:
 # 这里改用打过 go-win7 补丁的 Go SDK 编译，业务代码零改动。
 # 详见 third_party/go-win7/README.md 与 scripts/build-win7.sh。
 release-windows-win7:
-	@HOME="$${HOME:-/root}" scripts/build-win7.sh
+	@HOME="$${HOME:-/root}" ZIG=$(ZIG) scripts/build-win7.sh
 	@$(MAKE) --no-print-directory release-tgz TARBALL_KEYS=win7.exe
 
 # 一次出两份 Windows 产物（内网同时有 Win7 和 Win10 机器时用这个）。

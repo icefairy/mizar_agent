@@ -308,7 +308,7 @@ git push github main
 git tag -a vX.Y.Z -m "vX.Y.Z: <一句话>"
 git push github vX.Y.Z
 ```
-`.github/workflows/release-assets.yml` 监听 `v*` tag，编译打包并上传 Release（统一 `xz -T0 -6` 压缩后上传）。也可在 Actions 页面手动 `workflow_dispatch` 指定 tag 重跑（`skip_zig` 跳过内嵌 Zig）。
+`.github/workflows/release-assets.yml` 监听 `v*` tag，编译打包并上传 Release（统一 `xz -T0 -6` 压缩后上传）。Actions 出的包**默认内嵌 Zig 工具链**（`make release ZIG=1`）；也可在 Actions 页面手动 `workflow_dispatch` 指定 tag 重跑（勾 `skip_zig` 则不嵌 Zig）。
 
 ---
 
@@ -316,7 +316,8 @@ git push github vX.Y.Z
 
 ```bash
 make build      # 默认 strip，不嵌 Zig
-make release    # strip + 多平台发布构建（各内嵌对应 Zig；linux-amd64 + windows-amd64）
+make release    # strip + 多平台发布构建（默认不嵌 Zig；linux-amd64 + windows-amd64）
+make release ZIG=1  # 同上，但每个平台内嵌自己那份 Zig 归档（GitHub Actions 出的就是这份）
 make icon       # 重生成 Windows exe 图标 + DPI 清单（docs/logo.svg → logo.ico → rsrc .syso）
 ./mizar --help
 ```
@@ -329,7 +330,8 @@ make icon       # 重生成 Windows exe 图标 + DPI 清单（docs/logo.svg → 
 
 内网目标机不一定自带编译器。Mizar 可把官方 Zig 归档内嵌进二进制，`/zig init` 释放后即可现场编译 C/Zig（`zig cc` 也是 C 编译器），产物以独立进程运行——**不涉及 cgo，不破坏纯静态单文件部署模型**。
 
-- **一包一架构**：发版前用 `scripts/zigdist-select.sh <平台>` 重排 `internal/zigboot/zigdist/`，每个二进制只带自己那份归档；本地 `make build` 默认不嵌 Zig
+- **默认不带 Zig**：`make build` / `make release` 默认 `ZIG=0`（不内嵌，产物小 50MB+）；要带 Zig 显式传 `ZIG=1`。**GitHub Actions 出的 Release 包一律 `ZIG=1`**（手动 `workflow_dispatch` 可勾 `skip_zig` 关掉）
+- **一包一架构**：`ZIG=1` 时用 `scripts/zigdist-select.sh <平台>` 重排 `internal/zigboot/zigdist/`，每个二进制只带自己那份归档
 - **目标侧命令**：`/zig` 状态、`/zig init` 原子释放到 `~/.cache/mizar/zig/<平台>/`（`MIZAR_ZIG_CACHE` 可改，`-f` 强制）、`/zig path`、`/zig clean`、`/zig new-mcp ./myserver` 生成 MCP server 骨架
 - **发版侧命令**：`make zig-fetch` / `make zig-embed` / `make zig-clean`，或 `scripts/fetch-zig.sh --arch x86_64-linux|aarch64-linux|x86_64-windows`（32 路并发分片下载）
 - **Windows 产物**：Win8.1/10/11（`mizar-windows-amd64.exe`，官方 SDK）是常规发布产物；Win7 SP1 兼容版（`mizar-win7.exe`，go-win7 补丁 SDK）业务代码一致、仅编译器不同，**按需构建**（`make release-windows-win7`，或 Actions 手动跑时勾 `with_win7`），常规发版不带它；`-version` 与日志会显示构建标识

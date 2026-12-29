@@ -2,6 +2,10 @@ name: release-assets
 
 # 在 GitHub Actions 上构建产物、xz 压缩后上传到指定 release。
 #
+# **GitHub 出的包一律内嵌 Zig 工具链**（make release ZIG=1）——本地 make release
+# 默认 ZIG=0 不带 Zig，两边口径不同是故意的：常用机器该释放的早就释放了，
+# 而 GitHub Release 是给别人的分发包，带 Zig 才能 /zig init 离线编译。
+#
 # 默认产物 4 个：
 #   linux-amd64 / linux-arm64 / windows-amd64.exe(官方 SDK, Win8.1+)
 #   / 以及它们各自的 .xz
@@ -25,7 +29,7 @@ on:
         required: true
         default: 'v0.7.0'
       skip_zig:
-        description: '跳过内嵌 Zig 工具链（产物更小，不含 /zig init）'
+        description: '跳过内嵌 Zig 工具链（默认内嵌；勾上则产物更小、不含 /zig init）'
         type: boolean
         default: false
       keep_raw:
@@ -59,13 +63,20 @@ jobs:
           scripts/fetch-zig.sh --arch aarch64-linux
           scripts/fetch-zig.sh --arch x86_64-windows
 
+      # GitHub 出的包默认内嵌 Zig（ZIG=1）；只有手动勾了 skip_zig 才不嵌。
+      - name: 确定 ZIG 开关
+        id: zig
+        run: |
+          if [ "${{ inputs.skip_zig }}" = "true" ]; then echo "flag=0" >> "$GITHUB_OUTPUT"
+          else echo "flag=1" >> "$GITHUB_OUTPUT"; fi
+
       # 注意：`make release` 只编 linux-amd64 + windows-amd64（Makefile 里那条），
       # linux/arm64 是独立目标 `release-arm64`，必须显式跑，否则 Release 少一个架构。
       - name: 构建三平台产物
         run: |
           set -euo pipefail
-          make release
-          make release-arm64
+          make release ZIG=${{ steps.zig.outputs.flag }}
+          make release-arm64 ZIG=${{ steps.zig.outputs.flag }}
 
       # Windows 7 兼容版：用打了 go-win7 补丁的 SDK 编译。
       # SDK 需要现场 make.bash（约 3~5 分钟），放在 $RUNNER_TEMP 下不污染仓库。
@@ -78,6 +89,7 @@ jobs:
         env:
           GOWIN7ROOT: ${{ runner.temp }}/gowin7/go
           GOWIN7WORK: ${{ runner.temp }}/gowin7
+          ZIG: ${{ steps.zig.outputs.flag }}
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq patch
           bash scripts/build-win7.sh
