@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/banner.svg" alt="Mizar 开阳 —— 北斗第六星 · 双星系统" width="100%">
+</p>
+
 # Mizar (开阳)
 
 > 北斗第六星 · 双星系统 —— 主星与辅星，互为陪伴，缺一不可
@@ -27,6 +31,10 @@
 ---
 
 ## 为什么是"开阳"
+
+<p align="center">
+  <img src="docs/logo.svg" alt="Mizar 开阳 logo" width="140">
+</p>
 
 北斗七星：天枢、天璇、天玑、天权、**开阳**、玉衡、瑶光。开阳是肉眼可见的分光双星，伴星名为"辅"（Alcor），古人以能否辨出辅星测试视力。这个双星结构恰是本项目的灵魂：
 
