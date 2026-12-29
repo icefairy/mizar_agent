@@ -110,7 +110,7 @@
 <body>
   <div class="container">
     <header>
-      <div class="badge">AGPL v3</div><div class="badge">v1.0.3</div>
+      <div class="badge">AGPL v3</div><div class="badge">v1.0.4</div>
       <h1>开阳 <span>Mizar</span></h1>
       <div class="tagline">北斗第六星 · 双星系统 —— 主星与辅星，互为陪伴，缺一不可。</div>
       <div class="stars">⭐ 极简 · 零依赖 · 单文件 · 可自举 AI Agent 框架</div>
@@ -154,8 +154,8 @@
       <h2>最新动态</h2>
       <div class="grid cols-2">
         <div class="card">
-          <h3>v1.0.3 · WebUI Vue 3 + Tailwind 迁移、飞书文件收发</h3>
-          <p>WebUI 前端改用 Vue 3 + Tailwind CSS v4（本地 embed、无构建步骤、不走 CDN），工具过程移入输入框上方常驻面板；飞书网关支持文件/图片收发（<code>im_send_file</code> 工具、<code>/send</code> 命令、入站附件下载）与卡片承载；文本工具按魔数拒绝二进制、超大输出统一截断落盘、压缩保留段不再撑破预算。详见 <a href="docs/changelog.md">docs/changelog.md</a>。</p>
+          <h3>v1.0.4 · Windows 原生窗口外壳（<code>-mode gui</code>）+ exe 图标</h3>
+          <p>Windows 版双击 exe 直接开出应用窗口（系统自带 Edge WebView2 承载 Web UI，不再弹默认浏览器）：关窗即优雅退出、免登沿用一次性 ticket、WebView2 不可用时自动退回浏览器。exe 也终于有了图标——<code>logo.svg</code> → <code>logo.ico</code> 六尺寸 + PerMonitorV2 DPI 清单编进资源。另修 Windows TUI 输入法在文本中间插字只剩首字在位。详见 <a href="docs/changelog.md">docs/changelog.md</a>。
         </div>
         <div class="card">
           <h3>更早的版本</h3>
@@ -168,7 +168,7 @@
       <h2>快速开始</h2>
       <div class="code">
 <span class="cm"># 从 GitHub Release 下载 xz 预编译包（选对应平台）</span>
-curl -LO https://github.com/icefairy/mizar_agent/releases/download/v1.0.3/mizar-linux-amd64.xz
+curl -LO https://github.com/icefairy/mizar_agent/releases/download/v1.0.4/mizar-linux-amd64.xz
 xz -d mizar-linux-amd64.xz
 chmod +x mizar-linux-amd64
 ./mizar-linux-amd64

@@ -1,17 +1,4 @@
-## [v1.0.3] — 2026-12-29 WebUI Vue 3 + Tailwind 迁移、飞书文件收发与上下文/工具输出健壮性
-
-### ✨ 新特性
-- **WebUI 前端改用 Vue 3 + Tailwind CSS v4**：全局构建本地 embed、无构建步骤，dev-time CLI 生成静态 CSS 入库不走 CDN；工具过程移入输入框上方常驻面板，对话流只留正式文本。
-- **飞书网关文件/图片收发**：新增 `im_send_file` 工具、`/send` 命令与入站附件下载；出站改卡片承载（JSON 2.0 markdown + PATCH 原地更新），`/reply` 支持流式编辑/整段回复模式并调优流式实时性。
-- **行为指标与子代理权限收窄**：新增 `run-metrics.jsonl`，`delegate_task` 支持 `allowed_tools` 逐跳收窄；`handoff` 交接文档新增「已否决的路径」段。
-
-### 🐛 修复
-- **文本类工具按魔数跳过/拒绝二进制文件**：`grep` 跳过、`read` 拒绝并指路；超大工具输出统一兜底截断+落盘（`grep` 补齐、`CallInDir` 兜底）。
-- **压缩别把撑破预算的超大消息原样留在保留段**：修复 `/compact` 成功但上下文占用不降的问题。
-- **WebUI 压缩提示可见性**：压缩开始/退避给出可见提示，提示改为内联系统消息落进对话流（替代易被错过的 toast），notice 事件与落盘消息共享 seq 防刷新后重复渲染。
-- **TUI CPU 优化**：减少空闲与流式重绘；`bash` 拒绝 attach 自身进程的调试命令，防止 ptrace 自锁。
-
-## [未发布] — 2026-12-29 Windows `-mode gui`：原生窗口外壳（WebView2），不再依赖默认浏览器
+## [v1.0.4] — 2026-12-29 Windows 原生窗口外壳（`-mode gui` 成为默认）· exe 图标
 
 ### ✨ 新特性
 - **`-mode gui`（别名 `desktop` / `window` / `app`，也可写 config 的 `"run_mode": "gui"`）**：Windows 上起本地 Web UI 后不再弹系统默认浏览器，而是用一个原生窗口承载同一套页面。关闭窗口 → 优雅关闭服务并退出；控制台黑框在窗口开起来后自动隐藏（`ShowWindow(GetConsoleWindow(), SW_HIDE)`）。
@@ -22,8 +9,6 @@
 - **Windows 平台默认模式改为 `gui`**（此前是 `serve`）：双击 exe 直接就是应用窗口，不再弹浏览器；`-mode serve` 仍可要回浏览器，其它平台仍默认 `interactive`。`effectiveRunMode` / `runmode_test.go` / `mizar-config` 技能同步。
 - **Windows exe 图标 + 应用清单**：`docs/logo.svg`（矢量）→ `docs/logo.ico`（16/32/48/64/128/256 六尺寸，`scripts/gen_logo_ico.py`：Chrome headless 渲染 1024 透明 PNG → Pillow 打包，本机没有 rsvg/inkscape）+ `cmd/mizar/mizar.exe.manifest`（DPI 感知 PerMonitorV2、Common Controls 6、longPathAware、Win7~Win11 supportedOS）→ rsrc 编成 `cmd/mizar/rsrc_windows_amd64.syso`（产物入库，`make icon` 可重生成）。
   - 资源 ID 约定：manifest=1、图标组=2（`guiIconResID`，窗口/任务栏用；传 0 会退回 `IDI_APPLICATION` 白纸图标）。
-
-## [未发布] — 2026-12-28 Windows TUI 输入法在文本中间插字只剩首字在位
 
 ### 🐛 修复
 - **Windows TUI 用输入法在文本中间插多字词，只有第一个字落在光标处，其余字全跑到末尾**：
@@ -36,6 +21,19 @@
   配套：`caretSnapshot` 改为记录插入的**文本**（不只单字符）；`snapshotBeforeKey` 从 InputCapture
   开头挪到最终 `return event` 前（被攒批吞掉/被消费的按键不该记快照）。
   测试：`TestPasteBurstInsertsAtCursorNotEnd`、`TestInsertedTextOffset`。
+
+## [v1.0.3] — 2026-12-29 WebUI Vue 3 + Tailwind 迁移、飞书文件收发与上下文/工具输出健壮性
+
+### ✨ 新特性
+- **WebUI 前端改用 Vue 3 + Tailwind CSS v4**：全局构建本地 embed、无构建步骤，dev-time CLI 生成静态 CSS 入库不走 CDN；工具过程移入输入框上方常驻面板，对话流只留正式文本。
+- **飞书网关文件/图片收发**：新增 `im_send_file` 工具、`/send` 命令与入站附件下载；出站改卡片承载（JSON 2.0 markdown + PATCH 原地更新），`/reply` 支持流式编辑/整段回复模式并调优流式实时性。
+- **行为指标与子代理权限收窄**：新增 `run-metrics.jsonl`，`delegate_task` 支持 `allowed_tools` 逐跳收窄；`handoff` 交接文档新增「已否决的路径」段。
+
+### 🐛 修复
+- **文本类工具按魔数跳过/拒绝二进制文件**：`grep` 跳过、`read` 拒绝并指路；超大工具输出统一兜底截断+落盘（`grep` 补齐、`CallInDir` 兜底）。
+- **压缩别把撑破预算的超大消息原样留在保留段**：修复 `/compact` 成功但上下文占用不降的问题。
+- **WebUI 压缩提示可见性**：压缩开始/退避给出可见提示，提示改为内联系统消息落进对话流（替代易被错过的 toast），notice 事件与落盘消息共享 seq 防刷新后重复渲染。
+- **TUI CPU 优化**：减少空闲与流式重绘；`bash` 拒绝 attach 自身进程的调试命令，防止 ptrace 自锁。
 
 ## [v1.0.2] — 2026-12-28 落地移除 ACP 外部 CLI 接入（v1.0.0 变更收尾）
 
