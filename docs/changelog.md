@@ -1,4 +1,4 @@
-## [未发布] — 2026-12-30 base 版默认 UPX；启动自动检查更新 + /update；Gitee 本地编译上传
+## [v1.0.5] — 2026-12-30 自动检查更新 + /update · a2a 自动模式 · base 版默认 UPX · Gitee 制品
 
 ### ✨ 新特性
 - **启动自动检查更新 + `/update` 命令**（`cmd/mizar/update.go`）：
@@ -28,7 +28,7 @@
 - `internal/engine/a2a_plugin_auto_test.go`：把真 `a2a.ts` 编译进引擎跑全链路（真 UDP 回环，自建端口/假组播组）——auto+steer / auto+queue 都调 `ai_input`（prompt 含来源与正文、消息标已读），manual 不调只提示。
 - `cmd/mizar/ai_input_test.go`（扇出/归一化/空文本）、`internal/gateway/ai_input_test.go`（插话/排队/主渠道/无目标）、`internal/server/ai_input_test.go`（主 agent 起一轮并回写 Initial）。
 
-## [未发布] — 2026-12-29 本地构建默认不再内嵌 Zig；GitHub Actions 出的包仍带 Zig
+### 构建：本地默认不内嵌 Zig，GitHub Actions 出 base + full 两套
 
 ### 🔧 构建
 - **`Makefile` 新增 `ZIG` 开关（默认 `0`）**：`make build` / `make release` / `release-amd64` / `release-arm64` / `release-windows` / `release-windows-win7` 默认都不再 `zigdist-select` 内嵌 Zig 归档（linux-amd64 由 126MB → 71MB，windows-amd64 168MB → 73MB）。要带 Zig 显式传 `ZIG=1`（`make release ZIG=1`），此时按平台内嵌对应归档的旧行为不变；`make build-zig` 仍可用。
@@ -36,14 +36,14 @@
 - **`.github/workflows/release-assets.yml`**：每次 release 同时出 **base + full 两套资产**——base 不带 Zig（文件名无后缀，如 `mizar-linux-amd64.xz`），full 内嵌 Zig 工具链（文件名带 `-full` 后缀，如 `mizar-linux-amd64-full.xz`，目标机 `/zig init` 可离线编译）；同组目标编两遍（`ZIG=0` 一次、`ZIG=1` 一次，后一次改名覆盖）。Win7 步骤（`with_win7`）同样出 base + full 两份。原 `skip_zig` 手动开关已移除（两种都出，无需再选）。即「本地 `make release` 默认精简，GitHub 两边都给」。
 - README「构建与发布」「内嵌 Zig 工具链」两节口径同步。
 
-## [未发布] — 2026-12-29 内置技能 a2a + a2a_* 工具（模型可直接收发 A2A 消息）
+### 内置技能 a2a + a2a_* 工具（模型可直接收发 A2A 消息）
 
 ### ✨ 新特性
 - **a2a.ts 导出 6 个工具**（`@version 1.1.0`）：`a2a_send {to,text}` / `a2a_inbox {all?}` / `a2a_read {id}` / `a2a_peers` / `a2a_discover` / `a2a_status`，与 `/a2a` 子命令共用同一份实现与状态（`~/.mizar/a2a.json`）。之前模型调不到斜杠命令，每次收发只能临时拼 UDP 包。
 - **内置技能 `a2a`**（`internal/assets/skills/a2a/SKILL.md`，随 `go:embed` 释放）：何时用哪个工具、斜杠命令对照、脚本侧直接读 a2a.json 的方式、UDP 包格式（`instance` 必须随机否则被当环回包丢掉、名字用 name 不用 profile 名）、Windows 控制台 `\uXXXX` 转义、跨网段静态 peer、默认禁用等踩坑。
 - 回归测试 `internal/plugins/a2a_tools_test.go`：工具导出/描述可解析/ArgsSchema（to、text）/加载后注册/`a2a_inbox` 带序号/`a2a_read` 按序号/`a2a_status`/缺参提示。
 
-## [未发布] — 2026-12-29 Win7 兼容版改为按需构建（常规发版不再带）
+### Win7 兼容版改为按需构建（常规发版不再带）· /a2a read 支持序号
 
 ### ✨ 新特性
 - **`/a2a read` 支持按序号读消息**：`/a2a inbox` 每条前加编号（`1.` `2.` …，= inbox 数组下标+1，`inbox all` 同口径），`/a2a read 2` 直接读第 2 条；仍兼容 8 位 id 前缀。收到消息的 notify 提示也改成 `→ /a2a read <序号>`（原先给的 8 位 id 要手动复制）。
