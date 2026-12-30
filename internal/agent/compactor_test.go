@@ -197,3 +197,19 @@ func TestCompactDropsOversizedMessage(t *testing.T) {
 		t.Fatalf("压缩后估算应大幅下降，实际 %d tokens", est)
 	}
 }
+
+// 图片附件要计入估算：只算 Content 会让多模态历史被系统性低估（压缩偏晚、
+// 撞上游 400 才走溢出兜底）。
+func TestEstimateTokensCountsImages(t *testing.T) {
+	imgs := []ImagePart{{URL: "data:image/png;base64,AAA"}, {URL: "data:image/png;base64,BBB"}}
+	m := Message{Role: RoleUser, Content: "看图", Images: imgs}
+	want := EstimateTokens(Message{Role: RoleUser, Content: "看图"}) + 2*imageTokensPerImage
+	if got := EstimateTokens(m); got != want {
+		t.Errorf("EstimateTokens(含 2 张图) = %d, want %d", got, want)
+	}
+	// 纯图片消息（Content 为空）也不能算成 0
+	only := Message{Role: RoleUser, Images: imgs[:1]}
+	if got := EstimateTokens(only); got != imageTokensPerImage {
+		t.Errorf("EstimateTokens(纯图消息) = %d, want %d", got, imageTokensPerImage)
+	}
+}

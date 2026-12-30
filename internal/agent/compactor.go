@@ -137,20 +137,30 @@ func (c *Compactor) TuneForWindow(window int) {
 // 参照 pi 的 estimateTokens：非 ASCII 按 3.5 字符/token（pi 1.1 从 4 降到 3.5）。
 // 4 会低估 ASCII 密集内容（日志/JSON/源码）的 token，导致压缩触发偏晚而请求超限。
 // 3.5 用 (n*2+6)/7 实现上取整除法，避免引入浮点。
+//
+// 图片附件（m.Images）也计入：只算 Content 会漏掉多模态附件——开了 image_read
+// 后历史里挂几张图，估算被系统性低估（一张 1024² 的图在多模态网关里通常折成
+// 上千 token），压缩触发偏晚，最后撞上游 400 才走溢出兜底。
 func EstimateTokens(m Message) int {
-	if m.Content == "" {
-		return 0
-	}
-	chars := utf8.RuneCountInString(m.Content)
-	cjk := 0
-	for _, r := range m.Content {
-		if r >= 0x4E00 && r <= 0x9FFF {
-			cjk++
+	total := 0
+	if m.Content != "" {
+		chars := utf8.RuneCountInString(m.Content)
+		cjk := 0
+		for _, r := range m.Content {
+			if r >= 0x4E00 && r <= 0x9FFF {
+				cjk++
+			}
 		}
+		nonCJK := chars - cjk
+		total = cjk + (nonCJK*2+6)/7
 	}
-	nonCJK := chars - cjk
-	return cjk + (nonCJK*2+6)/7
+	return total + len(m.Images)*imageTokensPerImage
 }
+
+// imageTokensPerImage 单张图片附件的保守 token 预算。
+// 参考主流多模态网关的换算（按 tile 折价，1024×1024 约 1.1k~1.5k token），
+// 这里取 1200：宁可按高估早压缩，不要低估导致请求超限。
+const imageTokensPerImage = 1200
 
 // EstimateMessages 估算消息列表总 token。
 func EstimateMessages(msgs []Message) int {
