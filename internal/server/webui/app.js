@@ -9,7 +9,17 @@
 
   function esc(s) {
     return String(s == null ? "" : s)
-      .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+      .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+      // 引号也要转义：esc 的结果会被拼进 <img src="..."> / <a href="..."> 的属性值里，
+      // 不转引号的话模型输出里的 `"` 就能跳出属性注入 onerror 之类（2026-12-30 审计）。
+      .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+  }
+  // safeURL 只放行站内相对路径与 http/https（拦 javascript: / data: 等可执行协议）。
+  function safeURL(u) {
+    const t = String(u == null ? "" : u).trim();
+    if (!t) return "";
+    if (/^(https?:)?\/\//i.test(t) || t.startsWith("/") || t.startsWith("./") || t.startsWith("#")) return t;
+    return "";
   }
   // 会话最后活动时间：今天显示 HH:MM，昨天显示「昨天 HH:MM」，今年显示 M月D日，更早显示 YYYY-MM-DD。
   function fmtConvTime(iso) {
@@ -76,11 +86,16 @@
   function inline(t) {
     let x = esc(t);
     x = x.replace(/`([^`]+)`/g, "<code>$1</code>");
-    // 图片（须在链接之前）
-    x = x.replace(/!\[([^\]]*)\]\(([^)]+)\)/g,
-      '<img src="$2" alt="$1" loading="lazy" style="max-width:100%">');
+    // 图片（须在链接之前）：URL 走 safeURL 白名单（原本 esc 后直接拼，引号+协议都没管）
+    x = x.replace(/!\[([^\]]*)\]\(([^)]+)\)/g, function (m, alt, src) {
+      const u = safeURL(src);
+      return u ? '<img src="' + u + '" alt="' + alt + '" loading="lazy" style="max-width:100%">' : m;
+    });
     // 链接
-    x = x.replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
+    x = x.replace(/\[([^\]]+)\]\(([^)]+)\)/g, function (m, text, href) {
+      const u = safeURL(href);
+      return u ? '<a href="' + u + '" target="_blank" rel="noopener">' + text + "</a>" : m;
+    });
     x = x.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
     x = x.replace(/(^|[^*])\*([^*\n]+)\*/g, "$1<em>$2</em>");
     // 删除线
@@ -519,8 +534,21 @@
         S.quickMsg = msg;
         if (quickTimer) clearTimeout(quickTimer);
         quickTimer = setTimeout(() => { S.quickMsg = ""; }, 1500);
+        // compact 态（移动端默认）下 #quickMsg 所在的 .quickbar 是 display:none，
+        // 于是「已排队 / 上传失败 / 停止失败」这类反馈全看不见 —— 补一条 toast 兜底。
+        if (S.composerCompact && msg) showToast(msg);
       }
       function setModelTag(m) { S.modelTag = m || ""; }
+      // refreshRuntimeState 重拉服务端运行时状态（模型/思考等级/设置项）。
+      // 斜杠命令（/model /think /provider /config …）改的是服务端，前端不重拉的话
+      // 头部模型标签、快捷参数行、设置面板全是旧值（2026-12-30 审计）。
+      async function refreshRuntimeState() {
+        try {
+          const j = await api("/web/api/settings");
+          if (j && j.model) setModelTag(j.model);
+          if (j && j.settings) loadSettings(j.settings);
+        } catch (e) { /* 拉不到就保持原样，不打扰用户 */ }
+      }
       function applyBrowserTitle() {
         const c = S.convs.find((x) => x.id === S.curConv);
         const t = c && c.title && c.title !== "新会话" ? c.title : "";
@@ -1669,6 +1697,10 @@
               it.raw = j.reply || streamBuf || "";
               it.streaming = false;
             }
+            // 斜杠命令可能改了服务端状态（/model /think /provider /config /cd …）：
+            // 重拉一次 /web/api/me，否则头部模型标签、快捷参数行、设置面板全是旧值。
+            // （2026-12-30 审计：此前只在登录/开设置/保存时才 setModelTag）
+            if (j && j.command) refreshRuntimeState();
           }
         } catch (e) {
           if (e && e.status === 409) {
@@ -1788,6 +1820,10 @@
         try { localStorage.removeItem(draftKey(S.curConv)); } catch (e) {}
       }
       function onInputKeydown(e) {
+        // IME 组合中（拼音/五笔选词那一下）按 Enter 不能发送：e.isComposing 或
+        // keyCode 229 都是「正在组合」的信号，此时 Enter 是「上屏」不是「提交」。
+        // 2026-12-30 审计：此前没有这个判断，中文输入法按回车就把半截文字发出去了。
+        if (e.isComposing || e.keyCode === 229) return;
         if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); return; }
         if (e.key === "ArrowUp") {
           e.preventDefault();
@@ -2006,13 +2042,15 @@
           S.modelHint = j.error ? ("拉取失败：" + j.error) : ("共 " + (j.models || []).length + " 个模型，可下拉选择");
         } catch (e) { S.modelHint = "拉取失败：" + e.message; }
       }
-      // 保存设置（合并：保留未在本次表单中出现的字段）
+      // 保存设置：只 POST 本次要改的字段，服务端做局部合并。
+      // 此前是 Object.assign({}, curSettings, patch) 整份提交 —— curSettings 只在
+      // 登录/开设置/保存时刷新，斜杠命令或切供应商之后它已过期，于是「改一下思考等级
+      // 就把模型写回旧值」（2026-12-30 审计）。
       async function saveSettings(patch) {
-        const v = Object.assign({}, curSettings, patch);
         const j = await api("/web/api/settings", {
-          method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(v),
+          method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(patch || {}),
         });
-        curSettings = j.settings || v;
+        curSettings = j.settings || curSettings;
         setModelTag(j.model);
         return j;
       }
@@ -2027,8 +2065,10 @@
           show_cache_miss: S.setCacheMiss === "1",
           system: S.setSystem,
         };
-        if (S.tempTouched) v.temperature = parseFloat(S.setTemp);
-        if (S.toppTouched) v.top_p = parseFloat(S.setTopp);
+        // 未触碰 = 显式传 null（清掉服务端那份覆盖、回到默认），不能省略 ——
+        // 省略时服务端保持旧值，「用默认值」按钮等于没反应（2026-12-30 审计）。
+        v.temperature = S.tempTouched ? parseFloat(S.setTemp) : null;
+        v.top_p = S.toppTouched ? parseFloat(S.setTopp) : null;
         S.settingsMsg = "保存中…";
         try {
           await saveSettings(v);
@@ -2039,14 +2079,16 @@
         } catch (e) { S.settingsMsg = "✗ " + e.message; }
       }
       async function quickSave(patch) {
-        S.quickMsg = "保存中…";
+        flashQuick("保存中…");
         try {
           await saveSettings(patch);
+          // 以服务端回吐的合并结果为准（空模型/思考等级会被服务端补成运行时值）
+          S.qkModel = curSettings.model || "";
+          S.qkThinking = curSettings.thinking || "auto";
           S.setModel = curSettings.model || "";
           S.setThinking = curSettings.thinking || "auto";
-          S.quickMsg = "✓ 已应用";
-          setTimeout(() => { S.quickMsg = ""; }, 1200);
-        } catch (e) { S.quickMsg = "✗ " + e.message; }
+          flashQuick("✓ 已应用");
+        } catch (e) { flashQuick("✗ " + e.message); }
       }
 
       // ---------- 工作空间占用统计与清理 ----------

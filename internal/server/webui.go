@@ -467,6 +467,23 @@ func (s *Server) handleWebVersion(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleWebMe GET /web/api/me → 当前登录用户 + 模型 + 设置
+// settingsView 返回「当前生效」的设置视图：webstore 的持久化值 + 运行时真值覆盖。
+//
+// 为什么要有它（2026-12-30 审计）：模型与思考等级的真源是 config.json 与 LLM 客户端，
+// 不在 webstore。此前 /web/api/me 直接返 store 里那份（可能是旧 model/thinking，
+// 与同响应里的 "model": s.agent.Model() 都能矛盾），而 /web/api/settings、
+// /web/api/status 返运行时值 —— 三个接口各说各话。统一走这里。
+func (s *Server) settingsView() webSettings {
+	set := s.web.store.getSettings()
+	set.Model = s.agent.Model()
+	if t, ok := s.agent.LLM.(interface{ ThinkingEnabled() string }); ok {
+		if v := t.ThinkingEnabled(); v != "" {
+			set.Thinking = v
+		}
+	}
+	return set
+}
+
 func (s *Server) handleWebMe(w http.ResponseWriter, r *http.Request) {
 	c, _ := r.Cookie(webCookieName)
 	user := ""
@@ -476,7 +493,7 @@ func (s *Server) handleWebMe(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"username": user,
 		"model":    s.agent.Model(),
-		"settings": s.web.store.getSettings(),
+		"settings": s.settingsView(),
 		"version":  s.cfg.Version,
 	})
 }
@@ -990,7 +1007,9 @@ func (s *Server) chatOnce(convID, msg string, atts []messageAttachment) (string,
 	if client == nil {
 		return "", errString("LLM 未初始化")
 	}
-	set := s.web.store.getSettings()
+	// settingsView：模型/思考等级取运行时真值（set.Thinking 若用 store 里那份，
+	// 从 TUI 改过 thinking 之后 chat 模式会按旧值发请求 —— 2026-12-30 审计）。
+	set := s.settingsView()
 	sys := set.System
 	if strings.TrimSpace(sys) == "" {
 		sys = "你是开阳（Mizar）的对话助手。直接、简洁地回答用户问题，用中文。"
@@ -1030,12 +1049,10 @@ func (s *Server) chatOnce(convID, msg string, atts []messageAttachment) (string,
 	if sl, ok := client.(interface {
 		AIChatStream(llm.AIChatRequest, func(agent.StreamDelta)) (string, error)
 	}); ok {
+		// TopP 现在走 AIChatRequest（AIChatStream 原本连 applyParams 都不调，
+		// 于是「改 top_p 在普通对话里毫无反应」—— 2026-12-30 审计）。
 		req := llm.AIChatRequest{System: sys, Thinking: set.Thinking,
-			Temperature: set.Temperature, MaxTokens: set.MaxTokens}
-		if set.TopP != nil {
-			// AIChatRequest 无 TopP 字段，走全局 Params（applySettings 已设）
-			_ = set.TopP
-		}
+			Temperature: set.Temperature, TopP: set.TopP, MaxTokens: set.MaxTokens}
 		for _, m := range msgs[1:] { // 跳过我们组装的 system，system 用 req.System 传
 			req.Messages = append(req.Messages, llm.AIChatMsg{Role: m.Role, Content: m.Content})
 		}
@@ -1374,15 +1391,10 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 	st := s.web.store
 	switch r.Method {
 	case http.MethodGet:
-		set := st.getSettings()
-		// 模型与思考等级以运行时 LLM 客户端的实际值为准（真源是 config.json，
-		// 与 TUI 一致），避免 webstore 里的旧值让界面显示与实际不符。
-		set.Model = s.agent.Model()
-		if t, ok := s.agent.LLM.(interface{ ThinkingEnabled() string }); ok {
-			set.Thinking = t.ThinkingEnabled()
-		}
+		// settingsView：模型与思考等级以运行时为准（真源是 config.json 与 LLM 客户端），
+		// 与 /web/api/me、/web/api/status 共用同一份视图，避免三个接口各说各话。
 		writeJSON(w, http.StatusOK, map[string]any{
-			"settings": set,
+			"settings": s.settingsView(),
 			"model":    s.agent.Model(),
 		})
 	case http.MethodPost:
@@ -1437,12 +1449,7 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 		s.setCacheMissEnabled(v.ShowCacheMiss)
 		// 回吐「合并后」的完整设置（含未提交的字段），否则前端 curSettings 会被
 		// 这次局部提交覆盖成只剩 model，下次保存就把温度/托底等参数悄悄清空。
-		resp := st.getSettings()
-		resp.Model = s.agent.Model()
-		if t, ok := s.agent.LLM.(interface{ ThinkingEnabled() string }); ok {
-			resp.Thinking = t.ThinkingEnabled()
-		}
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "settings": resp, "model": s.agent.Model()})
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "settings": s.settingsView(), "model": s.agent.Model()})
 	default:
 		errJSON(w, http.StatusMethodNotAllowed, "method not allowed")
 	}
@@ -1487,15 +1494,15 @@ func (s *Server) applySettings(v webSettings) {
 			ms.SetModel(v.Model)
 		}
 	}
-	// 参数设置（全 nil 则跳过，保持默认）
-	if v.Temperature != nil || v.TopP != nil || v.MaxTokens > 0 {
-		if ps, ok := s.agent.LLM.(paramSetter); ok {
-			ps.SetParams(&llm.ChatParams{
-				Temperature: v.Temperature,
-				TopP:        v.TopP,
-				MaxTokens:   v.MaxTokens,
-			})
-		}
+	// 参数设置：无条件写入（nil 即「清除该覆盖」，回到服务器默认）。
+	// 此前是「三参数全 nil 就整段跳过」→ 用户清空温度/max_tokens 后旧值仍在下发，
+	// Agent 模式与 chat 模式行为还不一致（2026-12-30 审计）。
+	if ps, ok := s.agent.LLM.(paramSetter); ok {
+		ps.SetParams(&llm.ChatParams{
+			Temperature: v.Temperature,
+			TopP:        v.TopP,
+			MaxTokens:   v.MaxTokens,
+		})
 	}
 	// 思考等级（空串跳过，不覆盖 config.json 的 thinking_level）
 	if v.Thinking != "" {
@@ -1543,6 +1550,9 @@ func (s *Server) ApplyStoredSettings() {
 	v.Model = ""
 	v.Thinking = ""
 	s.applySettings(v)
+	// 缓存命中率提示开关也在 webstore 里：此前只在 POST 设置时生效，
+	// 重启后静默失效（2026-12-30 审计）。
+	s.setCacheMissEnabled(v.ShowCacheMiss)
 }
 
 // setCacheMissEnabled 设置缓存命中率下跌提示开关（进程级）。

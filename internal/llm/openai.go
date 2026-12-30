@@ -1070,6 +1070,9 @@ func (o *OpenAI) AIChatStream(req AIChatRequest, onToken func(agent.StreamDelta)
 	if req.Temperature != nil {
 		r.Temperature = req.Temperature
 	}
+	if req.TopP != nil {
+		r.TopP = req.TopP
+	}
 	if req.Thinking != "" {
 		o.setThinkingLevel(&r, req.Thinking)
 	} else {
@@ -1284,6 +1287,7 @@ type AIChatRequest struct {
 	System      string        `json:"system,omitempty"`      // 系统提示词（追加到 messages 最前）
 	Messages    []AIChatMsg   `json:"messages,omitempty"`    // 对话消息（role: system/user/assistant）
 	Temperature *float64      `json:"temperature,omitempty"` // 温度（0-2，nil = 不传）
+	TopP        *float64      `json:"top_p,omitempty"`       // 核采样（0-1，nil = 不传）
 	MaxTokens   int           `json:"max_tokens,omitempty"`  // 最大输出 token（0 = 不传）
 	Thinking    string        `json:"thinking,omitempty"`    // 思考等级: auto/off/low/medium/high
 	Images      []AIChatImage `json:"images,omitempty"`      // 图片（url 或 base64），附加到最后一条 user 消息
@@ -1508,6 +1512,9 @@ func (o *OpenAI) AIChat(req AIChatRequest) (string, error) {
 	}
 	if req.Temperature != nil {
 		r.Temperature = req.Temperature
+	}
+	if req.TopP != nil {
+		r.TopP = req.TopP
 	}
 	if req.Thinking != "" {
 		o.setThinkingLevel(&r, req.Thinking)

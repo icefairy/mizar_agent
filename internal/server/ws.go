@@ -111,10 +111,15 @@ func (c *wsClient) send(v any) error {
 	case c.out <- b:
 		return nil
 	default:
-		// 队列满：这个连接已经跟不上了。关掉它，让前端重连后用 seq 补齐。
-		c.closed = true
-		c.close()
+		// 队列满：这个连接已经跟不上了。标记 dead 并异步关闭，让前端重连后用 seq 补齐。
+		//
+		// ⚠ 这里**不能**同步调 c.close()：本函数已持 sendMu，而 close() 的
+		// closeOnce 里还要再 Lock(sendMu)（sync.Mutex 不可重入）→ 自死锁。
+		// 死锁发生时调用方正是 agent.Run 的流式钩子线程 → run 锁永不释放 →
+		// 该会话之后全是 409，整个 hub 的广播线程也会逐个卡在 sendMu 上
+		// （2026-12-30 审计，已用同构程序复现）。
 		c.dead.Store(true)
+		go c.close()
 		return errWsSlow
 	}
 }
