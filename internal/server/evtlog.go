@@ -75,6 +75,18 @@ func (l *evtLog) reset(conv string) {
 	delete(l.buf, conv)
 }
 
+// drop 彻底删除某会话的回放缓冲与 seq（删除会话时调用）。
+//
+// 与 reset 的区别：reset 只在「开新一轮运行」时清缓冲、seq 保持单调（前端游标要延续）；
+// 会话已经删了，没有游标要延续，seq 也一并删掉——否则这两个 map 只增不减，
+// 长跑进程里删掉的会话会一直占着内存。
+func (l *evtLog) drop(conv string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	delete(l.buf, conv)
+	delete(l.seq, conv)
+}
+
 // emit 广播事件；会话相关事件先写入回放日志（带 seq）再广播。
 // 所有需要「切后台/断线后补齐」的事件都必须走这里，而不是直接用 hub.broadcast。
 //

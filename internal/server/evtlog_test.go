@@ -229,3 +229,23 @@ func getWithCookies(t *testing.T, url string, cookies []*http.Cookie) httpResp {
 	}
 	return httpResp{code: r.StatusCode, body: sb.String()}
 }
+
+// TestEvtLogDropClearsEverything 删除会话时 drop 要把缓冲和 seq 都清掉
+// （reset 只清缓冲、保留 seq，会话删了就没有游标要延续，两个 map 不能只增不减）。
+func TestEvtLogDropClearsEverything(t *testing.T) {
+	l := newEvtLog()
+	l.append("gone", map[string]any{"a": 1})
+	l.append("keep", map[string]any{"a": 2})
+	l.drop("gone")
+	if evs, last := l.since("gone", 0); len(evs) != 0 || last != 0 {
+		t.Fatalf("drop 后 len=%d last=%d，期望 0/0", len(evs), last)
+	}
+	// 其它会话不受影响
+	if evs, last := l.since("keep", 0); len(evs) != 1 || last != 1 {
+		t.Fatalf("keep 会话被误伤: len=%d last=%d", len(evs), last)
+	}
+	// drop 后同名会话重新出现时 seq 从 1 开始（无旧游标）
+	if seq := l.append("gone", map[string]any{"a": 3}); seq != 1 {
+		t.Fatalf("drop 后重新 append seq=%d want 1", seq)
+	}
+}

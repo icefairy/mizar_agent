@@ -553,6 +553,11 @@ func (s *Server) handleConversations(w http.ResponseWriter, r *http.Request) {
 		if s.pool != nil {
 			s.pool.drop(id)
 		}
+		// 事件回放缓冲也要清（此前只清 store/pool/工作空间，evtLog 的 buf/seq
+		// 只增不减 → 长跑进程删掉的会话一直占内存）。
+		if s.evt != nil {
+			s.evt.drop(id)
+		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 	default:
 		errJSON(w, http.StatusMethodNotAllowed, "method not allowed")
