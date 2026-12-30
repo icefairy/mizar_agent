@@ -352,6 +352,8 @@ func (s *Server) webRoutes() {
 	s.mux.HandleFunc("/web/api/plugins", s.webAuth(s.handleWebPlugins))
 	s.mux.HandleFunc("/web/api/a2a", s.webAuth(s.handleWebA2A))
 	s.mux.HandleFunc("/web/api/market", s.webAuth(s.handleWebMarket))
+	// 命令清单（前端 `/` 候选 + Tab 补全）
+	s.mux.HandleFunc("/web/api/commands", s.webAuth(s.handleWebCommands))
 	// 状态栏统计（对齐 TUI 状态栏：tokens/上下文/缓存/速度）
 	s.mux.HandleFunc("/web/api/status", s.webAuth(s.handleWebStatus))
 	// 前端资源来源探测（embed / 外部目录）

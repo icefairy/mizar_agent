@@ -209,6 +209,14 @@
             <button class="rm" type="button" title="移除该附件（文件仍保留在工作空间）" @click="removeAttach(ai)">✕</button>
           </div>
         </div>
+        <!-- 斜杠命令候选（`/` 提示 + Tab 补全；TUI 有 cmdcomplete，WebUI 此前毫无提示） -->
+        <div id="cmdHint" class="cmd-hint" v-if="cmdCands.length">
+          <button class="cmd-item" v-for="c in cmdCands" :key="c.name" type="button"
+                  @mousedown.prevent="pickCommand(c)">
+            <span class="cmd-name">/{{ c.name }}</span>
+            <span class="cmd-desc">{{ c.description }}</span>
+          </button>
+        </div>
         <div class="input-row">
           <button id="attachBtn" class="attach-btn" type="button" :disabled="uploading"
                   title="添加图片/文件（随消息一起发送；也可拖拽/粘贴）" @click="pickAttach">📎</button>

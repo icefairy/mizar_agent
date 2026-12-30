@@ -367,3 +367,35 @@ func urlQueryEscape(s string) string {
 
 // 供测试/将来使用：清空市场 HTTP 客户端缓存（当前无缓存，仅占位避免无用告警）。
 var _ = sync.Mutex{}
+
+// CommandItem WebUI 命令补全候选（/ 提示与 Tab 补全用）。
+type CommandItem struct {
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	Plugin      string `json:"plugin,omitempty"`
+}
+
+// handleWebCommands GET /web/api/commands → 命令清单（前端 `/` 候选与 Tab 补全）。
+// 此前 WebUI 输入框毫无提示：用户不知道有 50+ 条斜杠命令，也敲不对参数（2026-12-30 审计）。
+// TUI 有 cmdcomplete（Tab 补全 + ArgComplete），WebUI 完全没有 —— 这里先给清单，
+// 前端据此做 / 候选与 Tab 补全。
+func (s *Server) handleWebCommands(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		errJSON(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	if s.agent == nil || s.agent.Commands == nil {
+		errJSON(w, http.StatusServiceUnavailable, "命令注册表不可用")
+		return
+	}
+	list := s.agent.Commands.List()
+	out := make([]CommandItem, 0, len(list))
+	for _, c := range list {
+		desc := c.Description
+		if i := strings.IndexByte(desc, '\n'); i > 0 {
+			desc = desc[:i]
+		}
+		out = append(out, CommandItem{Name: c.Name, Description: desc, Plugin: c.PluginFile})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"commands": out, "total": len(out)})
+}

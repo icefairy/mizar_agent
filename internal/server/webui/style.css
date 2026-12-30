@@ -693,3 +693,19 @@ body.lb-open { overflow: hidden; }
 /* 系统气泡保留原文排版：/help、/skills、/model 这类命令输出靠空格对齐，
    默认 white-space:normal 会把连续空格与换行折叠成一坨（2026-12-30 审计）。 */
 .msg.sys .body { white-space: pre-wrap; word-break: break-word; }
+
+/* 斜杠命令候选行（输入 `/` 时浮在输入区上方；点选或 Tab 补全） */
+.cmd-hint {
+  display: flex; flex-direction: column; gap: 2px; margin-bottom: 6px;
+  max-height: 190px; overflow-y: auto;
+  border: 1px solid var(--border); border-radius: 8px; background: var(--bg-panel);
+  padding: 4px;
+}
+.cmd-item {
+  display: flex; gap: 8px; align-items: baseline; text-align: left;
+  border: none; background: transparent; cursor: pointer;
+  padding: 4px 6px; border-radius: 6px; color: var(--text); font-size: 12px;
+}
+.cmd-item:hover { background: var(--bg-hover); }
+.cmd-name { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--accent); white-space: nowrap; }
+.cmd-desc { color: var(--text-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

@@ -451,6 +451,7 @@
         // 资产面板（技能 / 插件 / A2A / 技能市场）——2026-12-30 补齐，此前这些能力在 WebUI 零界面
         assetsOpen: false, assetsTab: "skills", assetMsg: "",
         skillQ: "", skills: [],
+        cmdList: [],
         plugins: [],
         a2a: { available: false },
         marketQ: "", marketRows: [],
@@ -531,6 +532,25 @@
         if (nQueue) head.push(nQueue + " 条等待发送");
         return head.join(" · ");
       });
+      // cmdCands 输入框以 `/` 开头且还没敲空格时的命令候选（Tab 补全第一个）。
+      const cmdCands = computed(() => {
+        const t = (S.inputText || "").trim();
+        if (!t.startsWith("/") || t.indexOf(" ") >= 0 || t.indexOf("\n") >= 0) return [];
+        const q = t.slice(1).toLowerCase();
+        const out = [];
+        for (const c of S.cmdList) {
+          const n = (c.name || "").toLowerCase();
+          if (!q || n.startsWith(q) || n.indexOf(q) >= 0) out.push(c);
+        }
+        return out.slice(0, 8);
+      });
+      function pickCommand(c) {
+        S.inputText = "/" + c.name + " ";
+        nextTick(() => { if (inputEl.value) { inputEl.value.focus(); autoGrow(); } });
+      }
+      async function loadCommands() {
+        try { const j = await api("/web/api/commands"); S.cmdList = j.commands || []; } catch (e) {}
+      }
       const abortVisible = computed(() => isConvRunningHere(S.curConv));
       const askTitle = computed(() => !S.ask ? "" :
         (S.ask.questions.length > 1 ? ("需要你的选择（" + S.ask.questions.length + " 个问题）") : "需要你的选择"));
@@ -871,6 +891,7 @@
         loadQueue();
         startStatusPoll();
         loadSettings(j.settings);
+        loadCommands();
         loadConversations(true);
         if (isMobile()) S.sideCollapsed = true;
       }
@@ -1866,6 +1887,12 @@
         // keyCode 229 都是「正在组合」的信号，此时 Enter 是「上屏」不是「提交」。
         // 2026-12-30 审计：此前没有这个判断，中文输入法按回车就把半截文字发出去了。
         if (e.isComposing || e.keyCode === 229) return;
+        // Tab：按当前候选补全斜杠命令（TUI 有 cmdcomplete，WebUI 之前什么都没有）
+        if (e.key === "Tab" && cmdCands.value.length) {
+          e.preventDefault();
+          pickCommand(cmdCands.value[0]);
+          return;
+        }
         if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); return; }
         if (e.key === "ArrowUp") {
           e.preventDefault();
@@ -2424,6 +2451,7 @@
         // 设置
         openSettings, clearTemp, clearTopp, refreshModels, saveSettingsForm, quickSave,
         // 资产面板
+        cmdCands, pickCommand, loadCommands,
         assetTabs, openAssets, switchAssetTab, loadSkills, toggleSkill, loadPlugins, togglePlugin,
         reloadAllPlugins, loadA2a, setA2aMode, setA2aInput, markA2aRead, marketSearch, marketInstall,
         resetCleanState, cleanScan, cleanDo,
