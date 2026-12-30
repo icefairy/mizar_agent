@@ -51,46 +51,72 @@ func CacheDir() string {
 }
 
 // target 返回 (平台标识, 归档扩展名, 是否支持)。
+//
+// 平台标识与归档名一一对应（tccdist/<平台标识><扩展名>）：
+//
+//	linux-amd64    Ubuntu tcc .deb 解包（含 glibc va_list 补丁）
+//	linux-arm64    idem, aarch64
+//	linux-arm      idem, armhf（32 位 ARM EABI5 hardfloat）
+//	windows-amd64  savannah 官方 tcc-0.9.27-win64-bin.zip（tcc.exe 自定位 include/lib）
+//
+// Windows ARM64 官方没出 tcc 二进制，故不支持（可走 x64 模拟运行 windows-amd64 版）。
 func target() (string, string, error) {
 	switch runtime.GOOS {
 	case "linux":
-		if runtime.GOARCH == "amd64" {
-			return "linux-amd64", ".tar.gz", nil
+		switch runtime.GOARCH {
+		case "amd64", "arm64", "arm":
+			return "linux-" + runtime.GOARCH, ".tar.gz", nil
 		}
-		return "linux-" + runtime.GOARCH, ".tar.gz", nil
+		return "", "", fmt.Errorf("tcc 内嵌暂不支持平台 %s/%s", runtime.GOOS, runtime.GOARCH)
 	case "windows":
 		if runtime.GOARCH == "amd64" {
 			return "windows-amd64", ".zip", nil
 		}
-		return "windows-" + runtime.GOARCH, ".zip", nil
+		return "", "", fmt.Errorf("tcc 内嵌暂不支持平台 %s/%s（官方未出该平台 tcc）", runtime.GOOS, runtime.GOARCH)
 	}
 	return "", "", fmt.Errorf("tcc 内嵌暂不支持平台 %s/%s", runtime.GOOS, runtime.GOARCH)
 }
 
 // embeddedArchive 在 embed 里找当前平台归档；返回 (归档路径, 大小, 是否找到)。
+//
+// 先按精确文件名 tccdist/<平台标识><扩展名> 命中（唯一权威）；
+// 找不到再退回「名字含平台标识 + 扩展名匹配」的模糊匹配——注意
+// linux-arm 是 linux-arm64 的前缀，所以必须精确优先，否则 32 位 ARM 会拿错包。
 func embeddedArchive() (string, int64, bool) {
 	plat, ext, err := target()
 	if err != nil {
 		return "", 0, false
 	}
+	if info, serr := fs.Stat(FS, "tccdist/"+plat+ext); serr == nil && !info.IsDir() {
+		return "tccdist/" + plat + ext, info.Size(), true
+	}
 	entries, ferr := fs.ReadDir(FS, "tccdist")
 	if ferr != nil {
 		return "", 0, false
 	}
+	// 退路：模糊匹配时取「平台标识最长」的那个，避免 linux-arm 抢 linux-arm64 的包。
+	best := ""
+	var bestSize int64
 	for _, e := range entries {
 		if e.IsDir() {
 			continue
 		}
 		n := e.Name()
-		if strings.HasSuffix(n, ext) && strings.Contains(n, plat) {
+		if !strings.HasSuffix(n, ext) || !strings.Contains(n, plat) {
+			continue
+		}
+		if len(n) > len(best) {
 			var size int64
 			if info, ierr := e.Info(); ierr == nil {
 				size = info.Size()
 			}
-			return "tccdist/" + n, size, true
+			best, bestSize = "tccdist/"+n, size
 		}
 	}
-	return "", 0, false
+	if best == "" {
+		return "", 0, false
+	}
+	return best, bestSize, true
 }
 
 // Binary 返回释放后 tcc 可执行文件路径。

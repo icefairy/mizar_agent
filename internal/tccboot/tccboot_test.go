@@ -1,6 +1,7 @@
 package tccboot
 
 import (
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -96,5 +97,38 @@ func TestTargetSupported(t *testing.T) {
 		t.Fatalf("二进制未内嵌 %s 的 tcc 归档", plat)
 	} else if size < 10*1024 {
 		t.Fatalf("内嵌归档过小（%d 字节），疑似损坏", size)
+	}
+}
+
+// TestAllPlatformsEmbedded 要求四个平台归档都在库里，且解压后的关键文件齐全。
+// 防止「加了 target 却忘了放归档」或归档被打错（少 include / 少 libtcc1.a）。
+func TestAllPlatformsEmbedded(t *testing.T) {
+	want := []string{"linux-amd64", "linux-arm64", "linux-arm", "windows-amd64"}
+	for _, plat := range want {
+		ext := ".tar.gz"
+		if strings.HasPrefix(plat, "windows") {
+			ext = ".zip"
+		}
+		archive := "tccdist/" + plat + ext
+		if _, err := fs.Stat(FS, archive); err != nil {
+			t.Fatalf("缺少内嵌归档 %s: %v", archive, err)
+		}
+		tmp := t.TempDir()
+		if err := extractEmbedded(archive, tmp); err != nil {
+			t.Fatalf("解压 %s 失败: %v", archive, err)
+		}
+		// 关键文件清单：编译器本体 + 运行时库 + 头文件目录。
+		var must []string
+		if strings.HasPrefix(plat, "windows") {
+			must = []string{"tcc.exe", "include/stdio.h", "include/winapi/windows.h", "lib/libtcc1-64.a"}
+		} else {
+			must = []string{"bin/tcc", "bin/tcc.real", "lib/tcc/libtcc1.a", "lib/tcc/include/stddef.h"}
+		}
+		for _, rel := range must {
+			p := filepath.Join(tmp, filepath.FromSlash(rel))
+			if st, err := os.Stat(p); err != nil || st.IsDir() {
+				t.Fatalf("%s 解压后缺少 %s", archive, rel)
+			}
+		}
 	}
 }

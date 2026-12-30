@@ -13,7 +13,7 @@
 
 **开阳 (Mizar)** 是一个极简、零依赖、单文件、可自举的 AI Agent 框架。
 
-- **核心**：单个静态 Go 二进制（可内嵌 Zig 工具链，不嵌约 71MB、内嵌约 120~170MB，GitHub Release 提供 xz 预编译包；无运行时依赖，无需 npm / Python / Docker）
+- **核心**：单个静态 Go 二进制（**默认内嵌 TinyCC 编译器**，仅 +0.8MB，开箱即可现场编译 C；可选内嵌 Zig 工具链，不嵌约 71MB、内嵌约 120~170MB，GitHub Release 提供 xz 预编译包；无运行时依赖，无需 npm / Python / Docker）
 - **插件**：TypeScript / JavaScript 文件 —— 内嵌 esbuild 编译 TS，JS 免编译直跑 goja，支持热重载
 - **技能**：纯文本 SKILL.md 文件（兼容 Anthropic/Hermes 第三方技能生态）
 - **工具**：MCP 协议 —— 接入任意语言实现的 MCP 服务器
@@ -216,7 +216,7 @@ chmod +x mizar
   # /chat <内容>                     零注入直连对话
   # !ls -la                         本地 bash 直执行
   # /checkupdate                    检查新版本（只提醒，不自动更新）
-  # /zig [init|path|new-mcp]        内嵌 Zig 工具链
+  # /zig [init|path|new-mcp]        内嵌 Zig 工具链（full 版；base 版会提示改用内嵌 tcc）
 
 # 也可用命令行 flag 一次性指定（默认 Chat Completions；-api-mode responses 走 Responses API）
 ./mizar -base-url http://127.0.0.1:3002/v1 -api-key sk-xxxx -model deepseek-flash
@@ -274,7 +274,8 @@ mizar/
 │   ├── skills/             # SKILL.md 加载器
 │   ├── trust/              # 项目信任
 │   ├── worktree/           # git worktree 隔离
-│   └── zigboot/            # 内嵌 Zig 工具链
+│   ├── tccboot/            # 内嵌 TinyCC（轻量版现场编译器，~800KB）
+│   └── zigboot/            # 内嵌 Zig 工具链（full 版）
 ├── extensions/             # 插件目录
 ├── skills/                 # 技能目录
 ├── scenarios/              # 验证场景（开发 70 / 运维 30）
@@ -310,7 +311,7 @@ git push github vX.Y.Z
 ```
 `.github/workflows/release-assets.yml` 监听 `v*` tag，编译打包并上传 GitHub Release（统一 `xz -T0 -6` 压缩后上传）。每次 release 同时出两种口径的资产：
 
-- **base 版**：不带 Zig、**UPX 压缩过**，文件名带 `-upx` 后缀（如 `mizar-linux-amd64-upx.xz`，xz 后 ~15MB）
+- **base 版**：不带 Zig（现场编译走内嵌 tcc）、**UPX 压缩过**，文件名带 `-upx` 后缀（如 `mizar-linux-amd64-upx.xz`，xz 后 ~15MB）
 - **full 版**：内嵌 Zig 工具链（可 `/zig init` 离线编译），文件名带 `-full` 后缀（如 `mizar-linux-amd64-full.xz`）
 
 Win7 按需（`with_win7`）时同样两份。也可在 Actions 页面手动 `workflow_dispatch` 指定 tag 重跑。
@@ -337,6 +338,20 @@ make icon       # 重生成 Windows exe 图标 + DPI 清单（docs/logo.svg → 
 ```
 
 > Win7 SP1 兼容版只在明确要求时构建：`make release-windows-win7`（或 `make release-windows-both`）。常规 `make release` 与 tag 触发的 GitHub Actions 都**不出** Win7 产物（Actions 手动 `workflow_dispatch` 勾 `with_win7` 才编）。
+
+---
+
+## 内嵌 TinyCC（轻量版的现场编译器）
+
+内网目标机不一定自带编译器。**Mizar 默认内嵌 TinyCC（tcc）**——随二进制发布、随 bash 自动释放，
+子进程里直接 `tcc foo.c -o foo` 即可现场编译 C（产物是独立可执行文件，**不涉及 cgo，不破坏单文件部署模型**）。
+
+- **体积**：4 个平台归档共约 800KB（linux-amd64 174KB / linux-arm64 178KB / linux-arm 146KB / windows-amd64 308KB），全部入库在 `internal/tccboot/tccdist/`
+- **零操作**：不需要 `/xxx init`——`bash` 工具每次执行前检查，未释放则自动解压到 `~/.cache/mizar/tcc/<平台>/` 并前置进 PATH（`MIZAR_TCC_CACHE` 可改缓存位置）
+- **支持的平台**：linux-amd64 / linux-arm64 / linux-arm(armhf) / windows-amd64；Windows ARM64 官方未出 tcc，走 x64 模拟
+- **归档来源**：Linux 取 Debian/Ubuntu 的 `tcc 0.9.27+git20200814` .deb（含 glibc `va_list` 补丁，0.9.27 原始发行版在 glibc 下编不过 `stdarg.h`）；Windows 取 savannah 官方 `tcc-0.9.27-win64-bin.zip`
+- **为什么不用 Zig 替代**：Zig 归档 55~60MB/平台，full 版才内嵌；tcc 只有它 1/100，所以**默认（轻量）版就用 tcc 顶上 Zig 的位置**，需要 Zig（跨架构编译、Zig 语言）再下 full 版
+- 源码：`internal/tccboot/tccboot.go`（`Release` 原子解压 / `Env` 注入 PATH / `Binary` 查路径）
 
 ---
 
@@ -380,7 +395,7 @@ make icon       # 重生成 Windows exe 图标 + DPI 清单（docs/logo.svg → 
 |---|---|---|
 | 定位 | 云端常驻 / 多平台消息 / 研究代理 | 离线内网 CLI 编码 Agent |
 | 部署 | Python + venv + node_modules（3.2G） | 静态 Go 二进制，零依赖 |
-| 内嵌编译器 | — | ✅ Zig 工具链 |
+| 内嵌编译器 | — | ✅ TinyCC（base 版）/ Zig 工具链（full 版） |
 | 插件 | Python + manifest | TS/JS 单文件热重载 |
 | 消息平台网关 | ✅ 22 个 | 🟡 内置飞书长连接网关（[IM 网关](docs/im-gateway.md)），其余平台靠 MCP/插件外挂 |
 | 会话全文搜索 / 学习闭环 / 子代理委派 | ✅ | ✅ |

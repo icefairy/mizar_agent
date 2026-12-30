@@ -20,6 +20,29 @@
 - `cmd/mizar/ui_busy_say_test.go`（两个扇出表）、`internal/server/ai_input_test.go`（`SayNotice`/`IsBusy`）、
   `internal/gateway/ai_input_test.go`（`IsBusy`/`SayHome`）。
 
+### [未发布] — 2026-12-30 内嵌 TinyCC 工具链：轻量版（base）也有现场编译器
+
+### ✨ 新特性
+
+- **内嵌 TinyCC（tcc 0.9.27）** —— 轻量版把 tcc 放在原来 full 版 Zig 的位置：
+  - 新增 `internal/tccboot`（对标 `internal/zigboot`，但更简单）：`tccdist/` 下 4 个平台归档由
+    `go:embed` 打进二进制，**共约 800KB**（linux-amd64 174KB / linux-arm64 178KB / linux-arm(armhf) 146KB /
+    windows-amd64 308KB），归档直接入库随 git 管理（不像 zig 的 55MB 归档要单独 fetch）。
+  - **零操作**：bash 工具每次执行前 `tccboot.Env()` 检查，未释放就原子解压到
+    `~/.cache/mizar/tcc/<平台>/` 并前置进 PATH —— 子进程里直接 `tcc foo.c -o foo` 即可，
+    不需要 `/tcc init` 之类的手动步骤（`MIZAR_TCC_CACHE` 可改缓存位置）。
+  - 平台：linux-amd64 / linux-arm64 / linux-arm(armhf) / windows-amd64（Windows ARM64 官方没出 tcc，不支持）。
+  - 归档来源与坑：Linux 取 Debian/Ubuntu `tcc 0.9.27+git20200814` .deb（**含 glibc `va_list` 补丁**——
+    0.9.27 官方 release 源码在 glibc 下 `typedef __builtin_va_list va_list` 直接编不过 `stdarg.h`）；
+    Ubuntu 版 `CONFIG_TCCDIR` 编译死 `/usr/lib/<triplet>/tcc`，所以归档里放 `bin/tcc`（sh 包装脚本
+    `exec tcc.real -B../lib/tcc`）+ `bin/tcc.real`；Windows 版 `tcc.exe` 自己按 exe 目录找 include/lib，无需包装。
+  - **系统提示同步**：「能力不足时」第 3 档从「用自带 Zig 工具链」改为「用自带工具链」——
+    tcc（C，「tcc tool.c -o tool」）轻量版/全量版都有，Zig 仅全量版有。
+  - `/zig` 状态在 Zig 未内嵌（轻量版）时补一行提示：轻量版编译器是内嵌 tcc，用法 `tcc foo.c -o foo`。
+- **测试**：`internal/tccboot/tccboot_test.go` —— 真释放+真编译+真运行（校验 `tcc-ok 42` 输出）、
+  `Env` 自动释放并前置 PATH、四平台归档齐全且解压后关键文件（tcc.exe / libtcc1.a / include）都在。
+  arm64/armhf 归档已用 qemu-user-static + cross libc 实测「编译→链接→运行」通过。
+
 ### [未发布] — 2026-12-30 内部命令输出不进上下文 · 仓库地图精简（简介 + 顶层目录统计）· a2a 中转日志降噪
 
 ### 🐞 修复
