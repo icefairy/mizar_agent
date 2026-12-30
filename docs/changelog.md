@@ -20,10 +20,15 @@
 - `cmd/mizar/ui_busy_say_test.go`（两个扇出表）、`internal/server/ai_input_test.go`（`SayNotice`/`IsBusy`）、
   `internal/gateway/ai_input_test.go`（`IsBusy`/`SayHome`）。
 
-### [未发布] — 2026-12-30 内部命令输出不进上下文 · 仓库地图精简（简介 + 顶层目录统计）
+### [未发布] — 2026-12-30 内部命令输出不进上下文 · 仓库地图精简（简介 + 顶层目录统计）· a2a 中转日志降噪
 
 ### 🐞 修复
 
+- **a2a 中转（relay）日志不再刷屏**（`internal/assets/extensions/a2a.ts` v1.4.1）：
+  中转开启后每个 `hello`/`beat` 转发都打一行 `a2a: 中转 beat id=... → N 个目标`，
+  5 个节点 × 15s 心跳互相转发 ≈ 每分钟几十行、一天几千行，把后台日志淹了。
+  现在 **`hello`/`beat` 的中转完全不打印**（只静默转发），只有 `msg` 才记日志，
+  且 60s 窗口内最多一行（带窗口内条数 + 最近一条的 id/from/hops/目标数）。a2a 技能排查段同步更新。
 - **内部命令的输出不再进 LLM 上下文**：
   - WebUI 走 `/web/api/chat|run` 时，斜杠命令（`/repomap`、`/help`、`/model`…）的
     命令与输出曾被存成 `user`+`assistant` **正文**，下一轮 `conversationInitial`
