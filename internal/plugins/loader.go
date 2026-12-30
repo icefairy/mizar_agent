@@ -5,7 +5,6 @@ package plugins
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -42,6 +41,13 @@ type Tool struct {
 	// 适合「阻塞等待人类回答」类工具（如 ask_user_question）——用户可能几分钟
 	// 才回来看一眼，30s 的默认超时会让提问还没等人作答就整轮失败。
 	NoTimeout bool
+	// TimeoutFor 可选：按本次调用参数决定执行上限，覆盖 maxExec（返回 0 表示沿用 maxExec）。
+	// 适合「自己的超时由参数决定」的工具（如内置 bash 的 timeout 参数）：
+	// 否则 maxExec(30s) 会抢在工具自己的超时之前把它判死——命令输出全丢、
+	// 子进程还在后台跑，而工具描述里「pass timeout to override」形同虚设。
+	// 实现约定：返回的上限应比工具自身超时略大（留出收尾/落盘时间），
+	// 这样工具自己先超时并清理（kill 进程树）后还能带着已收集的输出返回。
+	TimeoutFor func(args string) time.Duration
 }
 
 // 插件生命周期钩子：插件导出 plugin_init() 在加载成功后调用（初始化），
@@ -847,12 +853,32 @@ func (m *Manager) CallInDir(name, args, cwd string) (string, error) {
 		r := <-ch
 		return clampToolOutput(name, r.out), r.err
 	}
+	// 本次调用的执行上限：默认 maxExec，工具可用 TimeoutFor 按参数放宽/收紧
+	// （内置 bash 用它把上限对齐到自己的 timeout 参数）。
+	limit := m.maxExec
+	if t.TimeoutFor != nil {
+		if d := t.TimeoutFor(args); d > 0 {
+			limit = d
+		}
+	}
 	select {
 	case r := <-ch:
 		return clampToolOutput(name, r.out), r.err
-	case <-time.After(m.maxExec):
-		return "", errors.New("tool execution timeout: " + name)
+	case <-time.After(limit):
+		return "", toolTimeoutErr(name, limit)
 	}
+}
+
+// toolTimeoutErr 工具执行超时的错误文案。
+//
+// 只说「超时」会让模型误以为这次调用「什么都没发生」而原地重试——而已放弃的
+// 调用底层可能仍在后台继续（写了一半的文件、还在跑的进程、已发出的请求），
+// 盲重试会造成重复副作用（依据 2026-12 arXiv 2612.46686 对 coding-agent
+// harness 报告中断调用的实证研究）。所以文案里明确写出：调用已放弃、
+// 副作用可能已发生、先检查状态再决定。
+func toolTimeoutErr(name string, limit time.Duration) error {
+	return fmt.Errorf("tool execution timeout: %s（%s 内未返回；本次调用已放弃，但底层执行可能仍在后台继续，副作用可能已发生——不要盲目重试同一调用，先检查状态（文件/进程/服务）再决定）",
+		name, limit)
 }
 
 // maxToolOutputBytes 单个工具结果的兜底体量上限（64KB）。

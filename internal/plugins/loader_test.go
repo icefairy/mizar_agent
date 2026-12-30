@@ -3,6 +3,7 @@ package plugins
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -146,5 +147,69 @@ func TestNoTimeoutTool(t *testing.T) {
 	}
 	if out != "answered" {
 		t.Fatalf("got %q", out)
+	}
+}
+
+// TestTimeoutForOverridesMaxExec 覆盖 maxExec：TimeoutFor 按参数放宽上限后不应被默认 30s 判死。
+// 对应内置 bash 的 timeout 参数（此前 timeout:300 的命令 30s 就被判 tool execution timeout，
+// 输出全丢、子进程还在后台跑）。
+func TestTimeoutForOverridesMaxExec(t *testing.T) {
+	m := NewManager(t.TempDir(), host())
+	m.SetMaxExec(50 * time.Millisecond)
+	m.RegisterBuiltin(Tool{
+		Name: "slow_ok",
+		Run: func(args string) (string, error) {
+			time.Sleep(200 * time.Millisecond)
+			return "ok", nil
+		},
+		TimeoutFor: func(args string) time.Duration { return 2 * time.Second },
+	})
+	out, err := m.Call("slow_ok", `{"timeout":2}`)
+	if err != nil {
+		t.Fatalf("TimeoutFor 放宽后的调用不应超时，got %v", err)
+	}
+	if out != "ok" {
+		t.Fatalf("got %q", out)
+	}
+}
+
+// TestTimeoutForZeroKeepsMaxExec 返回 0 时沿用 maxExec（默认行为不变）。
+func TestTimeoutForZeroKeepsMaxExec(t *testing.T) {
+	m := NewManager(t.TempDir(), host())
+	m.SetMaxExec(50 * time.Millisecond)
+	m.RegisterBuiltin(Tool{
+		Name: "slow_ng",
+		Run: func(args string) (string, error) {
+			time.Sleep(500 * time.Millisecond)
+			return "ok", nil
+		},
+		TimeoutFor: func(args string) time.Duration { return 0 },
+	})
+	if _, err := m.Call("slow_ng", ""); err == nil {
+		t.Fatal("expected timeout error")
+	}
+}
+
+// TestTimeoutErrTellsSideEffectsMayHaveHappened 超时文案要交代「调用已放弃但副作用可能已发生，
+// 先检查状态再重试」——只说超时会让模型把等待中的副作用当成没发生而原地重试。
+func TestTimeoutErrTellsSideEffectsMayHaveHappened(t *testing.T) {
+	m := NewManager(t.TempDir(), host())
+	m.SetMaxExec(30 * time.Millisecond)
+	m.RegisterBuiltin(Tool{
+		Name: "hang",
+		Run: func(args string) (string, error) {
+			time.Sleep(500 * time.Millisecond)
+			return "late", nil
+		},
+	})
+	_, err := m.Call("hang", "")
+	if err == nil {
+		t.Fatal("expected timeout error")
+	}
+	msg := err.Error()
+	for _, want := range []string{"tool execution timeout: hang", "副作用可能已发生", "先检查状态"} {
+		if !strings.Contains(msg, want) {
+			t.Fatalf("超时文案缺 %q: %s", want, msg)
+		}
 	}
 }

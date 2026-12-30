@@ -65,6 +65,10 @@ func toolBash() plugins.Tool {
 		if err := json.Unmarshal([]byte(args), &p); err != nil || p.Command == "" {
 			return "", fmt.Errorf("bash: args {command} required")
 		}
+		// 超时上限：与 bashTimeoutFor 的 clamp 保持一致，避免「内部等 1 天、外层 1 小时判死」
+		if p.Timeout > maxBashTimeoutSeconds {
+			p.Timeout = maxBashTimeoutSeconds
+		}
 		// 自锁防护：禁止 attach 自身进程的调试命令（会冻结 Go runtime 与 TUI，
 		// 导致 60s 超时定时器失效、用户无法输入自救）；auto 权限模式同样拦截。
 		if isSelfPtrace(p.Command, os.Getpid()) {
@@ -133,7 +137,34 @@ func toolBash() plugins.Tool {
 		}
 		return strings.TrimSpace(full), nil
 	})
-	return plugins.Tool{Name: "bash", Description: bashToolDescription(), Run: run, RunInDir: runInDir}
+	return plugins.Tool{Name: "bash", Description: bashToolDescription(), Run: run, RunInDir: runInDir, TimeoutFor: bashTimeoutFor}
+}
+
+// maxBashTimeoutSeconds bash 单次执行上限（秒）。
+// 防模型传离谱的 timeout（如 86400）把整轮会话卡死；1 小时对构建/测试足够。
+const maxBashTimeoutSeconds = 3600
+
+// bashTimeoutFor 把「插件管理器的执行上限」对齐到 bash 自己的 timeout 参数。
+//
+// 为什么必须这样做：管理器默认 maxExec=30s，会在命令还在跑时把它判成
+// "tool execution timeout: bash"，返回空输出、子进程还在后台跑——模型看到的是
+// 「什么也没发生」，于是原地重试有副作用的命令（重复写文件/重复部署）。
+// 更糟的是工具描述里写明了「pass timeout to override」，30s 掐断让这句话变成谎话。
+// 这里返回 自身超时 + 5s 余量：让 bash 自己先超时 → kill 整个进程树 →
+// 带着超时前收集到的输出返回，外层上限只是最后的兜底。
+func bashTimeoutFor(args string) time.Duration {
+	var p struct {
+		Timeout int `json:"timeout"`
+	}
+	_ = json.Unmarshal([]byte(args), &p)
+	secs := p.Timeout
+	if secs <= 0 {
+		secs = 60 // 与 toolBash 内部的无参默认超时保持一致
+	}
+	if secs > maxBashTimeoutSeconds {
+		secs = maxBashTimeoutSeconds
+	}
+	return time.Duration(secs+5) * time.Second
 }
 
 // bashToolDescription 工具描述。
