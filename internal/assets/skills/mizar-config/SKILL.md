@@ -1,4 +1,5 @@
 ---
+version: 1.0.0
 name: mizar-config
 description: Use when 要查看/修改 Mizar 自身的配置（~/.mizar/ 下的 config.json、gateway.json、mcp.json、hooks、任务书、提示词），或用户提到「配置 mizar」「接飞书网关」「改设置项」「从别的工具迁移配置过来」时——Mizar 自身配置字段表、命令行开关、斜杠命令、环境变量与配方。
 ---
@@ -386,7 +387,7 @@ mizar -taskbook-show daily-report  # 看某次运行的输出
 |---|---|
 | 字段被忽略 | 字段名写错（JSON 解析宽容）→ 对照 §2 表；启动日志会打印 `Warnings` |
 | 改了没用 | 没重启（除 `/config` 外都要重启） |
-| 内置技能/插件改了不生效 | 用户改过的内置资产不会被覆盖；`--no-assets` 时压根不释放 |
+| 内置技能/插件改了不生效 | 释放按版本号判更新：内置文件头 `// @version`（SKILL.md 用 frontmatter `version:`）必须比现场新才会覆盖；`--no-assets` 时压根不释放 |
 | MCP 不通 | `mizar -mcp "list"` 看 auth 状态 → `mizar -mcp "verify <name>"` |
 | 网关不通 | `mizar -gw-probe` 三项逐条看（凭据/机器人/长连接） |
 | 上下文不压缩 | `context_window` 是否配得过大；`-no-compact` 是否开了 |

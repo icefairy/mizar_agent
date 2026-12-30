@@ -1,4 +1,5 @@
 ---
+version: 1.0.0
 name: auto-cd
 description: 自动切换工作目录：当用户明确提到某个项目路径、且任务不简单时，先用内部命令 /cd <路径> 切过去再开工，让相对路径、bash、技能与项目记忆对齐真实项目。
 always: true

@@ -1,4 +1,5 @@
 ---
+version: 1.0.0
 name: database
 description: Use when 需要读写数据库（PostgreSQL / MySQL / SQLite）——查询、增删改查、看表结构。
 ---

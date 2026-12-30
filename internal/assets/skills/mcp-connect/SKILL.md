@@ -1,4 +1,5 @@
 ---
+version: 1.0.0
 name: mcp-connect
 description: Use when 用户给了一个 MCP 服务地址（如「请接入 http://host:port/mcp 这个 mcp」）或要求把某个 MCP server 接进来/换掉插件——用 mizar 自带的非交互命令半自动完成接入：判型 → 写配置 → OAuth 授权（本地回调）→ 自检。
 ---

@@ -1,4 +1,5 @@
 ---
+version: 1.0.0
 name: memory
 description: Use when 需要跨会话记住事实、检索过往经验、或沉淀知识时——本地记忆读写。
 ---

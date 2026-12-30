@@ -1,4 +1,5 @@
 ---
+version: 1.0.0
 name: browser-use
 description: Use when 需要操作真实网页（打开/点击/填表/读正文/截图/端到端 UI 验证）——驱动客户机已有的 Chrome/Chromium/Edge/Brave（Firefox 不支持）。
 ---
