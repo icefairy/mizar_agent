@@ -3,7 +3,7 @@
 ### 🔧 构建
 - **`Makefile` 新增 `ZIG` 开关（默认 `0`）**：`make build` / `make release` / `release-amd64` / `release-arm64` / `release-windows` / `release-windows-win7` 默认都不再 `zigdist-select` 内嵌 Zig 归档（linux-amd64 由 126MB → 71MB，windows-amd64 168MB → 73MB）。要带 Zig 显式传 `ZIG=1`（`make release ZIG=1`），此时按平台内嵌对应归档的旧行为不变；`make build-zig` 仍可用。
 - **`scripts/build-win7.sh`** 同步：默认 `zigdist-select none`，只有 `ZIG=1` 才嵌 `x86_64-windows`（`make release-windows-win7` 已把 `ZIG` 透传下去）。
-- **`.github/workflows/release-assets.yml`**：GitHub 出的 Release 包一律 `make release ZIG=1` / `make release-arm64 ZIG=1`（新增 step 输出 `flag`，`workflow_dispatch` 勾 `skip_zig` 时 `flag=0` 不嵌）；Win7 步骤同样透传 `ZIG` 环境变量。即「本地精简、GitHub 带 Zig」两套口径。
+- **`.github/workflows/release-assets.yml`**：每次 release 同时出 **base + full 两套资产**——base 不带 Zig（文件名无后缀，如 `mizar-linux-amd64.xz`），full 内嵌 Zig 工具链（文件名带 `-full` 后缀，如 `mizar-linux-amd64-full.xz`，目标机 `/zig init` 可离线编译）；同组目标编两遍（`ZIG=0` 一次、`ZIG=1` 一次，后一次改名覆盖）。Win7 步骤（`with_win7`）同样出 base + full 两份。原 `skip_zig` 手动开关已移除（两种都出，无需再选）。即「本地 `make release` 默认精简，GitHub 两边都给」。
 - README「构建与发布」「内嵌 Zig 工具链」两节口径同步。
 
 ## [未发布] — 2026-12-29 内置技能 a2a + a2a_* 工具（模型可直接收发 A2A 消息）

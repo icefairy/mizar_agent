@@ -2,9 +2,12 @@ name: release-assets
 
 # 在 GitHub Actions 上构建产物、xz 压缩后上传到指定 release。
 #
-# **GitHub 出的包一律内嵌 Zig 工具链**（make release ZIG=1）——本地 make release
-# 默认 ZIG=0 不带 Zig，两边口径不同是故意的：常用机器该释放的早就释放了，
-# 而 GitHub Release 是给别人的分发包，带 Zig 才能 /zig init 离线编译。
+# 每次 release 同时出**两种口径**的资产（本地 make release 默认 ZIG=0，
+# 需要哪种就下哪种）：
+#   base 版 —— 不带 Zig，文件名无后缀：mizar-linux-amd64 / mizar-linux-arm64 / mizar-windows-amd64.exe
+#   full 版 —— 内嵌 Zig 工具链（可 /zig init 离线编译），文件名带 -full 后缀
+#   例: mizar-linux-amd64.xz（base） 与  mizar-linux-amd64-full.xz（full）
+# 要 Win7 兼容版才勾 with_win7，同样出 base + full 两份（mizar-win7.exe / mizar-win7-full.exe）。
 #
 # 默认产物 4 个：
 #   linux-amd64 / linux-arm64 / windows-amd64.exe(官方 SDK, Win8.1+)
@@ -28,10 +31,6 @@ on:
         description: '目标 release tag（如 v0.7.0）；push tag 触发时用 tag 名本身'
         required: true
         default: 'v0.7.0'
-      skip_zig:
-        description: '跳过内嵌 Zig 工具链（默认内嵌；勾上则产物更小、不含 /zig init）'
-        type: boolean
-        default: false
       keep_raw:
         description: '额外保留未压缩产物（默认只留 .xz）'
         type: boolean
@@ -56,49 +55,58 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - name: 下载 Zig 工具链归档（内嵌用）
-        if: ${{ !inputs.skip_zig }}
+      - name: 下载 Zig 工具链归档（full 版内嵌用）
         run: |
           scripts/fetch-zig.sh --arch x86_64-linux
           scripts/fetch-zig.sh --arch aarch64-linux
           scripts/fetch-zig.sh --arch x86_64-windows
 
-      # GitHub 出的包默认内嵌 Zig（ZIG=1）；只有手动勾了 skip_zig 才不嵌。
-      - name: 确定 ZIG 开关
-        id: zig
-        run: |
-          if [ "${{ inputs.skip_zig }}" = "true" ]; then echo "flag=0" >> "$GITHUB_OUTPUT"
-          else echo "flag=1" >> "$GITHUB_OUTPUT"; fi
-
       # 注意：`make release` 只编 linux-amd64 + windows-amd64（Makefile 里那条），
       # linux/arm64 是独立目标 `release-arm64`，必须显式跑，否则 Release 少一个架构。
-      - name: 构建三平台产物
+      #
+      # 同一组目标编两遍：先 base（ZIG=0，文件名保持 mizar-* 无后缀），
+      # 再 full（ZIG=1，同名覆盖后改名为 *-full）。release-tgz 在 runner 上
+      # 因 SFT_DIR 不存在自动跳过，不影响。
+      - name: 构建 base + full 两套产物
         run: |
           set -euo pipefail
-          make release ZIG=${{ steps.zig.outputs.flag }}
-          make release-arm64 ZIG=${{ steps.zig.outputs.flag }}
+          make release ZIG=0
+          make release-arm64 ZIG=0
+          make release ZIG=1
+          make release-arm64 ZIG=1
+          mv dist/mizar-linux-amd64      dist/mizar-linux-amd64-full
+          mv dist/mizar-linux-arm64      dist/mizar-linux-arm64-full
+          mv dist/mizar-windows-amd64.exe dist/mizar-windows-amd64.exe-full
+          ls -lh dist/
 
       # Windows 7 兼容版：用打了 go-win7 补丁的 SDK 编译。
       # SDK 需要现场 make.bash（约 3~5 分钟），放在 $RUNNER_TEMP 下不污染仓库。
       # 失败不阻断整体发布：Win7 版缺失时下面的循环会跳过它。
       # 默认跳过：Win7 版按需构建（workflow_dispatch 勾 with_win7 才跑），
       # 常规发版不带它，省掉现场编译 SDK 的 3~5 分钟。
-      - name: 构建 Windows 7 兼容产物（补丁 SDK，按需）
+      - name: 构建 Windows 7 兼容产物（补丁 SDK，按需，base + full）
         if: ${{ inputs.with_win7 }}
         continue-on-error: true
         env:
           GOWIN7ROOT: ${{ runner.temp }}/gowin7/go
           GOWIN7WORK: ${{ runner.temp }}/gowin7
-          ZIG: ${{ steps.zig.outputs.flag }}
         run: |
+          set -euo pipefail
           sudo apt-get update -qq && sudo apt-get install -y -qq patch
-          bash scripts/build-win7.sh
+          # full 版：ZIG=1 构建，输出名改成 -full 后缀
+          ZIG=1 bash scripts/build-win7.sh
+          mv dist/mizar-win7.exe dist/mizar-win7-full.exe
+          # base 版：ZIG=0 构建（输出名就是 mizar-win7.exe，与 base 口径一致）
+          ZIG=0 bash scripts/build-win7.sh
 
       - name: 压缩产物（xz -T0 -6，保留原文件供对比）
         run: |
           set -euo pipefail
           for f in dist/mizar-linux-amd64 dist/mizar-linux-arm64 \
-                   dist/mizar-windows-amd64.exe dist/mizar-win7.exe; do
+                   dist/mizar-windows-amd64.exe \
+                   dist/mizar-linux-amd64-full dist/mizar-linux-arm64-full \
+                   dist/mizar-windows-amd64.exe-full \
+                   dist/mizar-win7.exe dist/mizar-win7-full.exe; do
             [ -f "$f" ] || continue
             xz -T0 -6 -k "$f"
             before=$(stat -c %s "$f")
@@ -143,7 +151,9 @@ jobs:
           TAG: ${{ inputs.tag || github.ref_name }}
         run: |
           for n in mizar-linux-amd64 mizar-linux-arm64 \
-                   mizar-windows-amd64.exe mizar-win7.exe; do
+                   mizar-windows-amd64.exe mizar-win7.exe \
+                   mizar-linux-amd64-full mizar-linux-arm64-full \
+                   mizar-windows-amd64.exe-full mizar-win7-full.exe; do
             echo "removing raw asset: $n"
             gh release delete-asset "$TAG" "$n" --yes || true
           done

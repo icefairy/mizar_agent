@@ -308,7 +308,7 @@ git push github main
 git tag -a vX.Y.Z -m "vX.Y.Z: <一句话>"
 git push github vX.Y.Z
 ```
-`.github/workflows/release-assets.yml` 监听 `v*` tag，编译打包并上传 Release（统一 `xz -T0 -6` 压缩后上传）。Actions 出的包**默认内嵌 Zig 工具链**（`make release ZIG=1`）；也可在 Actions 页面手动 `workflow_dispatch` 指定 tag 重跑（勾 `skip_zig` 则不嵌 Zig）。
+`.github/workflows/release-assets.yml` 监听 `v*` tag，编译打包并上传 Release（统一 `xz -T0 -6` 压缩后上传）。每次 release 同时出两种口径的资产：**base 版**（不带 Zig，文件名无后缀）与 **full 版**（内嵌 Zig 工具链，文件名带 `-full` 后缀，如 `mizar-linux-amd64-full.xz`）；Win7 按需时同样两份。也可在 Actions 页面手动 `workflow_dispatch` 指定 tag 重跑。
 
 ---
 
@@ -330,7 +330,7 @@ make icon       # 重生成 Windows exe 图标 + DPI 清单（docs/logo.svg → 
 
 内网目标机不一定自带编译器。Mizar 可把官方 Zig 归档内嵌进二进制，`/zig init` 释放后即可现场编译 C/Zig（`zig cc` 也是 C 编译器），产物以独立进程运行——**不涉及 cgo，不破坏纯静态单文件部署模型**。
 
-- **默认不带 Zig**：`make build` / `make release` 默认 `ZIG=0`（不内嵌，产物小 50MB+）；要带 Zig 显式传 `ZIG=1`。**GitHub Actions 出的 Release 包一律 `ZIG=1`**（手动 `workflow_dispatch` 可勾 `skip_zig` 关掉）
+- **默认不带 Zig**：`make build` / `make release` 默认 `ZIG=0`（不内嵌，产物小 50MB+）；要带 Zig 显式传 `ZIG=1`。**GitHub Actions 出的 Release 同时带两种口径**：base（无后缀）与 full（`-full` 后缀，内嵌 Zig），按需用哪份下哪份（`workflow_dispatch` 手动重跑也一样）
 - **一包一架构**：`ZIG=1` 时用 `scripts/zigdist-select.sh <平台>` 重排 `internal/zigboot/zigdist/`，每个二进制只带自己那份归档
 - **目标侧命令**：`/zig` 状态、`/zig init` 原子释放到 `~/.cache/mizar/zig/<平台>/`（`MIZAR_ZIG_CACHE` 可改，`-f` 强制）、`/zig path`、`/zig clean`、`/zig new-mcp ./myserver` 生成 MCP server 骨架
 - **发版侧命令**：`make zig-fetch` / `make zig-embed` / `make zig-clean`，或 `scripts/fetch-zig.sh --arch x86_64-linux|aarch64-linux|x86_64-windows`（32 路并发分片下载）
