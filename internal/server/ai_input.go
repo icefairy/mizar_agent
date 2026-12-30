@@ -63,3 +63,28 @@ func (s *Server) SubmitAutoInput(text, mode string) bool {
 	}()
 	return true
 }
+
+// IsBusy 当前是否有会话在跑（宿主函数 is_busy() 的 Server 接收端）。
+func (s *Server) IsBusy() bool { return s.anyRunLive() }
+
+// SayNotice 把一段文本作为系统提示行直接显示给用户（宿主函数 ui_say(text) 的
+// Server 接收端）：落到「最近更新的会话」的时间线（Kind=notice，不进 LLM 上下文，
+// 刷新后仍在）；没有任何会话时退化成全局 toast（convID 为空广播）。
+func (s *Server) SayNotice(text string) bool {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return false
+	}
+	convID := ""
+	if s.web != nil && s.web.store != nil {
+		if list := s.web.store.list(); len(list) > 0 {
+			convID = list[0].ID
+		}
+	}
+	if convID != "" {
+		s.appendNotice(convID, text)
+		return true
+	}
+	s.EmitNotice("", text)
+	return true
+}

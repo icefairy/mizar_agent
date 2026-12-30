@@ -162,6 +162,76 @@ func emitAIInput(text, mode string) bool {
 	return handled
 }
 
+// ---------------------------------------------------------------------------
+// 忙闲探测（宿主函数 is_busy()）与「直接显示给用户」（宿主函数 ui_say(text)）
+//
+// 与 aiInputSinks 同一套扇出：各运行模式启动时注册自己的探测/显示端。
+//   - is_busy：任一接收端说忙即忙（TUI loading / Server 有会话在跑 / 网关有会话忙）。
+//   - ui_say：把文本作为系统提示行直接显示给用户，**不进模型上下文**（与 ai_input
+//     相反）；返回是否有接收端显示了。
+// ---------------------------------------------------------------------------
+var uiBusySinks struct {
+	mu  sync.Mutex
+	fns []func() bool
+}
+
+// registerUIBusy 注册一个忙闲探测端（各运行模式启动时调用）。
+func registerUIBusy(fn func() bool) {
+	if fn == nil {
+		return
+	}
+	uiBusySinks.mu.Lock()
+	uiBusySinks.fns = append(uiBusySinks.fns, fn)
+	uiBusySinks.mu.Unlock()
+}
+
+// emitUIBusy 当前是否有任务在跑（无接收端 = 当作空闲）。
+func emitUIBusy() bool {
+	uiBusySinks.mu.Lock()
+	fns := append([]func() bool{}, uiBusySinks.fns...)
+	uiBusySinks.mu.Unlock()
+	for _, fn := range fns {
+		if fn() {
+			return true
+		}
+	}
+	return false
+}
+
+var uiSaySinks struct {
+	mu  sync.Mutex
+	fns []func(text string) bool
+}
+
+// registerUISay 注册一个「直接显示给用户」的接收端（各运行模式启动时调用）。
+func registerUISay(fn func(text string) bool) {
+	if fn == nil {
+		return
+	}
+	uiSaySinks.mu.Lock()
+	uiSaySinks.fns = append(uiSaySinks.fns, fn)
+	uiSaySinks.mu.Unlock()
+}
+
+// emitUISay 把一段文本作为系统提示行显示给用户；返回是否有接收端显示了。
+// 空文本直接丢弃。
+func emitUISay(text string) bool {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return false
+	}
+	uiSaySinks.mu.Lock()
+	fns := append([]func(string) bool{}, uiSaySinks.fns...)
+	uiSaySinks.mu.Unlock()
+	shown := false
+	for _, fn := range fns {
+		if fn(text) {
+			shown = true
+		}
+	}
+	return shown
+}
+
 // 进程内工具调用计数（供 /learn reflect 的「高频工具」洞察；不持久化）。
 var (
 	toolUsageMu sync.Mutex
@@ -1285,6 +1355,10 @@ func main() {
 		// 接收者在各运行模式启动时才注册，所以这里是函数值（运行期解析），
 		// 不是启动时的快照。
 		UINotify: emitUINotice,
+		// UIBusy / UISay：插件 is_busy() / ui_say(text) 的宿主实现（扇出注册表）。
+		// 接收端同样由各运行模式启动时才注册。
+		UIBusy: emitUIBusy,
+		UISay:  emitUISay,
 		// AIInput：插件 ai_input(text, mode) → 喂进当前模式的 AI 输入（见 registerAIInput）。
 		// 与 UINotify 同理，接收端由各运行模式启动时才注册，这里只放函数值。
 		AIInput: emitAIInput,
@@ -4521,6 +4595,9 @@ exit 2 = 拒绝（stderr 作为原因）；其它非零/超时 = 记日志放行
 		agent.SetPlanAskUser(gw.AskUser)
 		// 外部输入注入（宿主函数 ai_input → A2A 自动模式等）：喂进 IM 网关的 AI 输入。
 		registerAIInput(gw.SubmitAutoInput)
+		// 忙闲探测 / 直接显示（is_busy / ui_say 宿主函数）的 IM 网关接收端。
+		registerUIBusy(gw.IsBusy)
+		registerUISay(gw.SayHome)
 		gwAd := gateway.NewFeishu(gwCfg.Feishu, gwCfg.Feishu.Domain, func(in gateway.Inbound) { _ = gw.Handle(in) }, log.Printf)
 		gw.Register(gwAd)
 		// 后台作业/通知改走 IM（配了主渠道才接，否则保持原行为）
@@ -4675,6 +4752,9 @@ exit 2 = 拒绝（stderr 作为原因）；其它非零/超时 = 记日志放行
 		srv := server.New(cfg, a, st)
 		// 外部输入注入（宿主函数 ai_input → A2A 自动模式等）：喂进 Server 模式的 AI 输入。
 		registerAIInput(srv.SubmitAutoInput)
+		// 忙闲探测 / 直接显示（is_busy / ui_say 宿主函数）的 Server 接收端。
+		registerUIBusy(srv.IsBusy)
+		registerUISay(srv.SayNotice)
 		// /cd 切换工作目录后状态栏即时刷新（status 读 s.agent.WorkDir）
 		srv.WireWorkDirHook()
 		// Web 问答通道：把 ask_user_question / exit_plan_mode 的阻塞回调

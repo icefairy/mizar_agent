@@ -1,4 +1,4 @@
-// @version 1.3.0
+// @version 1.4.0
 /**
  * A2A —— 局域网 P2P 智能体协作（自发现 + 消息 + 状态栏）
  *
@@ -89,6 +89,7 @@ interface A2AState {
   heartbeat_sec?: number; // 心跳间隔（秒）；0 = 关闭；缺省 = DEFAULT_HEARTBEAT_SEC
   mode?: string; // manual（默认，只提示不注入）| auto（收到消息直接进 AI 输入，可信环境集群用）
   input_mode?: string; // auto 模式下的输入方式：steer（默认，插话）| queue（排队）
+  idle_show?: boolean; // manual 模式下「空闲时把消息全文直接显示给用户」（默认 true）
   peers: string[]; // 静态 peer 地址（"ip:port"）——跨网段时组播广播到不了，靠它单播捎带
   relay?: boolean; // 是否当跳板转发别人的包（默认 true；false = 纯端到端）
   relay_maxhops?: number; // 中转跳数上限（默认 2，范围 1~6）
@@ -138,6 +139,7 @@ function loadState(): A2AState {
     heartbeat_sec: isFinite(hb) && hb >= 0 ? Math.floor(hb) : DEFAULT_HEARTBEAT_SEC,
     mode: String(o.mode || "").toLowerCase() === "auto" ? "auto" : "manual",
     input_mode: String(o.input_mode || "").toLowerCase() === "queue" ? "queue" : "steer",
+    idle_show: o.idle_show === undefined || o.idle_show === null ? true : !!o.idle_show,
     peers: (Array.isArray(o.peers) ? o.peers : []).map(function (x: any) { return String(x || "").trim(); })
       .filter(function (x: string) { return x.length > 0; }),
     relay: o.relay === false || String(o.relay || "").toLowerCase() === "off" ? false : true,
@@ -473,6 +475,38 @@ function hostAIInput(text: string, mode: string): boolean {
   }
 }
 
+// hostIsBusy 当前是否有任务在跑（宿主函数 is_busy()）。
+// 老版本 mizar 没这个宿主函数（typeof 守卫）→ 返回 false（当作空闲）。
+function hostIsBusy(): boolean {
+  try {
+    if (typeof is_busy !== "function") return false;
+    // @ts-ignore 宿主函数（见 internal/engine/hostdoc.go is_busy）
+    return !!is_busy();
+  } catch (e) { return false; }
+}
+
+// hostUISay 把文本作为系统提示行直接显示给用户（宿主函数 ui_say(text)），
+// 只显示、不进模型上下文。返回是否真有接收端显示了。
+function hostUISay(text: string): boolean {
+  try {
+    if (typeof ui_say !== "function") return false;
+    // @ts-ignore 宿主函数（见 internal/engine/hostdoc.go ui_say）
+    return !!ui_say(text);
+  } catch (e) {
+    try { log("a2a: ui_say 调用失败: " + e); } catch (e2) { /* ignore */ }
+    return false;
+  }
+}
+
+// msgCard 把一条消息拼成给用户看的完整卡片（idle_show 用，含正文全文）。
+function msgCard(m: Msg, seq: number): string {
+  const from = m.from + (m.fromRole ? "（" + m.fromRole + "）" : "");
+  const proj = m.project ? " · 项目 " + m.project : "";
+  return "📨 A2A 消息 #" + seq + " 来自 " + from + proj + "（" + ago(m.ts) + "）\n" +
+    m.body + "\n" +
+    "→ /a2a read " + seq + " 标记已读 ｜ /a2a inbox 看收件箱";
+}
+
 // autoPrompt 把一条 A2A 消息拼成喂给 AI 的 prompt。
 // 必须自描述：AI 不知道这句话从哪来、该不该回、怎么回。所以带上来源/角色/项目/
 // 消息 id，并点明回复工具（a2a_send），否则模型只会把答复打在本地聊天里。
@@ -518,9 +552,18 @@ function handleMsg(p: any): void {
   // 主动提示用户（TUI toast / WebUI notice / IM 网关主渠道都会收到）。
   // manual 模式只提示「有新消息 + 怎么查看」，绝不把消息正文塞进模型上下文 ——
   // 要不要处理由用户自己 /a2a read 之后决定。
+  // manual + idle_show（默认 true）：mizar 空闲 → 把消息全文作为系统提示行直接显示
+  // 给用户（ui_say，只显示不进模型上下文）；忙 → 只发 toast 摘要不打扰。
+  let shownIdle = false;
+  if (!autoFed && s.mode !== "auto" && s.idle_show !== false && !hostIsBusy()) {
+    shownIdle = hostUISay(msgCard(m, s.inbox.length));
+  }
   try {
     const brief = m.body.length > 40 ? m.body.slice(0, 40) + "…" : m.body;
-    if (autoFed) {
+    if (shownIdle) {
+      // 已在对话区显示全文，toast 再补一条轻提示即可（用户可能正看着别处）
+      notify_user("📨 A2A 消息 #" + s.inbox.length + " 来自 " + m.from + "（已显示在对话中）");
+    } else if (autoFed) {
       notify_user("📨 A2A 消息 #" + s.inbox.length + " 来自 " + m.from +
         " 已按自动模式交给 AI（" + (s.input_mode === "queue" ? "queue 排队" : "steer 插话") +
         "）：" + brief.replace(/\n/g, " "));
@@ -654,6 +697,7 @@ function cmdHelp(): string {
     "      双网卡节点夹在两个网段中间时，开着它就能自动当中转；off = 纯端到端",
     "  /a2a mode [manual|auto]       自动模式（默认 manual 只提示；auto 直接进 AI 输入）",
     "  /a2a input [steer|queue]      auto 模式的输入方式（默认 steer 插话；queue 排队）",
+    "  /a2a idleshow [on|off]        空闲时把消息全文直接显示给用户（默认 on；忙时只发 toast）",
     "  /a2a inbox                    收件箱",
     "  /a2a read <序号|id>           看一条消息（标已读，序号见 /a2a inbox）",
     "  /a2a send <to> <text>         发消息",
@@ -671,6 +715,7 @@ function cmdHelp(): string {
     "",
     "安全：manual（默认）下收到消息只进 inbox + 状态栏计数 + 主动提示（toast/网关），",
     "      不注入模型上下文；想看就用 /a2a read <序号>，自己决定要不要交给 agent。",
+    "      空闲时（默认 /a2a idleshow on）会把消息全文直接显示在对话区（ui_say，只显示不进上下文）。",
     "      auto（/a2a mode auto）下收到消息直接喂进 AI 输入自动响应——只用于可信环境的",
     "      智能体集群；输入方式 /a2a input steer(插话,默认) | queue(排队)。",
   ].join("\n");
@@ -706,6 +751,8 @@ function cmdStatus(s: A2AState): string {
   lines.push("  模式: " + (auto ? "auto 自动进 AI 输入" : "manual 手动（只提示，不注入）") +
     (auto ? " · 输入方式 " + (s.input_mode === "queue" ? "queue 排队" : "steer 插话") : "") +
     "   （/a2a mode / /a2a input 可改）");
+  lines.push("  空闲显示: " + (s.idle_show !== false ? "开（空闲时直接显示消息全文）" : "关（只发 toast 摘要）") +
+    "   （/a2a idleshow on|off）");
   lines.push("  inbox: " + unreadCount() + " 未读 / " + s.inbox.length + " 条");
   lines.push("  配置: " + statePath());
   lines.push("  用法: /a2a help");
@@ -1070,6 +1117,25 @@ function cmdInput(s: A2AState, rest: string): string {
     "（" + (s.input_mode === "queue" ? "排队，本轮结束后再发" : "插话，正在跑就注入当前循环") + "）";
 }
 
+// cmdIdleShow 设置/查看「空闲时把消息全文直接显示给用户」（manual 模式，默认开）。
+function cmdIdleShow(s: A2AState, rest: string): string {
+  const cur = s.idle_show !== false;
+  const v = rest.trim().toLowerCase();
+  if (!v) {
+    return "空闲显示（idle_show）: " + (cur ? "开（默认）" : "关") + "\n" +
+      "  开 —— manual 模式下 mizar 空闲时，把 peer 消息的完整正文直接显示在对话区\n" +
+      "        （ui_say，只显示、不进模型上下文）；忙时只发 toast 摘要。\n" +
+      "  关 —— 收到消息一律只发 toast 摘要，正文要 /a2a read 查看。\n" +
+      "用法: /a2a idleshow on|off";
+  }
+  if (v !== "on" && v !== "off" && v !== "开" && v !== "关" && v !== "true" && v !== "false") {
+    return "用法: /a2a idleshow on|off（当前 " + (cur ? "开" : "关") + "）";
+  }
+  s.idle_show = (v === "on" || v === "开" || v === "true");
+  saveState();
+  return "✅ 空闲显示 → " + (s.idle_show ? "开（空闲时直接显示消息全文）" : "关（只发 toast 摘要）");
+}
+
 function cmdClear(s: A2AState): string {
   const n = s.inbox.length;
   s.inbox = [];
@@ -1081,16 +1147,17 @@ function cmdClear(s: A2AState): string {
 // ── 主命令 ────────────────────────────────────
 
 /**
- * A2A 局域网 P2P 协作（自发现 + 消息 + 状态栏）。用户主动查看，不自动注入模型上下文。
+ * a2a 局域网 P2P 协作（自发现 + 消息 + 状态栏）：与伙伴 peer 收发消息。用户主动查看，不自动注入模型上下文。
  * 用法: /a2a ｜ /a2a help 查看全部子命令
  * @timeout 30s
- * @complete peers discover heartbeat relay inbox read send project peer name role mode input clear help
+ * @complete peers discover heartbeat relay inbox read send project peer name role mode input idleshow clear help
  * @complete project: add use del
  * @complete peer: add del
  * @complete heartbeat: off
  * @complete relay: on off maxhops
  * @complete mode: manual auto
  * @complete input: steer queue
+ * @complete idleshow: on off
  */
 export function command_a2a(args: string): string {
   const s = loadState();
@@ -1116,6 +1183,7 @@ export function command_a2a(args: string): string {
   if (sub === "relay" || sub === "中转") return cmdRelay(s, rest);
   if (sub === "mode") return cmdMode(s, rest);
   if (sub === "input") return cmdInput(s, rest);
+  if (sub === "idleshow" || sub === "idle_show") return cmdIdleShow(s, rest);
   if (sub === "clear") return cmdClear(s);
   if (sub === "help" || sub === "-h" || sub === "--help") return cmdHelp();
   return "未知子命令: " + sub + "\n" + cmdHelp();
@@ -1137,8 +1205,8 @@ function parseToolArgs(args: string): any {
 }
 
 /**
- * 通过 A2A 局域网通道给其他 mizar 节点发消息（等价 /a2a send）。
- * 何时用：需要通知同网段或已配静态地址的同事 agent（如 dev、jragent）时。
+ * a2a 发消息：通过 A2A 局域网 P2P 通道给其他 mizar 节点（伙伴 peer，如 dev、jragent、jtt、novel）发消息（等价 /a2a send）。
+ * 何时用：需要通知同网段或已配静态地址的同事 agent / 伙伴 / peer 时；提到 a2a、给某个伙伴发消息、节点间协作消息都用它。
  * 参数: {to: string 目标 <名字>|*|#项目id|@, text: string 消息正文}
  */
 export function tool_a2a_send(args: string): string {
@@ -1151,8 +1219,8 @@ export function tool_a2a_send(args: string): string {
 }
 
 /**
- * 查看 A2A 收件箱（等价 /a2a inbox）。
- * 何时用：想知道有没有人发消息过来时；序号可用于 a2a_read。
+ * 查看 a2a 收件箱（等价 /a2a inbox）：有没有伙伴 peer 发来消息。
+ * 何时用：想知道有没有伙伴/peer 通过 a2a 发消息过来时；序号可用于 a2a_read。
  * 参数: {all?: boolean 是否包含已读}
  */
 export function tool_a2a_inbox(args: string): string {
@@ -1161,8 +1229,8 @@ export function tool_a2a_inbox(args: string): string {
 }
 
 /**
- * 读一条 A2A 消息全文并标记已读（等价 /a2a read）。
- * 何时用：a2a_inbox 看到有未读、需要看正文时。
+ * 读一条 a2a 消息（来自某个伙伴 peer）全文并标记已读（等价 /a2a read）。
+ * 何时用：a2a_inbox 看到有伙伴/peer 的未读消息、需要看正文时。
  * 参数: {id: string 序号或 8 位 id 前缀}
  */
 export function tool_a2a_read(args: string): string {
@@ -1173,8 +1241,8 @@ export function tool_a2a_read(args: string): string {
 }
 
 /**
- * 列出 A2A 已知节点（在线/离线、角色、项目、地址）（等价 /a2a peers）。
- * 何时用：发消息前先看对方在不在线。
+ * 列出 a2a 已知节点 / 伙伴 peer（在线/离线、角色、项目、地址）（等价 /a2a peers）。
+ * 何时用：给伙伴发 a2a 消息前先看对方 peer 在不在线。
  * 参数: {}
  */
 export function tool_a2a_peers(args: string): string {
@@ -1182,8 +1250,8 @@ export function tool_a2a_peers(args: string): string {
 }
 
 /**
- * 主动广播一轮 hello 探测同网段 A2A 节点（等价 /a2a discover）。
- * 何时用：a2a_peers 为空、或刚改完配置想看谁能收到。
+ * 主动广播一轮 hello 探测同网段 a2a 节点 / 伙伴 peer（等价 /a2a discover）。
+ * 何时用：a2a_peers 为空（找不到伙伴）、或刚改完配置想看哪个 peer 能收到。
  * 参数: {}
  */
 export function tool_a2a_discover(args: string): string {
@@ -1192,8 +1260,8 @@ export function tool_a2a_discover(args: string): string {
 }
 
 /**
- * 查看 A2A 状态总览（名字、监听、心跳、inbox 未读数、配置文件路径）（等价 /a2a）。
- * 何时用：排查收发不通、确认自己是哪个名字/端口时。
+ * 查看 a2a 状态总览（名字、监听、心跳、inbox 未读数、配置文件路径）（等价 /a2a）。
+ * 何时用：排查 a2a 与伙伴 peer 收发不通、确认自己是哪个名字/端口时。
  * 参数: {}
  */
 export function tool_a2a_status(args: string): string {

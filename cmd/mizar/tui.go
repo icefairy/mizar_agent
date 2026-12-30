@@ -274,6 +274,10 @@ type tuiModel struct {
 	// abort 标志（否则旧任务“复活”继续跑）及两个 Run 并发争用 Agent 状态。
 	canceling atomic.Bool
 
+	// loadingFlag 是 m.loading 的原子镜像（供 is_busy 宿主函数从任意 goroutine 读）。
+	// m.loading 本身只能在事件循环线程里读写。
+	loadingFlag atomic.Bool
+
 	// 粘贴换行防护（见 platform_input.go）：Windows 无 bracketed paste，
 	// 粘贴多行文本时换行会变成裸 Enter。记录最近一次按键时间，毫秒级
 	// 连发的 Enter 判定为粘贴换行（插入换行而非提交）。
@@ -1222,6 +1226,7 @@ func (m *tuiModel) stopCurrentTask() {
 // setLoading 设置加载状态（仅从事件循环调用）。loading 变化联动 spinner 启停。
 func (m *tuiModel) setLoading(loading bool) {
 	m.loading = loading
+	m.loadingFlag.Store(loading)
 	if loading {
 		m.startSpinner()
 	} else {
@@ -1371,6 +1376,7 @@ func (m *tuiModel) refreshTodosAsync() {
 func (m *tuiModel) setLoadingAsync(loading bool) {
 	m.app.QueueUpdateDraw(func() {
 		m.loading = loading
+		m.loadingFlag.Store(loading)
 		if !loading {
 			m.stopSpinner()
 			// 任务结束：工具可能改动了工作区，刷新项目行的 ✱改动 计数（异步，勿阻塞事件循环）
@@ -2717,6 +2723,25 @@ func (m *tuiModel) deliverAIInput(text, mode string) bool {
 	return true
 }
 
+// isBusy 宿主函数 is_busy() 的 TUI 接收端：有任务在跑（loading）或正在取消中。
+// 从任意 goroutine 调用 —— 只读原子量，不碰事件循环线程状态。
+func (m *tuiModel) isBusy() bool {
+	return m.loadingFlag.Load() || m.canceling.Load()
+}
+
+// sayLine 宿主函数 ui_say(text) 的 TUI 接收端：把文本作为系统提示行直接显示在
+// 聊天区（不进模型上下文）。从任意 goroutine 调用，投递回事件循环线程执行。
+func (m *tuiModel) sayLine(text string) bool {
+	text = strings.TrimSpace(text)
+	if text == "" || !m.running.Load() {
+		return false
+	}
+	m.app.QueueUpdateDraw(func() {
+		m.addChatLine(chatLine{role: "system", content: text, ts: time.Now()})
+	})
+	return true
+}
+
 // handleInjectedInput 在事件循环线程里执行注入（deliverAIInput 投过来的闭包）。
 func (m *tuiModel) handleInjectedInput(text, mode string) {
 	if mode == "queue" {
@@ -3573,6 +3598,9 @@ func runTUI(a *agent.Agent, st *session.Store, sessionID *string, titleCache *se
 	registerUINotice(func(_, text string) { m.showNotice(text) })
 	// 外部输入注入（宿主函数 ai_input → A2A 自动模式等）：等同用户在输入框回车。
 	registerAIInput(m.deliverAIInput)
+	// 忙闲探测（is_busy）与「直接显示给用户」（ui_say）的 TUI 接收端。
+	registerUIBusy(m.isBusy)
+	registerUISay(m.sayLine)
 	// 插件状态段（status_bar 宿主函数）变化 → 重绘项目行（第一行）。
 	// 回调可能来自任意 goroutine（插件定时器/收包），必须投递回事件循环。
 	uistatus.OnChange(func() {

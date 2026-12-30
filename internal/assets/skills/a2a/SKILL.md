@@ -1,8 +1,8 @@
 ---
-version: 1.0.0
+version: 1.1.0
 name: a2a
-description: 用 A2A 局域网 P2P 通道与其他 mizar 节点（dev/jragent/jtt/novel 等）收发消息——优先用 a2a_* 工具（a2a_send / a2a_inbox / a2a_read / a2a_peers / a2a_discover / a2a_status），而不是临时拼 UDP 包或手敲 /a2a 斜杠命令。
-triggers: [a2a, 局域网消息, 给 dev 发消息, 给 jragent 发消息, 节点, peer, 收到消息, 收件箱, 协作消息]
+description: 用 A2A 局域网 P2P 通道与其他 mizar 节点 / 伙伴（peer，如 dev/jragent/jtt/novel）收发消息——提到 a2a、伙伴、peer 都能匹配；优先用 a2a_* 工具（a2a_send / a2a_inbox / a2a_read / a2a_peers / a2a_discover / a2a_status），而不是临时拼 UDP 包或手敲 /a2a 斜杠命令。
+triggers: [a2a, 局域网消息, 给 dev 发消息, 给 jragent 发消息, 节点, peer, 伙伴, 收到消息, 收件箱, 协作消息]
 ---
 
 # A2A 局域网 P2P 协作（收发消息）
@@ -90,6 +90,9 @@ mizar 的 `a2a.ts` 插件（内嵌，默认禁用，用户已在本机启用）�
   注入成功那条自动标已读。⚠ 等于把外部内容写进模型上下文，公网别开。
 - **`ai_input(text, mode)` 宿主函数**：把文本当「用户输入」交给当前运行模式（TUI / WebUI /
   IM 网关各注册一个接收端），返回是否有接收端接了；插件用 `typeof ai_input === "function"` 守卫。
+- **空闲显示 `idle_show`（默认开）**：manual 模式下 mizar 空闲（`is_busy()` 为假）时，收到伙伴消息
+  用宿主函数 `ui_say(text)` 把**消息全文**作为系统提示行直接显示在对话区（只显示、**不进模型上下文**），
+  并补一条 toast；忙时只发 toast 摘要不打扰。`/a2a idleshow on|off` 可关。
 - **改了 `a2a.ts` 要升 `// @version`**：内嵌资产释放按版本号判更新（内置版本 > 现场
   版本才覆盖，覆盖前留 `.bak`），不升版本号等于没改。老机器上想立刻生效，也可以手拷
   文件到 `~/.mizar/extensions` 与各 `~/.mizar/profiles/*/extensions`（记得连 `@version`

@@ -188,6 +188,20 @@ POSIX 路径拼接，自动处理分隔符。变参。
 ⚠ 这是**把外部内容塞进模型上下文**的入口：只在可信来源（如认证过的内网 A2A 伙伴、
    自己写的定时任务）上用，别拿它转发未鉴权的公网消息。
 示例: ai_input("【A2A】来自 alice：帮我 review PR", "steer")`},
+	{Name: "is_busy", Brief: "当前是否有任务在跑（mizar 是否忙）", Full: `is_busy() -> bool
+当前是否有任务在跑（进程级近似：TUI 有任务在跑 / Server 有会话在跑 / IM 网关有会话忙）。
+用于「现在空闲吗」这类判断，例如 a2a 插件空闲时把 peer 消息正文直接显示给用户、
+忙时只发一条 toast 不打扰。
+没有接收端（headless）时返回 false（当作空闲）。
+示例: if (!is_busy()) ui_say("📨 来自 alice：" + body)`},
+	{Name: "ui_say", Brief: "把文本直接显示给用户（系统提示行，不进模型上下文）", Full: `ui_say(text) -> bool
+把一段文本作为「系统提示行」直接显示给用户，**只显示、不进模型上下文**（与 ai_input 相反）：
+  TUI  → 聊天区插入一条 system 行（会留在会话里，可翻到）
+  WebUI → 当前会话时间线写一条 notice（Kind=notice，不进 LLM 上下文，刷新后仍在）
+  IM 网关 → 主渠道会话发一条消息（配了 home_channel 时）
+返回是否真有接收端显示了（false = 没有可用接收端）。
+适合「外部消息在用户空闲时主动给用户看全文」这类场景；忙时仍建议用 notify_user 发 toast。
+示例: ui_say("📨 A2A 消息 来自 alice：帮我看看 PR")`},
 	{Name: "status_bar", Brief: "写状态栏命名段（如 peer 3 msg 2）", Full: `status_bar(key, text) -> bool
 在状态栏写一个「命名段」：TUI 第一行（项目行）末尾 + WebUI 状态栏都会显示。
 key 是段的标识（同名覆盖），text 为空串 = 删除该段。返回是否真的变了（变了才重绘）。
