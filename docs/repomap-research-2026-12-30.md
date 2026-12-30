@@ -132,3 +132,36 @@
 - TypeTrace / Do Code Graphs Help Coding Agents Find Code?: https://doi.org/10.5281/zenodo.24363177
 - Navigating Code Knowledge Graphs to Optimise LLM Token Budgets: https://doi.org/10.55041/ijsrem70490
 - HRONO: https://doi.org/10.70286/isu-11.11.2026.009
+
+## 6. 落地进度（2026-12-30 当日实现）
+
+### P0 ✅ 已完成
+
+- `internal/repo/symbols.go`：顶层符号抽取——Go 走 stdlib `go/parser`（func/method/type/const/var，
+  带接收者基数如 `Foo.Do` 与行号区间），TS/JS/Python 走逐行正则（只抽顶层，缩进视为嵌套）；
+  签名统一压成一行（到 `{` 为止，多行签名会被拼回）。`IsTestFile` 同层判定。
+- `internal/repo/rank.go`：`RenderQuery(query, tokens)` —— query 分词（驼峰/下划线拆分 + CJK 2-gram
+  + 停用词）→ 符号名/路径的 IDF 加权命中 → **测试文件 ×0.25 降权** → 按 token 预算填充
+  （默认 1500，`estimateTokens`：ASCII 4 字符/token、CJK 1 字/token）→ 按文件聚合输出
+  `路径` + `L起-止 签名`；无命中时给可操作提示；空 query 退化结构视图。
+- 入口：`repo_map {"query":"…","tokens":1500}`（`internal/builtins/repo.go`）、
+  `/repomap [dir] -- <query>`（`cmd/mizar/repomapcmd.go`）。
+- 真实仓库实测（mizar 自身）：774 文件 / 6296 符号；`query「系统提示 volatile 注入」` 500 token
+  预算下前 5 个文件就是 `agent/loop.go`、`system_admission.go`、`hookbus.go`；
+  `query「a2a relay 中转 转发」` 首个文件就是 `internal/assets/extensions/a2a.ts` 的 relay 函数群。
+
+### P1 ✅ 已完成
+
+- `internal/repo/cache.go`：符号缓存 `~/.mizar/cache/repomap/<sha1(仓库绝对路径)>.json`，
+  **按文件 size+mtime 失效**，只重算变更过的文件；已删除文件条目顺带清理；
+  坏缓存 / 没有家目录一律当「无缓存」，绝不报错（缓存只是加速）。
+- 实测：冷启 20ms（774 文件），二次加载 18ms 且 774/774 命中；改 1 个文件 → 只重算那个。
+
+### 未做（P2，留待需要时）
+
+- 与 hmem 的语义检索打通（只对自然语言 issue 有明显收益，属于检索层）。
+- `/repomap save` 生成 `docs/repomap.keys.json`（DCM 式 key → pointer）。
+
+### 明确不做
+
+全量 call graph / 控制流图（负收益）、LLM 预生成 wiki/brief 树、为仓库地图引入 MCP server。

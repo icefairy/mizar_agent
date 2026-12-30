@@ -1,3 +1,23 @@
+## [未发布] — 2026-12-30 repo_map 符号级地图：query 相关度 + token 预算 + 符号缓存
+
+### ✨ 新特性
+
+- **`repo_map` 支持 query：符号级相关度地图**（`internal/repo/rank.go`）：
+  `repo_map {"query":"…","tokens":1500}` 返回「路径 + `L起-止` + 签名」，
+  打分是词法 IDF（query 拆驼峰/下划线、CJK 补 2-gram），**测试文件 ×0.25 降权**，
+  按 **token 预算**（不再按文件数）截断，同一文件只写一次文件头。
+  不带 query 时行为不变（目录结构视图）。
+- **顶层符号抽取**（`internal/repo/symbols.go`）：Go 用 stdlib `go/parser`
+  （func/method/type/const/var + 行号区间 + 签名，方法名带接收者基数如 `Foo.Do`），
+  TS/JS/Python 用逐行正则（只抽顶层，缩进视为嵌套）。依据 2026-11 实测：
+  签名 + 行号 + 相关度排序 + token 预算这一层最划算；PPR/静态图重要度反而输给关键词。
+- **符号缓存**（`internal/repo/cache.go`）：`~/.mizar/cache/repomap/<sha1(仓库路径)>.json`，
+  按**文件 size+mtime** 失效，只重算改过的文件（mizar 自身 774 文件：冷启 20ms，二次 18ms 全命中）。
+  坏缓存/无家目录当没有缓存，绝不报错。
+- `/repomap [dir] -- <query>` 走同一套符号级地图。
+- **技能随内置资产发布**：`internal/assets/skills/repo-map/SKILL.md`（v1.0.0），
+  老机器启动即按版本号自动覆盖更新。
+
 ## [未发布] — 2026-12-30 a2a 自动中转（relay）· /repomap 与仓库地图摘要
 
 ### ✨ 新特性

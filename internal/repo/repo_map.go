@@ -27,6 +27,9 @@ type FileInfo struct {
 	Ext      string
 	Size     int64
 	Language string
+	Mtime    int64    // 修改时间（unix 秒）；符号缓存失效判据之一
+	Lines    int      // 行数（LoadSymbols 后填充）
+	Symbols  []Symbol // 顶层符号（LoadSymbols 后填充；不支持的语言为 nil）
 }
 
 // Build 从 root 目录递归构建 RepoMap。
@@ -75,6 +78,7 @@ func Build(root string) (*RepoMap, error) {
 			Ext:      strings.ToLower(filepath.Ext(path)),
 			Size:     info.Size(),
 			Language: langFromExt(filepath.Ext(path)),
+			Mtime:    info.ModTime().Unix(),
 		}
 		rm.Files = append(rm.Files, finfo)
 		rm.LangMap[finfo.Ext] = append(rm.LangMap[finfo.Ext], rel)

@@ -57,3 +57,30 @@ func TestRepoMapCommand_Errors(t *testing.T) {
 		t.Fatal("expected error for file path")
 	}
 }
+
+// TestRepoMapCommand_Query 「-- <query>」走符号级相关度地图。
+func TestRepoMapCommand_Query(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "pkg"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	src := "package pkg\n\nfunc BuildIndex() error { return nil }\n"
+	if err := os.WriteFile(filepath.Join(dir, "pkg", "index.go"), []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out, err := runRepoMap(dir, "-- buildindex")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "Repo Map · query") || !strings.Contains(out, "func BuildIndex()") {
+		t.Fatalf("没走符号级地图:\n%s", out)
+	}
+	// 目录 + query 一起给也要认
+	out2, err := runRepoMap(dir, "pkg -- buildindex")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out2, "func BuildIndex()") {
+		t.Fatalf("dir + query 组合失败:\n%s", out2)
+	}
+}

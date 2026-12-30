@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"mizar/internal/plugins"
 	"mizar/internal/repo"
@@ -12,11 +13,16 @@ import (
 
 // toolRepoMap 仓库地图工具：扫描项目文件结构，生成可读的 repo 地图。
 func toolRepoMap() plugins.Tool {
-	const desc = "扫描项目文件结构，生成仓库地图。Args: {path?: string, maxFiles?: number}。默认 path 为当前目录，maxFiles 默认 50。"
+	const desc = "生成仓库地图。Args: {path?: string, maxFiles?: number, query?: string, tokens?: number}。" +
+		"不带 query = 目录结构视图（默认 path 当前目录，maxFiles 默认 50）；" +
+		"带 query = 按相关度排序的符号级地图（文件名/函数名/类型名 + 行号区间 + 签名），" +
+		"按 tokens 预算截断（默认 1500）。何时用：找「哪些文件/函数跟这个任务相关」。"
 	run, runInDir := dualRun(func(cwd, args string) (string, error) {
 		var p struct {
 			Path     string `json:"path"`
 			MaxFiles int    `json:"maxFiles"`
+			Query    string `json:"query"`
+			Tokens   int    `json:"tokens"`
 		}
 		if err := json.Unmarshal([]byte(args), &p); err != nil {
 			// 允许纯字符串路径
@@ -46,6 +52,11 @@ func toolRepoMap() plugins.Tool {
 		rm, err := repo.Build(abs)
 		if err != nil {
 			return "", fmt.Errorf("repo_map: build: %w", err)
+		}
+		// 带 query → 符号级相关度地图（走符号缓存，只重算改过的文件）
+		if strings.TrimSpace(p.Query) != "" {
+			rm.LoadSymbols(true)
+			return rm.RenderQuery(p.Query, p.Tokens), nil
 		}
 		return rm.Render(p.MaxFiles), nil
 	})

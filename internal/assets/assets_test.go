@@ -170,7 +170,7 @@ func TestEmbeddedAssetsDeclareVersion(t *testing.T) {
 		"policies/context_policy.ts", "policies/compaction_policy.ts", "policies/tool_guard.ts",
 		"skills/a2a/SKILL.md", "skills/auto-cd/SKILL.md", "skills/browser-use/SKILL.md",
 		"skills/database/SKILL.md", "skills/handoff/SKILL.md", "skills/mcp-connect/SKILL.md",
-		"skills/memory/SKILL.md", "skills/mizar-config/SKILL.md",
+		"skills/memory/SKILL.md", "skills/mizar-config/SKILL.md", "skills/repo-map/SKILL.md",
 	} {
 		check(f)
 	}

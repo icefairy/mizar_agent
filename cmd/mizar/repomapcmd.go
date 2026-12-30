@@ -29,8 +29,8 @@ import (
 func newRepoMapCommand() agent.Command {
 	return agent.Command{
 		Name: "repomap",
-		Description: "查看仓库地图（目录/文件/语言/大小）：/repomap ｜ " +
-			"/repomap <dir> ｜ /repomap <dir> <maxFiles>",
+		Description: "查看仓库地图：/repomap ｜ /repomap <dir> ｜ /repomap <dir> <maxFiles> ｜ " +
+			"/repomap [dir] -- <query>（符号级相关度地图，按 token 预算截断）",
 		Timeout: 60 * time.Second,
 		Run: func(args string) (string, error) {
 			return runRepoMap(".", args)
@@ -39,9 +39,20 @@ func newRepoMapCommand() agent.Command {
 }
 
 // runRepoMap 解析参数并渲染仓库地图。base 为相对路径解析基准（通常是 cwd）。
+//
+// 参数语法：
+//
+//	/repomap                      当前目录 + 结构视图（120 个文件）
+//	/repomap <dir> [maxFiles]     指定目录
+//	/repomap [dir] -- <query>     符号级相关度地图（token 预算 = repo 默认 1500）
 func runRepoMap(base, args string) (string, error) {
 	dir := "."
 	maxFiles := 120
+	query := ""
+	if i := strings.Index(args, "--"); i >= 0 {
+		query = strings.TrimSpace(args[i+2:])
+		args = args[:i]
+	}
 	for _, f := range strings.Fields(args) {
 		if n, err := strconv.Atoi(f); err == nil && n > 0 {
 			maxFiles = n
@@ -66,6 +77,10 @@ func runRepoMap(base, args string) (string, error) {
 	rm, err := repo.Build(abs)
 	if err != nil {
 		return "", fmt.Errorf("repomap: build: %w", err)
+	}
+	if query != "" {
+		rm.LoadSymbols(true)
+		return rm.RenderQuery(query, 0), nil
 	}
 	return rm.Render(maxFiles), nil
 }
