@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 )
@@ -234,4 +235,48 @@ func main() {
 	if !containsStr(err.Error(), "auth.example.com/device") {
 		t.Fatalf("错误应带出 stderr 里的授权地址，实际: %v", err)
 	}
+}
+
+// stdio MCP server 退出（崩溃/授权失败结束）后，缓存连接要摘掉、下次调用重新拉起——
+// 此前 clients 里那个已 closed 的 transport 会被一直复用，之后每次 mcp_call 都立刻
+// 返回「server 已退出」，永不自愈（只能 /mcp reload 或重启 mizar）。
+func TestMCPCallReconnectsAfterServerExit(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("依赖 sh 假 server")
+	}
+	dir := t.TempDir()
+	script := filepath.Join(dir, "flaky.sh")
+	body := `while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *tools/call*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"ok"}]}}\n' "$id"
+      exit 0 ;;
+    *)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-03-26","capabilities":{"tools":{}},"serverInfo":{"name":"flaky","version":"1"}}}\n' "$id" ;;
+  esac
+done
+`
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	reg := NewMCPRegistry([]MCPServerConf{{Name: "flaky", Command: "sh", Args: []string{script}}})
+	defer reg.Close()
+	fn := reg.CallFn()
+
+	if res, err := fn("flaky", "echo", `{"text":"1"}`); err != nil || res != "ok" {
+		t.Fatalf("第一次调用: res=%q err=%v", res, err)
+	}
+	time.Sleep(300 * time.Millisecond) // 等 readLoop 收到 EOF、closed 置位
+
+	var lastErr error
+	for i := 0; i < 3; i++ {
+		res, err := fn("flaky", "echo", `{"text":"2"}`)
+		if err == nil && res == "ok" {
+			return // 重连成功
+		}
+		lastErr = err
+		time.Sleep(200 * time.Millisecond)
+	}
+	t.Fatalf("server 退出后应自动重新拉起，连续 3 次都没成功: %v", lastErr)
 }

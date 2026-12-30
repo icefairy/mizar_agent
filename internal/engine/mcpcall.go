@@ -190,6 +190,32 @@ func (c *mcpClient) stderrTail() string {
 	return ""
 }
 
+// dead 报告这条连接是否已废（stdio 子进程退出/崩溃）。HTTP 传输无此概念，恒为 false。
+func (c *mcpClient) dead() bool {
+	if c == nil {
+		return true
+	}
+	if st, ok := c.tr.(*mcp.StdioTransport); ok {
+		return st.Closed()
+	}
+	return false
+}
+
+// forget 摘除并关闭某 server 的缓存连接，让下次调用重新握手。
+//
+// 为什么必须摘：stdio server 一旦退出（崩溃 / 授权失败结束），transport 的
+// closed 就是永久的——不摘缓存的话之后每次 mcp_call 都立刻返回「server 已退出」，
+// 只能 /mcp reload 或重启 mizar 才能恢复（永不自愈）。
+func (r *MCPRegistry) forget(name string) {
+	r.mu.Lock()
+	c, ok := r.clients[name]
+	delete(r.clients, name)
+	r.mu.Unlock()
+	if ok && c != nil {
+		_ = c.tr.Close()
+	}
+}
+
 // withStderr 把 stdio server 的 stderr 尾部附加到错误里。
 //
 // 为什么需要：MCP server 报「需要授权 / 请访问某 URL」时，这些提示通常打在 stderr 上，
@@ -332,7 +358,11 @@ func (r *MCPRegistry) CallFn() MCPCallFn {
 		}
 		res, err := c.client.CallTool(ctx, c.tr, tool, args)
 		if err != nil {
-			return "", withStderr(fmt.Errorf("mcp_call %s/%s: %w", server, tool, err), c)
+			msg := withStderr(fmt.Errorf("mcp_call %s/%s: %w", server, tool, err), c)
+			if c.dead() {
+				r.forget(server) // server 已退出：摘掉缓存，下次调用重新拉起
+			}
+			return "", msg
 		}
 		if res.IsError {
 			// server 返回 isError 时文本里常含「需要授权」提示；stderr 尾部同样可能有授权 URL。
@@ -359,7 +389,12 @@ func (r *MCPRegistry) get(name string, ctx context.Context) (*mcpClient, error) 
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if c, ok := r.clients[name]; ok {
-		return c, nil
+		if !c.dead() {
+			return c, nil
+		}
+		// 连接已废（stdio 子进程退出）：摘掉缓存，往下走重新拉起
+		delete(r.clients, name)
+		_ = c.tr.Close()
 	}
 	var conf *MCPServerConf
 	for i := range r.conf {

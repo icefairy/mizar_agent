@@ -284,3 +284,53 @@ func TestStdioStderrTail(t *testing.T) {
 	}
 	t.Fatalf("stderr 尾部未保留授权提示: %q", tr.StderrTail())
 }
+
+// TestStdioRPCErrorPropagated 服务端 JSON-RPC error 要原样传出来（code + message）：
+// 此前读循环把 error 丢成 nil，调用方只能报「mcp rpc error on tools/call」，
+// 模型看不到服务端说了什么（参数不合法 / 需要授权 / 工具不存在）就没法自我纠错。
+func TestStdioRPCErrorPropagated(t *testing.T) {
+	script := `while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32602,"message":"invalid params: text is required"}}\n' "$id"
+done`
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	tr, err := NewStdioTransport(ctx, "sh", "-c", script)
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	defer tr.Close()
+	_, err = tr.Call(ctx, rpcRequest{JSONRPC: JSONRPCVersion, ID: 7, Method: "tools/call"})
+	if err == nil {
+		t.Fatal("expected protocol error")
+	}
+	msg := err.Error()
+	if !strings.Contains(msg, "-32602") || !strings.Contains(msg, "invalid params: text is required") {
+		t.Fatalf("服务端 error 未原样带出: %s", msg)
+	}
+}
+
+// TestStdioExitWakesPendingWithStderr MCP 子进程退出时，等待中的调用要立刻拿到
+// 「server 已退出 + stderr 尾部」，而不是干等到 ctx 超时、也不是一句泛化的 rpc error。
+func TestStdioExitWakesPendingWithStderr(t *testing.T) {
+	script := `read line; echo "error: unauthorized, please login" >&2; sleep 0.3; exit 1`
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	tr, err := NewStdioTransport(ctx, "sh", "-c", script)
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	defer tr.Close()
+	start := time.Now()
+	_, err = tr.Call(ctx, rpcRequest{JSONRPC: JSONRPCVersion, ID: 1, Method: "tools/list"})
+	if err == nil {
+		t.Fatal("expected exit error")
+	}
+	if d := time.Since(start); d > 3*time.Second {
+		t.Fatalf("子进程退出后应立即返回，实际等了 %v", d)
+	}
+	msg := err.Error()
+	if !strings.Contains(msg, "已退出") || !strings.Contains(msg, "unauthorized") {
+		t.Fatalf("错误应说明 server 已退出并带 stderr 线索: %s", msg)
+	}
+}

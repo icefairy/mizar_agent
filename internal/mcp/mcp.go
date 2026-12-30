@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -115,6 +116,13 @@ type rpcResponse struct {
 	ID      int64           `json:"id"`
 	Result  json.RawMessage `json:"result,omitempty"`
 	Error   *MCPError       `json:"error,omitempty"`
+}
+
+// rpcReply 一次 JSON-RPC 调用等待到的回应：结果或错误（两者都可能是 nil，
+// 表示对端没给出可用的 result/error）。
+type rpcReply struct {
+	Result json.RawMessage
+	Err    error
 }
 
 // Tool MCP 工具描述。
@@ -238,7 +246,7 @@ type StdioTransport struct {
 	stdin   io.WriteCloser
 	scanner *bufio.Scanner
 	mu      sync.Mutex
-	pending map[int64]chan json.RawMessage
+	pending map[int64]chan rpcReply
 	// stderrTail 保留子进程 stderr 的尾部若干字节。
 	// 很多 MCP server 把「需要授权」提示与 OAuth 授权 URL 打到 stderr，
 	// 早先直接 io.Discard 会让调用方完全看不到，模型只能靠盲试/浏览器自动化乱撞。
@@ -307,7 +315,7 @@ func NewStdioTransportWithEnv(ctx context.Context, command string, env map[strin
 		cmd:     cmd,
 		stdin:   stdin,
 		scanner: bufio.NewScanner(stdout),
-		pending: make(map[int64]chan json.RawMessage),
+		pending: make(map[int64]chan rpcReply),
 	}
 	go func() {
 		defer func() { _ = recover() }()
@@ -354,20 +362,29 @@ func (t *StdioTransport) readLoop() {
 			continue
 		}
 		if resp.Error != nil {
-			ch <- nil // 错误通过特殊标记传回（result 为 nil）
+			// 原样带回服务端的 code+message：此前只传 nil，调用方只能报
+			// 「mcp rpc error on tools/call」这种泛化文案，模型看不到 server 说
+			// 了什么（参数不合法 / 需要授权 / 工具不存在），也就没法自我纠错。
+			ch <- rpcReply{Err: resp.Error}
 			close(ch)
 			continue
 		}
-		ch <- resp.Result
+		ch <- rpcReply{Result: resp.Result}
 		close(ch)
 	}
 	// stdout 关闭（子进程退出）：立刻唤醒所有等待中的调用，
 	// 否则每个调用都要干等到 ctx 超时（30s）才报错——授权失败类 server 常直接退出。
+	// 错误里带上 stderr 尾部（授权 URL / 报错原因常打在那里），而不是一句泛化的 rpc error。
 	t.mu.Lock()
 	t.closed = true
+	tail := truncate(strings.TrimSpace(t.StderrTail()), 300)
 	for id, ch := range t.pending {
 		delete(t.pending, id)
-		ch <- nil
+		msg := "mcp server 已退出（stdout 关闭，本调用未返回）"
+		if tail != "" {
+			msg += "；stderr 尾部: " + tail
+		}
+		ch <- rpcReply{Err: errors.New(msg)}
 		close(ch)
 	}
 	t.mu.Unlock()
@@ -380,7 +397,7 @@ func (t *StdioTransport) Call(ctx context.Context, req rpcRequest) (json.RawMess
 		t.mu.Unlock()
 		return nil, fmt.Errorf("mcp server 已退出（%s）: %s", t.cmd.Path, truncate(strings.TrimSpace(t.StderrTail()), 500))
 	}
-	ch := make(chan json.RawMessage, 1)
+	ch := make(chan rpcReply, 1)
 	t.pending[req.ID] = ch
 	t.mu.Unlock()
 	b, err := json.Marshal(req)
@@ -394,14 +411,26 @@ func (t *StdioTransport) Call(ctx context.Context, req rpcRequest) (json.RawMess
 		return nil, err
 	}
 	select {
-	case res := <-ch:
-		if res == nil {
-			return nil, fmt.Errorf("mcp rpc error on %s", req.Method)
+	case rep := <-ch:
+		if rep.Err != nil {
+			return nil, rep.Err
 		}
-		return res, nil
+		if rep.Result == nil {
+			return nil, fmt.Errorf("mcp rpc error on %s: 服务端返回了空结果（无 result 也无 error）", req.Method)
+		}
+		return rep.Result, nil
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
+}
+
+// Closed 报告读循环是否已结束（子进程 stdout 关闭 = server 已退出）。
+// 供上层摘除死连接：否则缓存里那个已 closed 的 transport 会被一直复用，
+// 之后每次调用都立刻返回「已退出」，永不自愈。
+func (t *StdioTransport) Closed() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.closed
 }
 
 // Close 关闭子进程。
