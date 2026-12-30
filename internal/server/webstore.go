@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"sort"
@@ -165,7 +166,16 @@ func (s *webStore) load() {
 		Convs []*conversation `json:"conversations"`
 		Set   *webSettings    `json:"settings"`
 	}
-	if json.Unmarshal(data, &tmp) != nil {
+	if err := json.Unmarshal(data, &tmp); err != nil {
+		// 解析失败以前是静默 return（内存当空库）→ 下一次写入就把「只有一条会话」
+		// 覆盖回去，历史全丢。现在：把损坏文件另存一份留证 + 日志，再当空库启动。
+		// （2026-12-30 审计：先备份再继续，至少数据还能人工捞回）
+		bak := s.path + ".corrupt"
+		if werr := os.WriteFile(bak, data, 0o600); werr == nil {
+			log.Printf("webstore: %s 解析失败(%v)，已另存 %s 后按空库启动", s.path, err, bak)
+		} else {
+			log.Printf("webstore: %s 解析失败(%v)（另存 %s 也失败: %v）", s.path, err, bak, werr)
+		}
 		return
 	}
 	s.Convs = tmp.Convs
@@ -194,7 +204,32 @@ func (s *webStore) saveLocked() error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(s.path, data, 0o600)
+	// 原子写：先写临时文件 + fsync + rename。此前是 os.WriteFile 直接截断重写，
+	// 写入中途崩溃/磁盘满会把 webui.json 截断成半截 JSON（整库丢失）—— 2026-12-30 审计。
+	tmp := s.path + ".tmp"
+	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		f.Close()
+		os.Remove(tmp)
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		f.Close()
+		os.Remove(tmp)
+		return err
+	}
+	if err := f.Close(); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	if err := os.Rename(tmp, s.path); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	return nil
 }
 
 // saveIfDirtyLocked 仅在内存有改动时落盘，成功则刷新指纹并清除 dirty。

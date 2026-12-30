@@ -302,6 +302,25 @@ func (m *Manager) All() []Skill {
 	return out
 }
 
+// AllWithDisabled 返回全部技能（**含被禁用的**，按名排序）+ 各自的禁用标记。
+// 给「管理面板」用：All() 会跳过禁用项，面板上就再也点不回「启用」了。
+func (m *Manager) AllWithDisabled() ([]Skill, map[string]bool) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]Skill, 0, len(m.skills))
+	for _, s := range m.skills {
+		out = append(out, s)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	dis := make(map[string]bool, len(m.disabled))
+	for k, v := range m.disabled {
+		if v {
+			dis[k] = true
+		}
+	}
+	return out, dis
+}
+
 // RenderAll 渲染所有技能为提示文本。
 func (m *Manager) RenderAll() string {
 	all := m.All()

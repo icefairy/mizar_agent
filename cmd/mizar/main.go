@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -4570,6 +4571,71 @@ exit 2 = 拒绝（stderr 作为原因）；其它非零/超时 = 记日志放行
 			}
 			return runtimeMCPRegistry.Stats()
 		}
+		// WebUI 资产管理回调（技能 / 插件）：技能库与插件管理器都在 main 包，
+		// server 拿不到，注入进去让 /web/api/skills、/web/api/plugins 能用。
+		// 此前 WebUI 里这两类能力零界面，只能敲斜杠命令看纯文本（2026-12-30 审计）。
+		cfg.SkillsList = func() []server.SkillItem {
+			all, dis := skm.AllWithDisabled()
+			uses := stats.UsesSnapshot()
+			out := make([]server.SkillItem, 0, len(all))
+			for _, sk := range all {
+				out = append(out, server.SkillItem{
+					Name: sk.Name, Category: sk.Category, Description: sk.Description,
+					Path: sk.Path, Disabled: dis[sk.Name], Uses: uses[sk.Name],
+				})
+			}
+			return out
+		}
+		cfg.SkillsSetDisabled = func(name string, disabled bool) error {
+			if _, ok := skm.Get(name); !ok {
+				return fmt.Errorf("技能 %q 不存在", name)
+			}
+			stats.SetDisabled(name, disabled)
+			skm.SetDisabledFromList(stats.DisabledNames())
+			builtins.SetDisabledSkills(stats.DisabledNames())
+			a.SetSkillsPrompt(renderSkillsPrompt(skm, cfgSkillMode(), skOpt))
+			a.ReloadTools()
+			return nil
+		}
+		cfg.PluginsList = func() []server.PluginItem {
+			loaded := map[string]bool{}
+			for _, f := range pm.LoadedPlugins() {
+				loaded[f] = true
+			}
+			tools := map[string][]string{}
+			for _, t := range pm.Tools() {
+				tools[t.PluginFile] = append(tools[t.PluginFile], t.Name)
+			}
+			cmds := map[string][]string{}
+			for _, c := range pm.Commands() {
+				cmds[c.PluginFile] = append(cmds[c.PluginFile], "/"+c.Name)
+			}
+			files := pm.PluginFiles()
+			sort.Strings(files)
+			out := make([]server.PluginItem, 0, len(files))
+			for _, f := range files {
+				out = append(out, server.PluginItem{
+					Name: f, Version: pm.PluginVersion(f),
+					Loaded: loaded[f], Disabled: pm.PluginDisabled(f),
+					Tools: tools[f], Commands: cmds[f],
+				})
+			}
+			return out
+		}
+		cfg.PluginsSetDisabled = func(name string, disabled bool) error {
+			if disabled {
+				pm.SetPluginDisabled(name, true)
+				a.Commands.SyncFromPlugins(pluginAgentCommands(pm))
+				a.ReloadTools()
+				return nil
+			}
+			if pm.PluginDisabled(name) {
+				pm.SetPluginDisabled(name, false)
+				reloadPlugins(pm, a)
+			}
+			return nil
+		}
+		cfg.PluginsReload = func() string { return reloadPlugins(pm, a) }
 		// Web UI：启用 + 登录鉴权（密码优先取配置，空则随机生成并写回）
 		webCfg := &config.WebConfig{}
 		diskCfg, diskErr := config.Load(config.DefaultPath())

@@ -51,6 +51,7 @@
       </div>
       <div class="p-2 flex flex-col gap-1.5 border-t border-line">
         <button id="settingsBtn" class="px-2.5 py-2 border border-line rounded-lg bg-transparent text-fg text-[13px] hover:bg-hover w-full" type="button" @click="openSettings">⚙ 设置</button>
+        <button id="assetsBtn" class="px-2.5 py-2 border border-line rounded-lg bg-transparent text-fg text-[13px] hover:bg-hover w-full" type="button" @click="openAssets">🧩 技能/插件/A2A</button>
         <button id="logoutBtn" class="px-2.5 py-2 border border-line rounded-lg bg-transparent text-fg text-[13px] hover:bg-hover w-full" type="button" @click="doLogout">退出</button>
         <!-- 版本号常驻左侧栏底部：一眼可见，点击复制（完整版本串放 title） -->
         <button id="sideVer" class="mt-0.5 py-0.5 px-0 w-full border-none bg-transparent text-dim text-[11px] font-[ui-monospace,SFMono-Regular,Menlo,monospace] text-center tracking-[0.02em] hover:text-accent" type="button"
@@ -380,6 +381,118 @@
           </div>
         </div>
         <div id="wsDropHint" class="ws-drop">把文件拖到这里上传（支持多选）</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 资产：技能 / 插件 / A2A / 技能市场（2026-12-30 补齐：此前这些能力在 WebUI 零界面） -->
+  <div id="assetsModal" class="modal" v-if="assetsOpen" @click.self="assetsOpen = false">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2>资产</h2>
+        <button id="assetsClose" class="px-2.5 py-2 border border-line rounded-lg bg-transparent text-fg text-[13px] hover:bg-hover" type="button" @click="assetsOpen = false">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="row" style="gap:6px;margin-bottom:8px">
+          <button v-for="t in assetTabs" :key="t.id" type="button"
+                  class="px-2.5 py-1.5 border border-line rounded-lg text-[13px]"
+                  :class="assetsTab === t.id ? 'bg-accent-soft text-accent border-accent' : 'bg-panel text-fg hover:bg-hover'"
+                  @click="switchAssetTab(t.id)">{{ t.label }}</button>
+          <span class="text-dim text-[11px] flex-1 text-right">{{ assetMsg }}</span>
+        </div>
+
+        <!-- 技能 -->
+        <div v-if="assetsTab === 'skills'">
+          <div class="row" style="gap:6px;margin-bottom:6px">
+            <input id="skillQ" type="text" placeholder="搜索技能（名称/描述/分类）" v-model="skillQ" @keydown.enter="loadSkills">
+            <button class="px-2.5 py-2 border border-line rounded-lg bg-panel text-fg text-[13px]" type="button" @click="loadSkills">搜索</button>
+          </div>
+          <div class="ws-files" style="max-height:46vh">
+            <div class="ws-file" v-for="s in skills" :key="s.name">
+              <div class="fname">{{ s.name }}<span v-if="s.category" class="text-dim"> · {{ s.category }}</span></div>
+              <span class="fmeta" :title="s.description">{{ s.uses ? (s.uses + ' 次') : '' }}</span>
+              <button class="px-2 py-1 border border-line rounded-md bg-transparent text-[12px]"
+                      :class="s.disabled ? 'text-accent' : 'text-dim'"
+                      type="button" @click="toggleSkill(s)">{{ s.disabled ? '启用' : '禁用' }}</button>
+            </div>
+            <div v-if="!skills.length" class="ws-empty">（无匹配技能）</div>
+          </div>
+        </div>
+
+        <!-- 插件 -->
+        <div v-else-if="assetsTab === 'plugins'">
+          <div class="row" style="gap:6px;margin-bottom:6px">
+            <button class="px-2.5 py-2 border border-line rounded-lg bg-panel text-fg text-[13px]" type="button" @click="loadPlugins">刷新</button>
+            <button class="px-2.5 py-2 border border-line rounded-lg bg-panel text-fg text-[13px]" type="button" @click="reloadAllPlugins">重载全部</button>
+          </div>
+          <div class="ws-files" style="max-height:46vh">
+            <div class="ws-file" v-for="p in plugins" :key="p.name">
+              <div class="fname">{{ p.name }}<span class="text-dim"> v{{ p.version || '-' }}</span></div>
+              <span class="fmeta" :title="(p.tools || []).join(', ') + ' ' + (p.commands || []).join(' ')">
+                {{ p.disabled ? '已禁用' : (p.loaded ? '已加载' : '未加载') }} · {{ (p.tools || []).length }} 工具
+              </span>
+              <button class="px-2 py-1 border border-line rounded-md bg-transparent text-[12px]"
+                      :class="p.disabled ? 'text-accent' : 'text-dim'"
+                      type="button" @click="togglePlugin(p)">{{ p.disabled ? '启用' : '禁用' }}</button>
+            </div>
+            <div v-if="!plugins.length" class="ws-empty">（没有插件）</div>
+          </div>
+        </div>
+
+        <!-- A2A -->
+        <div v-else-if="assetsTab === 'a2a'">
+          <div v-if="!a2a.available" class="text-dim text-[12px]">{{ a2a.error || 'A2A 不可用' }}</div>
+          <template v-else>
+            <div class="text-[12px] text-dim" style="margin-bottom:6px">
+              本机：{{ a2a.name || '—' }}<span v-if="a2a.role">（{{ a2a.role }}）</span>
+              · 端口 {{ a2a.port || '-' }} · peer {{ (a2a.peers || []).length }} · 未读 {{ a2a.unread }}
+            </div>
+            <div class="row" style="gap:6px;margin-bottom:6px">
+              <label class="qk"><span>模式</span>
+                <select :value="a2a.mode" @change="setA2aMode($event.target.value)">
+                  <option value="manual">manual（只提示）</option>
+                  <option value="auto">auto（自动进 AI 输入）</option>
+                </select>
+              </label>
+              <label class="qk"><span>输入方式</span>
+                <select :value="a2a.input_mode" @change="setA2aInput($event.target.value)">
+                  <option value="steer">steer（插话）</option>
+                  <option value="queue">queue（排队）</option>
+                </select>
+              </label>
+              <button class="px-2.5 py-2 border border-line rounded-lg bg-panel text-fg text-[13px]" type="button" @click="loadA2a">刷新</button>
+            </div>
+            <div class="ws-files" style="max-height:40vh">
+              <div class="ws-file" v-for="m in a2a.inbox" :key="m.id">
+                <div class="fname" :title="m.body">{{ m.read ? '' : '● ' }}{{ m.from }} → {{ m.to }}</div>
+                <span class="fmeta">{{ (m.body || '').slice(0, 60) }}</span>
+                <button class="px-2 py-1 border border-line rounded-md bg-transparent text-[12px] text-dim"
+                        type="button" v-if="!m.read" @click="markA2aRead(m)">标已读</button>
+              </div>
+              <div v-if="!(a2a.inbox || []).length" class="ws-empty">（收件箱为空）</div>
+            </div>
+          </template>
+        </div>
+
+        <!-- 技能市场 -->
+        <div v-else>
+          <div class="row" style="gap:6px;margin-bottom:6px">
+            <input id="marketQ" type="text" placeholder="搜索技能市场（留空=热门）" v-model="marketQ" @keydown.enter="marketSearch">
+            <button class="px-2.5 py-2 border border-line rounded-lg bg-panel text-fg text-[13px]" type="button" @click="marketSearch">搜索</button>
+          </div>
+          <div class="ws-files" style="max-height:46vh">
+            <div class="ws-file" v-for="r in marketRows" :key="r.slug + r.namespace">
+              <div class="fname" :title="r.description">{{ r.name }}<span class="text-dim"> {{ r.downloads ? '· ' + r.downloads + ' 下载' : '' }}</span></div>
+              <span class="fmeta" :title="r.description">{{ (r.description || '').slice(0, 60) }}</span>
+              <button class="px-2 py-1 border border-line rounded-md bg-transparent text-[12px] text-accent"
+                      type="button" @click="marketInstall(r)">安装</button>
+            </div>
+            <div v-if="!marketRows.length" class="ws-empty">（搜点什么，或直接看热门）</div>
+          </div>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <span class="text-dim text-[11px] flex-1">技能与插件面板直连 /web/api/skills、/web/api/plugins、/web/api/a2a、/web/api/market</span>
       </div>
     </div>
   </div>

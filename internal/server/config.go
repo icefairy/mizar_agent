@@ -31,6 +31,14 @@ type Config struct {
 	// MCPStats 可选：返回（已配置数, 已连接数），供 Web UI 状态栏展示 MCP 状态。
 	// 由调用方注入（MCP 注册表在 main 包），nil 时 Web UI 显示「-」。
 	MCPStats func() (configured, connected int)
+
+	// —— WebUI 资产管理（技能 / 插件）回调，全部由 main 注入 ——
+	// 技能库与插件管理器都在 main 包，server 拿不到；nil = 对应面板不可用（返回 503）。
+	SkillsList         func() []SkillItem
+	SkillsSetDisabled  func(name string, disabled bool) error
+	PluginsList        func() []PluginItem
+	PluginsSetDisabled func(name string, disabled bool) error
+	PluginsReload      func() string
 }
 
 // WebAuth Web UI 登录鉴权 + 前端资源配置。

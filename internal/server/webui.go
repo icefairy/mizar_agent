@@ -347,6 +347,11 @@ func (s *Server) webRoutes() {
 	s.mux.HandleFunc("/web/api/models", s.webAuth(s.handleModelsList))
 	// 供应商收藏夹（多 provider 管理）
 	s.mux.HandleFunc("/web/api/providers", s.webAuth(s.handleWebProviders))
+	// 资产管理：技能 / 插件 / A2A / 技能市场（2026-12-30 审计补齐，此前 WebUI 零界面）
+	s.mux.HandleFunc("/web/api/skills", s.webAuth(s.handleWebSkills))
+	s.mux.HandleFunc("/web/api/plugins", s.webAuth(s.handleWebPlugins))
+	s.mux.HandleFunc("/web/api/a2a", s.webAuth(s.handleWebA2A))
+	s.mux.HandleFunc("/web/api/market", s.webAuth(s.handleWebMarket))
 	// 状态栏统计（对齐 TUI 状态栏：tokens/上下文/缓存/速度）
 	s.mux.HandleFunc("/web/api/status", s.webAuth(s.handleWebStatus))
 	// 前端资源来源探测（embed / 外部目录）

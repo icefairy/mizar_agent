@@ -448,6 +448,12 @@
         modelList: [], modelHint: "",
         wsRootHint: "", wsUsageLine: "", cleanDays: 30, cleanCandidates: [], cleanHint: "",
         qkModel: "", qkThinking: "auto",
+        // 资产面板（技能 / 插件 / A2A / 技能市场）——2026-12-30 补齐，此前这些能力在 WebUI 零界面
+        assetsOpen: false, assetsTab: "skills", assetMsg: "",
+        skillQ: "", skills: [],
+        plugins: [],
+        a2a: { available: false },
+        marketQ: "", marketRows: [],
         // ask_user_question 弹窗
         ask: null,
       });
@@ -853,6 +859,8 @@
       function showLogin() {
         S.authed = false;
         if (ws) { try { ws.close(); } catch (e) {} ws = null; }
+        // 登出后必须停掉状态轮询：此前它继续每 3s 打一次 401（2026-12-30 审计）
+        stopStatusPoll();
       }
       function enterApp(j) {
         S.authed = true;
@@ -1045,9 +1053,19 @@
       }
 
       // ---------- 状态栏（对齐 TUI 状态栏） ----------
+      function stopStatusPoll() {
+        if (statusTimer) { clearTimeout(statusTimer); statusTimer = null; }
+      }
       function startStatusPoll() {
         if (statusTimer) return;
         const tick = async () => {
+          // 页面在后台就别轮询了：/web/api/status 每轮都会估算 tokens + fork git，
+          // 多标签页/后台标签页白烧 CPU（2026-12-30 审计）。切回前台由 visibilitychange
+          // 里的 resumeFromBackground 兜底。
+          if (typeof document !== "undefined" && document.hidden) {
+            statusTimer = setTimeout(tick, 3000);
+            return;
+          }
           try {
             const q = S.curConv ? ("?id=" + encodeURIComponent(S.curConv)) : "";
             const j = await api("/web/api/status" + q);
@@ -2058,6 +2076,118 @@
       }
       function clearTemp() { S.tempTouched = false; S.setTemp = 0.7; }
       function clearTopp() { S.toppTouched = false; S.setTopp = 1; }
+      // ---------- 资产面板：技能 / 插件 / A2A / 技能市场 ----------
+      const assetTabs = [{ id: "skills", label: "技能" }, { id: "plugins", label: "插件" },
+        { id: "a2a", label: "A2A" }, { id: "market", label: "技能市场" }];
+      function openAssets() {
+        S.assetsOpen = true;
+        S.assetMsg = "";
+        switchAssetTab(S.assetsTab || "skills");
+      }
+      function switchAssetTab(tab) {
+        S.assetsTab = tab;
+        S.assetMsg = "";
+        if (tab === "skills") loadSkills();
+        else if (tab === "plugins") loadPlugins();
+        else if (tab === "a2a") loadA2a();
+        else marketSearch();
+      }
+      async function loadSkills() {
+        S.assetMsg = "加载中…";
+        try {
+          const j = await api("/web/api/skills" + (S.skillQ ? ("?q=" + encodeURIComponent(S.skillQ)) : ""));
+          S.skills = j.skills || [];
+          S.assetMsg = "共 " + (j.total || S.skills.length) + " 个技能";
+        } catch (e) { S.assetMsg = "✗ " + e.message; }
+      }
+      async function toggleSkill(sk) {
+        try {
+          await api("/web/api/skills", {
+            method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ name: sk.name, disabled: !sk.disabled }),
+          });
+          S.assetMsg = (sk.disabled ? "✓ 已启用 " : "✓ 已禁用 ") + sk.name;
+          loadSkills();
+        } catch (e) { S.assetMsg = "✗ " + e.message; }
+      }
+      async function loadPlugins() {
+        S.assetMsg = "加载中…";
+        try {
+          const j = await api("/web/api/plugins");
+          S.plugins = j.plugins || [];
+          S.assetMsg = "共 " + (j.total || S.plugins.length) + " 个插件";
+        } catch (e) { S.assetMsg = "✗ " + e.message; }
+      }
+      async function togglePlugin(p) {
+        try {
+          await api("/web/api/plugins", {
+            method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ name: p.name, disabled: !p.disabled }),
+          });
+          S.assetMsg = (p.disabled ? "✓ 已启用 " : "✓ 已禁用 ") + p.name;
+          loadPlugins();
+        } catch (e) { S.assetMsg = "✗ " + e.message; }
+      }
+      async function reloadAllPlugins() {
+        S.assetMsg = "重载中…";
+        try {
+          const j = await api("/web/api/plugins", {
+            method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ action: "reload" }),
+          });
+          S.assetMsg = "✓ " + (j.message || "已重载");
+          loadPlugins();
+        } catch (e) { S.assetMsg = "✗ " + e.message; }
+      }
+      async function loadA2a() {
+        S.assetMsg = "加载中…";
+        try {
+          S.a2a = await api("/web/api/a2a");
+          S.assetMsg = "";
+        } catch (e) { S.assetMsg = "✗ " + e.message; }
+      }
+      async function a2aPost(action, value) {
+        try {
+          const j = await api("/web/api/a2a", {
+            method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ action: action, value: value }),
+          });
+          S.assetMsg = "✓ " + (j.message || "已切换");
+          loadA2a();
+        } catch (e) { S.assetMsg = "✗ " + e.message; }
+      }
+      function setA2aMode(v) { a2aPost("mode", v); }
+      function setA2aInput(v) { a2aPost("input", v); }
+      async function markA2aRead(m) {
+        // 复用现有斜杠命令：/a2a read <id 前缀>（状态由 a2a.ts 自己维护，避免并发写同一文件）
+        try {
+          const j = await api(S.mode === "chat" ? "/web/api/chat" : "/web/api/run", {
+            method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ conversation_id: S.curConv || "", message: "/a2a read " + (m.id || "").slice(0, 8) }),
+          });
+          S.assetMsg = (j && j.reply) || "已标已读";
+          loadA2a();
+        } catch (e) { S.assetMsg = "✗ " + e.message; }
+      }
+      async function marketSearch() {
+        S.assetMsg = "搜索中…";
+        try {
+          const j = await api("/web/api/market" + (S.marketQ ? ("?q=" + encodeURIComponent(S.marketQ)) : ""));
+          S.marketRows = j.rows || [];
+          S.assetMsg = "共 " + S.marketRows.length + " 条";
+        } catch (e) { S.assetMsg = "✗ " + e.message; }
+      }
+      async function marketInstall(row) {
+        S.assetMsg = "安装中…（可能要几十秒）";
+        try {
+          const j = await api("/web/api/market", {
+            method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ target: row.slug || row.name }),
+          });
+          S.assetMsg = (j && j.message) || "✓ 已安装";
+        } catch (e) { S.assetMsg = "✗ " + e.message; }
+      }
+
       async function refreshModels() {
         S.modelHint = "拉取中…";
         try {
@@ -2293,6 +2423,9 @@
         openWsPanel, wsDownloadUrl, wsDelete, pickWsFiles, onWsFileInputChange, onWsDrop,
         // 设置
         openSettings, clearTemp, clearTopp, refreshModels, saveSettingsForm, quickSave,
+        // 资产面板
+        assetTabs, openAssets, switchAssetTab, loadSkills, toggleSkill, loadPlugins, togglePlugin,
+        reloadAllPlugins, loadA2a, setA2aMode, setA2aInput, markA2aRead, marketSearch, marketInstall,
         resetCleanState, cleanScan, cleanDo,
         providerAdd, providerUseSel, providerDelSel, onProviderSelect,
       });
