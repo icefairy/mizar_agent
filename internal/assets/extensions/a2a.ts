@@ -1,4 +1,4 @@
-// @version 1.2.0
+// @version 1.3.0
 /**
  * A2A —— 局域网 P2P 智能体协作（自发现 + 消息 + 状态栏）
  *
@@ -9,6 +9,13 @@
  * （/a2a peer add 10.1.11.194:7801），hello/beat 除了组播广播还会**单播**给它；
  * 收到对方的包时用**包的源地址**回单播（NAT 打洞回来的那条路，不能按名片端口）。
  * 消息走同一通道，按 to 过滤。
+ *
+ * 中转（relay，默认开）：跨网段时不必每个节点都互配 peers —— 夹在两个网络中间的
+ * 节点（比如一台双网卡机器连着 LanA 和 LanB）会自动当跳板：收到的 hello/beat 和
+ * 「不是只发给我的」msg 原样转发给其它地址（组播 + 广播 + 已学到的 peer 地址）。
+ * 防环三件套：hops 上限（默认 2）+ 同一 id 只转发一次 + 不回传给来包地址。
+ * 于是两侧节点互相看见时，对方的 addr 记的就是中转机地址 = 经由它的路由。
+ * 关掉：/a2a relay off（纯端到端，不当别人的跳板）。
  *
  * 安全约定（manual 模式，默认）：**收到消息只进 inbox + 状态栏计数 + 主动提示
  * 用户（notify_user），绝不自动注入模型上下文**。用户必须主动 /a2a read <序号>
@@ -32,6 +39,7 @@
  *   /a2a name <name>            改名字
  *   /a2a role <role>            改角色
  *   /a2a heartbeat [秒|off]     心跳间隔（默认 15s）
+ *   /a2a relay [on|off] [maxhops] 是否当跳板中转（默认开，最多 2 跳）
  *   /a2a mode [manual|auto]     自动模式（默认 manual 只提示；auto 直接进 AI 输入）
  *   /a2a input [steer|queue]    自动模式的输入方式（默认 steer 插话；queue 排队）
  *   /a2a discover               主动探测一轮
@@ -82,6 +90,8 @@ interface A2AState {
   mode?: string; // manual（默认，只提示不注入）| auto（收到消息直接进 AI 输入，可信环境集群用）
   input_mode?: string; // auto 模式下的输入方式：steer（默认，插话）| queue（排队）
   peers: string[]; // 静态 peer 地址（"ip:port"）——跨网段时组播广播到不了，靠它单播捎带
+  relay?: boolean; // 是否当跳板转发别人的包（默认 true；false = 纯端到端）
+  relay_maxhops?: number; // 中转跳数上限（默认 2，范围 1~6）
   projects: Project[];
   current: string;
   inbox: Msg[];
@@ -130,6 +140,8 @@ function loadState(): A2AState {
     input_mode: String(o.input_mode || "").toLowerCase() === "queue" ? "queue" : "steer",
     peers: (Array.isArray(o.peers) ? o.peers : []).map(function (x: any) { return String(x || "").trim(); })
       .filter(function (x: string) { return x.length > 0; }),
+    relay: o.relay === false || String(o.relay || "").toLowerCase() === "off" ? false : true,
+    relay_maxhops: Number(o.relay_maxhops) > 0 ? Math.min(6, Math.floor(Number(o.relay_maxhops))) : 2,
     projects: Array.isArray(o.projects) ? o.projects : [],
     current: String(o.current || ""),
     inbox: Array.isArray(o.inbox) ? o.inbox : [],
@@ -264,6 +276,92 @@ function sendAll(data: string, skip?: string): void {
     if (skip && ex[i] === skip) continue;
     sendUDP(ex[i], data);
   }
+}
+
+// ── 中转（relay）────────────────────────────────
+//
+// 场景：peerA 在 LanA 与 LanB 之间（双网卡），两侧各有 mizar 节点。组播/广播出不了
+// 网段，两侧本来互相看不见；把 peerA 当跳板即可（不需要每对节点都配静态 peers）：
+//   • hello/beat 原样转发 → 两侧节点互相看见；对方 addr 记成 peerA 的地址 = 经由它的路由
+//   • msg 若不是「精确发给我」→ 转发（to=* / #项目 命中自己时本地处理 + 也转发）
+// 防环：hops 上限（默认 2）+ 同一 id 只转发一次 + 不回传给来包地址/via 里的节点。
+
+const RELAY_ID_MAX = 400;
+const relayIds: Record<string, number> = {};
+const relayOrder: string[] = [];
+
+// relaySeen 这个包 id 是否已经转发过（转发用独立表，不占 handleMsg 的去重表）。
+function relaySeen(id: string): boolean {
+  if (!id) return true; // 没有 id 的包不转发（无法去重，宁可不转）
+  if (relayIds[id]) return true;
+  relayIds[id] = time_unix();
+  relayOrder.push(id);
+  while (relayOrder.length > RELAY_ID_MAX) {
+    const old = relayOrder.shift();
+    if (old) delete relayIds[old];
+  }
+  return false;
+}
+
+function relayOn(): boolean {
+  return loadState().relay !== false;
+}
+
+function relayMaxHops(): number {
+  const n = Number(loadState().relay_maxhops);
+  if (!isFinite(n) || n < 1) return 2;
+  return Math.min(6, Math.floor(n));
+}
+
+// relayForward 把收到的包原样转发出去（hops+1、via 追加自己）。
+// 返回 true 表示真的发出去了。
+function relayForward(p: any, fromAddr: string): boolean {
+  if (!relayOn() || !udpSock) return false;
+  const hops = Number(p.hops) || 0;
+  if (hops >= relayMaxHops()) return false;
+  const id = String(p.id || "");
+  if (relaySeen(id)) return false;
+  const s = loadState();
+  const via: string[] = Array.isArray(p.via) ? p.via.map(function (x: any) { return String(x); }) : [];
+  const out = Object.assign({}, p, { hops: hops + 1, via: via.concat([s.name]) });
+  const data = JSON.stringify(out);
+  // 不回头：来包地址，以及 via 里已走过的节点（它们的地址我们可能学过）
+  const skip: Record<string, boolean> = {};
+  if (fromAddr) skip[fromAddr] = true;
+  for (let i = 0; i < via.length; i++) {
+    const pi = peers[via[i]];
+    if (pi && pi.addr) skip[pi.addr] = true;
+  }
+  const targets: string[] = [];
+  const added: Record<string, boolean> = {};
+  function push(a: string): void {
+    const v = String(a || "").trim();
+    if (!v || added[v] || skip[v]) return;
+    added[v] = true;
+    targets.push(v);
+  }
+  // 组播 + 广播（自己的其它网段上照样能到）+ 已学到的/静态的 peer 地址（跨网段靠单播）
+  push(s.group + ":" + s.port);
+  push("255.255.255.255:" + s.port);
+  const ex = extraAddrs();
+  for (let i = 0; i < ex.length; i++) push(ex[i]);
+  let n = 0;
+  for (let i = 0; i < targets.length; i++) {
+    try { udp_send(udpSock, targets[i], data); n++; } catch (e) { /* ignore */ }
+  }
+  if (n > 0) {
+    try {
+      log("a2a: 中转 " + String(p.t || "?") + " id=" + id.slice(0, 8) +
+        " from=" + String(p.from || p.name || "?") + " hops=" + (hops + 1) +
+        " → " + n + " 个目标");
+    } catch (e) { /* ignore */ }
+  }
+  return n > 0;
+}
+
+// relayHelloBeat 发现类包（hello/beat）也要转发，否则两边互相看不见。
+function relayHelloBeat(p: any, fromAddr: string): void {
+  try { relayForward(p, fromAddr); } catch (e) { /* ignore */ }
 }
 
 // broadcastHello(probe=true) 广播一次 hello。
@@ -447,9 +545,17 @@ function onPacket(data: string, fromAddr: string): void {
   if (!p || typeof p !== "object") return;
   if (p.instance === myInstance) return; // 自己发的包（组播环回）
   const t = String(p.t || "");
-  if (t === "hello") { handleHello(p, fromAddr); return; }
-  if (t === "beat") { handleBeat(p, fromAddr); return; }
-  if (t === "msg") { handleMsg(p); return; }
+  if (t === "hello") { handleHello(p, fromAddr); relayHelloBeat(p, fromAddr); return; }
+  if (t === "beat") { handleBeat(p, fromAddr); relayHelloBeat(p, fromAddr); return; }
+  if (t === "msg") {
+    const to = String(p.to || "");
+    const s = loadState();
+    if (toMatches(to, s)) handleMsg(p);
+    // 不是「只发给我」的才转发：to=* / #项目（自己命中就本地处理 + 也转发）/
+    // 别人的名字（纯中转）。to === 我的名字 = 唯一的收件人就是我，不转发。
+    if (to !== s.name) relayForward(p, fromAddr);
+    return;
+  }
 }
 
 // prunePeers 清理太久没见到的 peer（不跑定时器，收到 hello 时顺带调一次）。
@@ -544,6 +650,8 @@ function cmdHelp(): string {
     "  /a2a peers                    列出 peer（不按项目限制）",
     "  /a2a discover                 主动探测一轮（广播 hello；启动时已自动探一次）",
     "  /a2a heartbeat [秒|off]       心跳间隔（默认 15s；0/off 关闭）",
+    "  /a2a relay [on|off] [maxhops] 是否当跳板转发别人的包（默认 on，最多 2 跳）",
+    "      双网卡节点夹在两个网段中间时，开着它就能自动当中转；off = 纯端到端",
     "  /a2a mode [manual|auto]       自动模式（默认 manual 只提示；auto 直接进 AI 输入）",
     "  /a2a input [steer|queue]      auto 模式的输入方式（默认 steer 插话；queue 排队）",
     "  /a2a inbox                    收件箱",
@@ -591,6 +699,9 @@ function cmdStatus(s: A2AState): string {
   lines.push("  peers: " + peerCount() + " 在线 / " + knownCount() + " 已知（在线阈值 " + peerTTL() + "s）");
   lines.push("  静态地址: " + (s.peers.length > 0 ? s.peers.join(", ") : "（无）— /a2a peer add <ip:port> 跨网段用"));
   lines.push("  心跳: " + (hb > 0 ? hb + " 秒一次（/a2a heartbeat <秒> 可改）" : "已关闭（/a2a heartbeat 15 开启）"));
+  lines.push("  中转: " + (s.relay === false
+    ? "已关闭（纯端到端，不替别人转发）"
+    : "开启（当跳板，最多 " + relayMaxHops() + " 跳；/a2a relay off 关闭）"));
   const auto = s.mode === "auto";
   lines.push("  模式: " + (auto ? "auto 自动进 AI 输入" : "manual 手动（只提示，不注入）") +
     (auto ? " · 输入方式 " + (s.input_mode === "queue" ? "queue 排队" : "steer 插话") : "") +
@@ -854,6 +965,45 @@ function cmdPeer(s: A2AState, rest: string): string {
   return "未知子命令: " + sub + "（add | del）";
 }
 
+// cmdRelay 查看/设置中转：默认开启（当跳板转发别人的 hello/beat/msg）。
+function cmdRelay(s: A2AState, rest: string): string {
+  const on = s.relay !== false;
+  const f = rest.split(/\s+/).filter((x: string) => x.length > 0);
+  if (f.length === 0) {
+    return "中转: " + (on ? "开启（最多 " + relayMaxHops() + " 跳）" : "已关闭（纯端到端）") + "\n" +
+      "  on  —— 收到的包若「不是只发给我的」，转发给其它地址（组播+广播+已学到的 peer）\n" +
+      "      双网卡节点夹在 LanA / LanB 中间时，开着它就自动当两侧的中转，\n" +
+      "      两侧节点不必互配 peers（对方的地址会记成这台中转机的地址）。\n" +
+      "  off —— 只为自己的消息收发，不替别人转发。\n" +
+      "用法: /a2a relay on|off ｜ /a2a relay maxhops <1~6>";
+  }
+  const sub = f[0].toLowerCase();
+  if (sub === "maxhops" || sub === "hops") {
+    if (f.length < 2) return "当前最多 " + relayMaxHops() + " 跳（用法: /a2a relay maxhops <1~6>）";
+    const n = Number(f[1]);
+    if (!isFinite(n) || n < 1 || n > 6) return "用法: /a2a relay maxhops <1~6>（当前 " + relayMaxHops() + "）";
+    s.relay_maxhops = Math.floor(n);
+    saveState();
+    return "✅ 中转跳数上限 → " + s.relay_maxhops;
+  }
+  if (sub === "on" || sub === "off" || sub === "1" || sub === "0") {
+    s.relay = sub === "on" || sub === "1";
+    saveState();
+    return s.relay
+      ? "✅ 中转已开启：会转发不是只发给自己的包（最多 " + relayMaxHops() + " 跳）"
+      : "✅ 中转已关闭：纯端到端，不替别人转发";
+  }
+  // 兼容 /a2a relay 2（直接改跳数）
+  const n = Number(sub);
+  if (isFinite(n) && n >= 1 && n <= 6) {
+    s.relay_maxhops = Math.floor(n);
+    saveState();
+    return "✅ 中转跳数上限 → " + s.relay_maxhops;
+  }
+  return "用法: /a2a relay on|off ｜ /a2a relay maxhops <1~6>（当前 " +
+    (on ? "开启" : "关闭") + " · " + relayMaxHops() + " 跳）";
+}
+
 function cmdHeartbeat(s: A2AState, rest: string): string {
   const cur = s.heartbeat_sec === undefined ? DEFAULT_HEARTBEAT_SEC : s.heartbeat_sec;
   const v = rest.trim().toLowerCase();
@@ -934,10 +1084,11 @@ function cmdClear(s: A2AState): string {
  * A2A 局域网 P2P 协作（自发现 + 消息 + 状态栏）。用户主动查看，不自动注入模型上下文。
  * 用法: /a2a ｜ /a2a help 查看全部子命令
  * @timeout 30s
- * @complete peers discover heartbeat inbox read send project peer name role mode input clear help
+ * @complete peers discover heartbeat relay inbox read send project peer name role mode input clear help
  * @complete project: add use del
  * @complete peer: add del
  * @complete heartbeat: off
+ * @complete relay: on off maxhops
  * @complete mode: manual auto
  * @complete input: steer queue
  */
@@ -962,6 +1113,7 @@ export function command_a2a(args: string): string {
   if (sub === "name") return cmdName(s, rest);
   if (sub === "role") return cmdRole(s, rest);
   if (sub === "heartbeat" || sub === "hb") return cmdHeartbeat(s, rest);
+  if (sub === "relay" || sub === "中转") return cmdRelay(s, rest);
   if (sub === "mode") return cmdMode(s, rest);
   if (sub === "input") return cmdInput(s, rest);
   if (sub === "clear") return cmdClear(s);
@@ -1046,4 +1198,19 @@ export function tool_a2a_discover(args: string): string {
  */
 export function tool_a2a_status(args: string): string {
   return cmdStatus(loadState());
+}
+
+/**
+ * 查看/设置 A2A 中转开关（等价 /a2a relay）。何时用：本机夹在两个网段之间、想让两侧
+ * 节点互通（自动当跳板），或不想替别人转发时关掉。参数: {mode?: "on"|"off", maxhops?: number}
+ */
+export function tool_a2a_relay(args: string): string {
+  const p = parseToolArgs(args);
+  const parts: string[] = [];
+  if (p.maxhops !== undefined && p.maxhops !== null) parts.push("maxhops " + String(p.maxhops));
+  const m = String(p.mode || p.relay || "").trim().toLowerCase();
+  if (m === "on" || m === "off" || m === "true" || m === "false") {
+    parts.unshift(m === "true" ? "on" : (m === "false" ? "off" : m));
+  }
+  return cmdRelay(loadState(), parts.join(" "));
 }

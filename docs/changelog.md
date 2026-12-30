@@ -1,3 +1,32 @@
+## [未发布] — 2026-12-30 a2a 自动中转（relay）· /repomap 与仓库地图摘要
+
+### ✨ 新特性
+
+- **a2a 自动中转（relay）**（`internal/assets/extensions/a2a.ts` v1.3.0）：双网卡节点
+  夹在 LanA / LanB 中间时**自动当跳板**，两侧节点不必两两互配 `peers`。
+  - `hello`/`beat` 原样转发 → 两侧互相看见，对端 addr 记成中转机地址（= 经由它的路由）；
+  - `msg` 只要 `to` 不是精确等于自己名字（`*` / `#项目` / 别人的名字）就转发，
+    `to === 自己名字` 不转发（唯一的收件人就是自己，不外泄）；
+  - 防环三件套：`hops` 上限（默认 2）+ 同一 id 只转发一次 + 不回传给来包地址/`via` 里的节点；
+  - 转发目标：组播 + 受限广播 + 已学到的 peer 地址（跨网段靠后者兜底）；
+  - 默认开启，`/a2a relay off` 关；`/a2a relay maxhops <1~6>` 调跳数；
+    工具 `a2a_relay {mode?, maxhops?}`，`/a2a` 总览与 `a2a_status` 多一行「中转」。
+- **`/repomap` 斜杠命令**（`cmd/mizar/repomapcmd.go`）：`/repomap [dir] [maxFiles]`，
+  与 `repo_map` 工具同源（同一个 `repo.Build`）。
+- **仓库地图摘要自动注入**（`internal/agent/repo_mapprompt.go`）：启动、网关 workdir、
+  `/cd` 切换后自动生成紧凑摘要（语言分布 / 顶层目录 / 清单入口，≤800 字符），写入
+  `Agent.RepoMapPrompt` 并注入 **volatile 层**（不动 system 前缀）；非代码项目不注入。
+  `repo.Build` 扫描时跳过隐藏目录与 `node_modules`/`vendor`/`dist`/`build`/`target` 等
+  依赖产物目录（此前会把 `.git/` 里的文件全算进地图），文件数上限 20000。
+
+### 🧪 测试
+
+- `internal/engine/a2a_plugin_relay_test.go`：真编译 a2a.ts 跑中转——非我的 msg 被转发
+  （hops=1、via=[我]、内容不变）、`relay:false` 不转发、`to === 自己名字` 不转发、
+  `/a2a relay` 的状态显示与开关落盘。
+- `cmd/mizar/repomapcmd_test.go`、`internal/repo/repo_map_test.go`（Summary / 跳过依赖
+  目录）、`internal/agent/repo_mapprompt_test.go`（摘要生成 / 非项目不注入 / volatile 注入）。
+
 ## [未发布] — 2026-12-30 内置资产同步改为「只看版本号」
 
 ### 🔄 变更
