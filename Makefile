@@ -49,9 +49,10 @@ zig_sel = $(if $(ZIG_ON),$(1),none)
 # UPX 压缩开关：base 版（ZIG=0）默认开启（71MB → ~24MB，冷启动多 ~300ms 可接受）；
 # full 版（ZIG=1）默认关闭（Zig 归档压缩收益有限且拖慢构建）。可显式 UPX=0/1 覆盖。
 UPX ?= $(if $(ZIG_ON),0,1)
-# 对产物跑 upx -9；UPX!=1 时无声跳过，upx 未安装/压失败时只告警不阻断发布。
+# 对产物跑 upx -1（最快档：与 -9 体积几乎一致，速度快一个量级）；
+# UPX!=1 时无声跳过，upx 未安装/压失败时只告警不阻断发布。
 upx_compress = @if [ "$(UPX)" = "1" ]; then if command -v upx >/dev/null 2>&1; then \
-		echo "  UPX: $(1)" && upx -9 -q $(1) || echo "  ⚠ UPX 压缩 $(1) 失败（保持未压状态继续）"; \
+		echo "  UPX(-1): $(1)" && upx -1 -q $(1) || echo "  ⚠ UPX 压缩 $(1) 失败（保持未压状态继续）"; \
 	else echo "  ⚠ upx 未安装，跳过压缩 $(1)（apt install upx-ucl）"; fi; fi
 
 .PHONY: all build debug dynamic test build-zig release release-tgz release-amd64 release-arm64 release-windows release-windows-win7 release-windows-both release-xz release-xz-amd64 release-xz-arm64 release-xz-windows upx clean zig-fetch zig-embed zig-select zig-clean webui-css webui-css-watch icon
@@ -61,7 +62,9 @@ all: build
 build:
 	@scripts/zigdist-select.sh none >/dev/null 2>&1 || true
 	$(GOENV) go build -ldflags="$(LDFLAGS)" $(TRIM) -o $(BINARY) $(PKG)
+	$(call upx_compress,$(BINARY))
 	@install -m 0755 $(BINARY) /usr/local/bin/$(BINARY) && echo "已安装: /usr/local/bin/$(BINARY)"
+	@ls -lh $(BINARY) | awk '{print "  体积: "$$5}'
 
 # 本机构建但内嵌**本机平台**的 Zig 工具链（目标机执行 /zig init 可离线释放）。
 # 体积约 126 MB（linux/amd64），只在需要"单文件自带 zig"时用。
@@ -209,7 +212,7 @@ upx: release
 	@for f in $(UPX_TARGETS); do \
 		[ -f "$$f" ] || continue; \
 		if upx -t "$$f" >/dev/null 2>&1; then echo "  UPX: $$f (已压缩，跳过)"; \
-		else upx --best "$$f" | tail -1; fi; \
+		else upx -1 -q "$$f" | tail -1; fi; \
 	done
 	@echo "--- 压缩后 ---"
 	@ls -lh dist/ | awk '{print $$5, $$9}'

@@ -117,7 +117,7 @@ if [ "${ZIG:-0}" = "0" ] && [ "${UPX:-1}" = "1" ]; then
       echo "  UPX: 已压缩，跳过"
     else
       echo "  UPX: 压缩 $OUT"
-      upx -9 -q "$OUT"
+      upx -1 -q "$OUT"
     fi
   else
     echo "  ⚠ upx 未安装，跳过压缩（apt install upx-ucl）"
