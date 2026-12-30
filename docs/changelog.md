@@ -1,12 +1,11 @@
 ## [未发布] — 2026-12-30 a2a 自动模式（收到伙伴消息直接进 AI 输入）
 
 ### ✨ 新特性
-- **a2a `mode` 配置（默认 manual，可切 auto）+ `input_mode`（默认 steer 插话，可切 queue 排队）**：
+- **a2a `mode`（默认 manual，可切 auto）+ `input_mode`（默认 steer 插话，可切 queue 排队）**：
   - `manual`（默认）：保持原有安全约定——收到消息只进 inbox + 状态栏计数 + 主动提示（`notify_user`），**绝不注入模型上下文**，用户自己 `/a2a read` 决定。
   - `auto`：收到伙伴消息后直接喂进 **AI 输入**（宿主函数 `ai_input`），AI 直接响应；用于**可信环境**构建智能体集群（⚠ 等于把外部内容写进模型上下文，公网别开）。注入成功的那条消息自动标已读。
   - `input_mode`：`steer`（默认，插话）= 正在跑就 Steer 进当前循环（下一次 LLM 调用前注入）；`queue`（排队）= 本轮任务结束后再发。
-  - 新命令：`/a2a mode manual|auto`、`/a2a input steer|queue`（`/a2a` 状态总览与 `/a2a help` 均显示当前值；`@complete` 带候选）。
-  - 新增工具 `a2a_send（to/text）`、`a2a_peers()`、`a2a_inbox({all})`：让模型能**自己回消息给伙伴**（auto 模式的响应出口），手动模式也能用。
+  - 新命令：`/a2a mode manual|auto`、`/a2a input steer|queue`（`/a2a` 状态总览与 `/a2a help` 均显示当前值；`@complete` 带候选）。auto 模式下 prompt 里会点明用 `a2a_send` 工具回复对方。
 - **新宿主函数 `ai_input(text, mode)`**：把一段外部文本当「用户输入」交给当前运行模式的 AI，返回是否有接收端接了。扇出注册表（`registerAIInput`，同 uiNotices 一套），三种运行模式各注册一个接收端：
   - **TUI**：等价用户在输入框回车（steer：运行中 `agent.Steer` + 上屏 + 记 toolLog；空闲 `startTask`；queue：入 `m.queue`）；
   - **WebUI / `-serve`**：后台在主 agent 上起一轮 Run（steer 时若 `s.agent` 正在跑则直接 Steer），本轮并回 `a.agent.Initial` 保持上下文连续，答复通过 `ui_notice` 推给前端；
@@ -17,7 +16,26 @@
 - `internal/engine/a2a_plugin_auto_test.go`：把真 `a2a.ts` 编译进引擎跑全链路（真 UDP 回环，自建端口/假组播组）——auto+steer / auto+queue 都调 `ai_input`（prompt 含来源与正文、消息标已读），manual 不调只提示。
 - `cmd/mizar/ai_input_test.go`（扇出/归一化/空文本）、`internal/gateway/ai_input_test.go`（插话/排队/主渠道/无目标）、`internal/server/ai_input_test.go`（主 agent 起一轮并回写 Initial）。
 
+## [未发布] — 2026-12-29 本地构建默认不再内嵌 Zig；GitHub Actions 出的包仍带 Zig
+
+### 🔧 构建
+- **`Makefile` 新增 `ZIG` 开关（默认 `0`）**：`make build` / `make release` / `release-amd64` / `release-arm64` / `release-windows` / `release-windows-win7` 默认都不再 `zigdist-select` 内嵌 Zig 归档（linux-amd64 由 126MB → 71MB，windows-amd64 168MB → 73MB）。要带 Zig 显式传 `ZIG=1`（`make release ZIG=1`），此时按平台内嵌对应归档的旧行为不变；`make build-zig` 仍可用。
+- **`scripts/build-win7.sh`** 同步：默认 `zigdist-select none`，只有 `ZIG=1` 才嵌 `x86_64-windows`（`make release-windows-win7` 已把 `ZIG` 透传下去）。
+- **`.github/workflows/release-assets.yml`**：每次 release 同时出 **base + full 两套资产**——base 不带 Zig（文件名无后缀，如 `mizar-linux-amd64.xz`），full 内嵌 Zig 工具链（文件名带 `-full` 后缀，如 `mizar-linux-amd64-full.xz`，目标机 `/zig init` 可离线编译）；同组目标编两遍（`ZIG=0` 一次、`ZIG=1` 一次，后一次改名覆盖）。Win7 步骤（`with_win7`）同样出 base + full 两份。原 `skip_zig` 手动开关已移除（两种都出，无需再选）。即「本地 `make release` 默认精简，GitHub 两边都给」。
+- README「构建与发布」「内嵌 Zig 工具链」两节口径同步。
+
+## [未发布] — 2026-12-29 内置技能 a2a + a2a_* 工具（模型可直接收发 A2A 消息）
+
+### ✨ 新特性
+- **a2a.ts 导出 6 个工具**（`@version 1.1.0`）：`a2a_send {to,text}` / `a2a_inbox {all?}` / `a2a_read {id}` / `a2a_peers` / `a2a_discover` / `a2a_status`，与 `/a2a` 子命令共用同一份实现与状态（`~/.mizar/a2a.json`）。之前模型调不到斜杠命令，每次收发只能临时拼 UDP 包。
+- **内置技能 `a2a`**（`internal/assets/skills/a2a/SKILL.md`，随 `go:embed` 释放）：何时用哪个工具、斜杠命令对照、脚本侧直接读 a2a.json 的方式、UDP 包格式（`instance` 必须随机否则被当环回包丢掉、名字用 name 不用 profile 名）、Windows 控制台 `\uXXXX` 转义、跨网段静态 peer、默认禁用等踩坑。
+- 回归测试 `internal/plugins/a2a_tools_test.go`：工具导出/描述可解析/ArgsSchema（to、text）/加载后注册/`a2a_inbox` 带序号/`a2a_read` 按序号/`a2a_status`/缺参提示。
+
 ## [未发布] — 2026-12-29 Win7 兼容版改为按需构建（常规发版不再带）
+
+### ✨ 新特性
+- **`/a2a read` 支持按序号读消息**：`/a2a inbox` 每条前加编号（`1.` `2.` …，= inbox 数组下标+1，`inbox all` 同口径），`/a2a read 2` 直接读第 2 条；仍兼容 8 位 id 前缀。收到消息的 notify 提示也改成 `→ /a2a read <序号>`（原先给的 8 位 id 要手动复制）。
+  - 改动：`internal/assets/extensions/a2a.ts`（cmdInbox 编号、cmdRead 数字分支、help/提示文案、handleMsg 通知），`internal/engine/hostdoc.go` 的 notify_user 示例同步。
 
 ### 🐛 修复
 - **插件命令（如 `/a2a`）的子命令不支持 Tab 补全**：`agent.Command.ArgComplete` 此前只在内置命令补全表（`cmd/mizar/cmdcomplete.go`）里挂过，插件命令的注册链路 `plugins.Command → pluginAgentCommands → agent.Command` 根本没有这个字段，按 Tab 只能回退显示命令描述。

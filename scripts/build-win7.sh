@@ -97,7 +97,12 @@ export GOAMD64=v1
 
 cd "$ROOT"
 # 内嵌 Zig（x86_64-windows）以保持 /zig 可用；缓存缺失时脚本会自动跳过。
-"$ROOT/scripts/zigdist-select.sh" x86_64-windows || true
+# 默认不嵌（与 Makefile 的 ZIG=0 一致）；要带 Zig 传 ZIG=1（GitHub Actions 会传）。
+if [ "${ZIG:-0}" = "1" ]; then
+  "$ROOT/scripts/zigdist-select.sh" x86_64-windows || true
+else
+  "$ROOT/scripts/zigdist-select.sh" none >/dev/null 2>&1 || true
+fi
 
 # -X main.buildTag 让产物自报家门：-version 会显示 "mizar vX.Y.Z (win7-compat)"，
 # Web UI 状态栏同样显示。现场一眼能分清装的是官方版还是 Win7 兼容版。

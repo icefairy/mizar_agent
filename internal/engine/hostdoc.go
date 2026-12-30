@@ -178,7 +178,7 @@ POSIX 路径拼接，自动处理分隔符。变参。
 （飞书，配了 home_channel 时）都会收到。
 用于「插件收到外部消息，必须让用户知道」这类事（与 status_bar 的常驻段互补）。
 **不要**用它把外部内容塞进模型上下文——提示只是提醒，内容仍要用户主动查看。
-示例: notify_user("📨 A2A 消息 1a2b3c4d 来自 alice → /a2a read 1a2b3c4d")`},
+示例: notify_user("📨 A2A 消息 #3 来自 alice → /a2a read 3")`},
 	{Name: "ai_input", Brief: "把一段文本喂进 AI 输入（等于用户自己发这句话）", Full: `ai_input(text, mode) -> bool
 把一段外部文本当作「用户输入」交给当前运行模式的 AI（TUI / WebUI / IM 网关都会接）：
   mode = "steer"（默认，插话）：AI 正在跑 → 直接 Steer 进当前循环（下一次 LLM 调用前注入）；
