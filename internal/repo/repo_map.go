@@ -15,6 +15,7 @@ import (
 // RepoMap 文件级仓库地图。
 type RepoMap struct {
 	Root    string
+	Desc    string // 一句话简介（来自 README 首段；没有则空）
 	Files   []FileInfo
 	Dirs    []string
 	LangMap map[string][]string // 扩展名 → 文件列表
@@ -41,6 +42,7 @@ func Build(root string) (*RepoMap, error) {
 
 	rm := &RepoMap{
 		Root:    root,
+		Desc:    repoDesc(root),
 		Files:   make([]FileInfo, 0),
 		Dirs:    make([]string, 0),
 		LangMap: make(map[string][]string),
@@ -101,6 +103,9 @@ func Build(root string) (*RepoMap, error) {
 func (rm *RepoMap) Render(maxFiles int) string {
 	var sb strings.Builder
 	sb.WriteString(fmt.Sprintf("## Repo Map (%s)\n\n", rm.Root))
+	if rm.Desc != "" {
+		sb.WriteString("简介: " + rm.Desc + "\n\n")
+	}
 	sb.WriteString(fmt.Sprintf("目录: %d 个\n", len(rm.Dirs)))
 	sb.WriteString(fmt.Sprintf("文件: %d 个\n\n", len(rm.Files)))
 
@@ -182,6 +187,9 @@ func (rm *RepoMap) Summary(maxChars int) string {
 	}
 	var sb strings.Builder
 	sb.WriteString("## 仓库地图摘要（" + rm.Root + "）\n")
+	if rm.Desc != "" {
+		sb.WriteString("简介: " + rm.Desc + "\n")
+	}
 	sb.WriteString(fmt.Sprintf("文件 %d 个 / 目录 %d 个\n", len(rm.Files), len(rm.Dirs)))
 
 	// 语言分布：按文件数取前 4

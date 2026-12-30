@@ -245,8 +245,12 @@ func (rm *RepoMap) RenderQuery(query string, maxTokens int) string {
 
 	// 4) 按 token 预算填充
 	var sb strings.Builder
-	head := fmt.Sprintf("## Repo Map · query「%s」· 预算 %d tokens（%d 文件 / %d 符号）\n\n",
+	head := fmt.Sprintf("## Repo Map · query「%s」· 预算 %d tokens（%d 文件 / %d 符号）\n",
 		clipQuery(query), maxTokens, len(rm.Files), rm.symbolCount())
+	if rm.Desc != "" {
+		head += "简介: " + rm.Desc + "\n"
+	}
+	head += "\n"
 	sb.WriteString(head)
 	used := estimateTokens(head)
 
