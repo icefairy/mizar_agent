@@ -381,14 +381,23 @@ func (ix *Index) searchLike(query string, limit int) ([]Hit, error) {
 		return nil, fmt.Errorf("session_search: 查询词为空")
 	}
 	where := make([]string, 0, len(terms))
-	args := make([]any, 0, len(terms)+1)
+	likeArgs := make([]any, 0, len(terms))
 	for _, t := range terms {
-		where = append(where, "content LIKE ?")
-		args = append(args, "%"+t+"%")
+		// 转义 LIKE 通配符：用户搜 `100%` / `a_b` 时不该变成通配符（会命中全表、命中范围失真）。
+		where = append(where, `content LIKE ? ESCAPE '\'`)
+		likeArgs = append(likeArgs, "%"+escapeLike(t)+"%")
 	}
+	// 摘要取「首个命中词附近」而非固定前 200 字（命中在 200 字之后时看不到关键词）；
+	// 排序按时间倒序（FTS 路径按 rank，这里此前完全没 ORDER BY，命中顺序随存储顺序）。
+	sqlStr := `SELECT session_id, scope, seq, role, tool,
+       CASE WHEN instr(lower(content), lower(?)) > 60
+            THEN substr(content, instr(lower(content), lower(?)) - 60, 200)
+            ELSE substr(content, 1, 200) END
+FROM messages WHERE ` + strings.Join(where, " AND ") + ` ORDER BY ts DESC, seq DESC LIMIT ?`
+	args := make([]any, 0, len(likeArgs)+3)
+	args = append(args, terms[0], terms[0]) // 摘要定位用首个词，两处占位各绑一次
+	args = append(args, likeArgs...)
 	args = append(args, limit)
-	sqlStr := `SELECT session_id, scope, seq, role, tool, substr(content, 1, 200)
-FROM messages WHERE ` + strings.Join(where, " AND ") + ` LIMIT ?`
 	rows, err := ix.db.Query(sqlStr, args...)
 	if err != nil {
 		return nil, fmt.Errorf("session_search: %w", err)
@@ -405,6 +414,12 @@ FROM messages WHERE ` + strings.Join(where, " AND ") + ` LIMIT ?`
 		out = append(out, h)
 	}
 	return out, rows.Err()
+}
+
+// escapeLike 转义 LIKE 模式里的通配符（% _）与转义符自身（\）。
+// 配合 SQL 里的 `ESCAPE '\'` 使用。
+func escapeLike(s string) string {
+	return strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(s)
 }
 
 // IndexedMessage 索引里的一条消息（供上下文回看）。

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -215,4 +216,61 @@ func TestSyncNoDir(t *testing.T) {
 		t.Error("不存在的目录应报错")
 	}
 	_ = time.Now
+}
+
+// 短词 LIKE 路径：% 和 _ 必须转义（否则用户搜「100%」变成通配匹配、命中范围失真），
+// 摘要要取命中位置附近，排序要按时间倒序（此前没有 ORDER BY）。
+func TestSearchShortTermLikePath(t *testing.T) {
+	root := t.TempDir()
+	ix, err := Open(filepath.Join(t.TempDir(), "s.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ix.Close()
+
+	pad := strings.Repeat("填充内容", 80) // 320 字，把关键词推到 200 字之后
+	writeSession(t, root, "--p--", "s1", []agent.Message{
+		{Role: agent.RoleUser, Content: "覆盖率 100% 达标", Timestamp: "2026-12-01T10:00:00+08:00"},
+		{Role: agent.RoleUser, Content: "覆盖率 100 而已", Timestamp: "2026-12-01T09:00:00+08:00"},
+		{Role: agent.RoleUser, Content: pad + "关键短语在这个后面", Timestamp: "2026-12-01T08:00:00+08:00"},
+	})
+	writeSession(t, root, "--p--", "s2", []agent.Message{
+		{Role: agent.RoleUser, Content: "置顶 标记 在更晚的会话里", Timestamp: "2026-12-05T10:00:00+08:00"},
+	})
+	writeSession(t, root, "--p--", "s1b", []agent.Message{
+		{Role: agent.RoleUser, Content: "置顶 标记 在更早的会话里", Timestamp: "2026-11-20T10:00:00+08:00"},
+	})
+	if _, err := ix.Sync(root); err != nil {
+		t.Fatalf("Sync: %v", err)
+	}
+
+	// % 不是通配符：只应命中字面「100%」那一条（"100 而已" 不该命中）
+	hits, err := ix.Search("100% 达标", 10)
+	if err != nil {
+		t.Fatalf("Search: %v", err)
+	}
+	if len(hits) != 1 || !strings.Contains(hits[0].Snippet, "100%") {
+		t.Fatalf("LIKE 通配符未转义，命中 %d 条: %+v", len(hits), hits)
+	}
+
+	// 摘要取命中位置附近（关键词在 320 字之后，不能再被截掉）
+	hits, err = ix.Search("关键短语 填充", 10)
+	if err != nil {
+		t.Fatalf("Search: %v", err)
+	}
+	if len(hits) != 1 || !strings.Contains(hits[0].Snippet, "关键短语") {
+		t.Fatalf("摘要应包含命中关键词: %+v", hits)
+	}
+
+	// 排序：按时间倒序（新会话在前）
+	hits, err = ix.Search("置顶 标记", 10)
+	if err != nil {
+		t.Fatalf("Search: %v", err)
+	}
+	if len(hits) != 2 {
+		t.Fatalf("应命中 2 条: %+v", hits)
+	}
+	if hits[0].SessionID != "s2" || hits[1].SessionID != "s1b" {
+		t.Fatalf("应按时间倒序（s2 在前）: %s, %s", hits[0].SessionID, hits[1].SessionID)
+	}
 }
