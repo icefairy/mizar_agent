@@ -3132,6 +3132,17 @@ func main() {
 			return formatUpdateReport(version, info, err), nil
 		},
 	})
+	// 内置 /update：下载新版本并替换当前二进制（GitHub + Gitee 双源，优先 Gitee 直连）。
+	// `/update` 取 base 版（UPX 压过，~24MB）；`/update full` 取内嵌 Zig 的 full 版。
+	a.Commands.Register(agent.Command{
+		Name:        "update",
+		Description: "下载并替换为新版本（/update 取 base 版；/update full 取内嵌 Zig 的 full 版）",
+		Timeout:     15 * time.Minute,
+		Ack:         "正在检查并下载新版本…",
+		Run: func(args string) (string, error) {
+			return runUpdate(strings.Contains(strings.ToLower(args), "full"), client.UserAgent())
+		},
+	})
 	a.Commands.Register(agent.Command{
 		Name:        "chat",
 		Description: "直连对话：不注入任何提示词直接问模型（/chat <内容>，不带会话历史、不落盘）",
@@ -4788,6 +4799,8 @@ exit 2 = 拒绝（stderr 作为原因）；其它非零/超时 = 记日志放行
 				*baseURL, config.DefaultPath())
 		}
 	}
+	// 启动时异步检查新版本（GitHub + Gitee），有更新就推一条轻提示（不阻塞启动）。
+	startupUpdateCheck(client.UserAgent())
 	if *tui {
 		diag.Logf("tui", "runTUI 会话=%s logs=%s", *sessionID, diag.Path())
 		// 传指针：/session 切换、/fork 分叉在 TUI 内执行后，落盘目标立即跟随

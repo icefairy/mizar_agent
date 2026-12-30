@@ -109,6 +109,21 @@ fi
 GOOS=windows GOARCH=amd64 "$SDK/bin/go" build -trimpath \
   -ldflags="-s -w -X main.buildTag=win7-compat" -o "$OUT" ./cmd/mizar
 
+# base 版（ZIG=0，与 Makefile 的 UPX 默认口径一致）默认 UPX 压缩；full 版不压。
+# 已带 UPX stub 的产物跳过（upx -t 通过说明已压过），避免重复压缩。
+if [ "${ZIG:-0}" = "0" ] && [ "${UPX:-1}" = "1" ]; then
+  if command -v upx >/dev/null 2>&1; then
+    if upx -t "$OUT" >/dev/null 2>&1; then
+      echo "  UPX: 已压缩，跳过"
+    else
+      echo "  UPX: 压缩 $OUT"
+      upx -9 -q "$OUT"
+    fi
+  else
+    echo "  ⚠ upx 未安装，跳过压缩（apt install upx-ucl）"
+  fi
+fi
+
 "$ROOT/scripts/zigdist-select.sh" none >/dev/null 2>&1 || true
 
 echo ">>> 产物"

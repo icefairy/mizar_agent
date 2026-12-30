@@ -4,10 +4,9 @@ name: release-assets
 #
 # 每次 release 同时出**两种口径**的资产（本地 make release 默认 ZIG=0，
 # 需要哪种就下哪种）：
-#   base 版 —— 不带 Zig，文件名无后缀：mizar-linux-amd64 / mizar-linux-arm64 / mizar-windows-amd64.exe
-#   full 版 —— 内嵌 Zig 工具链（可 /zig init 离线编译），文件名带 -full 后缀
-#   例: mizar-linux-amd64.xz（base） 与  mizar-linux-amd64-full.xz（full）
-# 要 Win7 兼容版才勾 with_win7，同样出 base + full 两份（mizar-win7.exe / mizar-win7-full.exe）。
+#   base 版 —— 不带 Zig、**UPX 压缩过**，文件名带 -upx 后缀：mizar-linux-amd64-upx.xz 等（~24MB 未压前 → xz 后 ~15MB）
+#   full 版 —— 内嵌 Zig 工具链（可 /zig init 离线编译），文件名带 -full 后缀：mizar-linux-amd64-full.xz
+# 要 Win7 兼容版才勾 with_win7，同样出 base + full 两份（mizar-win7.exe-upx.xz / mizar-win7-full.exe.xz）。
 #
 # 默认产物 4 个：
 #   linux-amd64 / linux-arm64 / windows-amd64.exe(官方 SDK, Win8.1+)
@@ -67,16 +66,25 @@ jobs:
       # 同一组目标编两遍：先 base（ZIG=0，文件名保持 mizar-* 无后缀），
       # 再 full（ZIG=1，同名覆盖后改名为 *-full）。release-tgz 在 runner 上
       # 因 SFT_DIR 不存在自动跳过，不影响。
-      - name: 构建 base + full 两套产物
+      - name: 安装 upx
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq upx-ucl
+
+      # 同一组目标编两遍：先 full（ZIG=1，UPX 自动为 0）改名 *-full，
+      # 再 base（ZIG=0，默认 UPX=1 → upx -9 压过）改名 *-upx。
+      # 顺序不能反：ZIG=1 会覆盖同名产物。
+      - name: 构建 full（带 Zig）+ base（UPX）两套产物
         run: |
           set -euo pipefail
-          make release ZIG=0
-          make release-arm64 ZIG=0
           make release ZIG=1
           make release-arm64 ZIG=1
-          mv dist/mizar-linux-amd64      dist/mizar-linux-amd64-full
-          mv dist/mizar-linux-arm64      dist/mizar-linux-arm64-full
+          mv dist/mizar-linux-amd64       dist/mizar-linux-amd64-full
+          mv dist/mizar-linux-arm64       dist/mizar-linux-arm64-full
           mv dist/mizar-windows-amd64.exe dist/mizar-windows-amd64.exe-full
+          make release ZIG=0
+          make release-arm64 ZIG=0
+          mv dist/mizar-linux-amd64       dist/mizar-linux-amd64-upx
+          mv dist/mizar-linux-arm64       dist/mizar-linux-arm64-upx
+          mv dist/mizar-windows-amd64.exe dist/mizar-windows-amd64.exe-upx
           ls -lh dist/
 
       # Windows 7 兼容版：用打了 go-win7 补丁的 SDK 编译。
@@ -96,17 +104,18 @@ jobs:
           # full 版：ZIG=1 构建，输出名改成 -full 后缀
           ZIG=1 bash scripts/build-win7.sh
           mv dist/mizar-win7.exe dist/mizar-win7-full.exe
-          # base 版：ZIG=0 构建（输出名就是 mizar-win7.exe，与 base 口径一致）
+          # base 版：ZIG=0 且默认 UPX=1（build-win7.sh 会自动 upx -9），改名 *-upx
           ZIG=0 bash scripts/build-win7.sh
+          mv dist/mizar-win7.exe dist/mizar-win7.exe-upx
 
       - name: 压缩产物（xz -T0 -6，保留原文件供对比）
         run: |
           set -euo pipefail
-          for f in dist/mizar-linux-amd64 dist/mizar-linux-arm64 \
-                   dist/mizar-windows-amd64.exe \
+          for f in dist/mizar-linux-amd64-upx dist/mizar-linux-arm64-upx \
+                   dist/mizar-windows-amd64.exe-upx \
                    dist/mizar-linux-amd64-full dist/mizar-linux-arm64-full \
                    dist/mizar-windows-amd64.exe-full \
-                   dist/mizar-win7.exe dist/mizar-win7-full.exe; do
+                   dist/mizar-win7.exe-upx dist/mizar-win7-full.exe; do
             [ -f "$f" ] || continue
             xz -T0 -6 -k "$f"
             before=$(stat -c %s "$f")
@@ -150,8 +159,8 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ inputs.tag || github.ref_name }}
         run: |
-          for n in mizar-linux-amd64 mizar-linux-arm64 \
-                   mizar-windows-amd64.exe mizar-win7.exe \
+          for n in mizar-linux-amd64-upx mizar-linux-arm64-upx \
+                   mizar-windows-amd64.exe-upx mizar-win7.exe-upx \
                    mizar-linux-amd64-full mizar-linux-arm64-full \
                    mizar-windows-amd64.exe-full mizar-win7-full.exe; do
             echo "removing raw asset: $n"

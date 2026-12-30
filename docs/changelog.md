@@ -1,3 +1,17 @@
+## [未发布] — 2026-12-30 base 版默认 UPX；启动自动检查更新 + /update；Gitee 本地编译上传
+
+### ✨ 新特性
+- **启动自动检查更新 + `/update` 命令**（`cmd/mizar/update.go`）：
+  - 启动时异步查 GitHub Releases 与 Gitee Releases（`MIZAR_SKIP_UPDATE_CHECK=1` 可关），有新版推一条轻提示（TUI 状态栏 / WebUI notice），不阻塞启动、失败静默。
+  - `/update` 下载当前平台资产并替换二进制：**优先 Gitee 直连**，失败回退 GitHub；`/update full` 取内嵌 Zig 的 full 版（默认取 base 版 `-upx`）。解压（xz）→ 跑 `<新二进制> -version` 自检 → Unix 备份 `<exe>.bak` 后原子 rename；Windows 写到 `<exe>.new` 并提示手动替换。
+  - 资产名规则 `updateAssetName(goos, goarch, buildTag, full)`：`mizar-linux-amd64-upx.xz` / `-full.xz` / `mizar-windows-amd64.exe-*` / `mizar-win7.exe-*`（win7-compat 构建标识）。
+  - 测试 `cmd/mizar/update_test.go`（资产命名、pickAsset、GitHub/Gitee 响应解析、xz 解压正常/坏包、自检拒绝坏二进制）。
+- **Gitee 制品流程**（Gitee CI/CD 收费，改本地编译上传）：新增 `tools/gitee_release_upload.py`（`check` / `create` / `upload`，凭据 `~/.mizar/gitee-token` 或 `GITEE_TOKEN`，`Authorization: Bearer`，Gitee 建 release 必须带 `body` 字段否则 400）；`tools/github_release_upload.py` 的默认资产列表同步为 6 个（3 平台 × upx/full）。
+
+### 🔧 构建
+- **base 版（ZIG=0）默认 UPX 压缩**：`Makefile` 新增 `UPX ?= $(if $(ZIG_ON),0,1)` 与 `upx_compress` 宏（`upx -9`，未装 upx / 压失败只告警不阻断），release / release-amd64 / release-arm64 / release-windows 各产物编完即压；`scripts/build-win7.sh` 同样在 `ZIG=0` 且 `UPX=1` 时压（已压过则跳过）。
+- `.github/workflows/release-assets.yml`：装 upx；先编 full（ZIG=1）改名 `*-full`，再编 base（ZIG=0，UPX）改名 `*-upx`；压缩与清理清单同步。
+
 ## [未发布] — 2026-12-29 本地构建默认不再内嵌 Zig；GitHub Actions 出的包仍带 Zig
 
 ### 🔧 构建

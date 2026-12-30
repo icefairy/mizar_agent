@@ -28,10 +28,12 @@ CRED = Path.home() / ".git-credentials"
 PROXY_FILE = Path.home() / ".mizar" / "release-proxy"
 PROXY_ENVS = ("MIZAR_PROXY", "https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY")
 DEFAULT_ASSETS = [
-    "mizar-linux-amd64.xz",
-    "mizar-linux-arm64.xz",
-    "mizar-windows-amd64.exe.xz",
-    "mizar-win7.exe.xz",
+    "mizar-linux-amd64-upx.xz",
+    "mizar-linux-arm64-upx.xz",
+    "mizar-windows-amd64.exe-upx.xz",
+    "mizar-linux-amd64-full.xz",
+    "mizar-linux-arm64-full.xz",
+    "mizar-windows-amd64.exe-full.xz",
 ]
 
 

@@ -14,13 +14,13 @@
 #                                **只在用户明确要 Win7 版本时才跑**，常规发版不带它
 #   make release-windows-both    同时出两份 Windows（win10-native + win7-compat），同样只在明确要求时用
 #   make release-xz 默认两平台构建 + xz 压缩（发布上传用，体积减少 40%+）
-#   make upx       UPX 压缩（仅在明确要求压缩时用，平时不用）
+#   make upx       对 dist/ 现有产物补 UPX 压缩（常规发布已自动做 base 版，此目标用于补压/补装）
 #   make clean     清理 dist/
 #
-# 发布策略：默认只 strip（-s -w + -trimpath），不压 UPX。
-# UPX 压缩会显著拖慢构建且压缩产物不利于符号调试，除非显式要求否则不做。
-# 但**上传到 GitHub 的资产一律用 xz 压缩**（release-xz）：内嵌 Zig 工具链后
-# 未压缩 126/119/168 MB，上传链路极易超时；xz 后约 74/68/110 MB。
+# 发布策略：默认只 strip（-s -w + -trimpath）；**base 版（ZIG=0，不带 Zig）默认 UPX 压缩**
+# （71MB → ~24MB，冷启动多 ~300ms 可接受），full 版（ZIG=1，带 Zig）默认不压（可 UPX=0/1 覆盖）。
+# 上传到 GitHub 的资产一律再走 xz 压缩（release-xz / CI），UPX 与 xz 叠加后
+# base 版 xz 后约 15MB 级，full 版约 70MB 级。
 #
 # 静态编译策略：项目无真实 import "C"，强制 CGO_ENABLED=0 产出纯静态二进制，
 # 不依赖宿主 GLIBC，可跨发行版部署（解决 CentOS 7 / glibc 2.17 报
@@ -46,6 +46,13 @@ GOENV   := CGO_ENABLED=0 GOAMD64=v1
 ZIG ?= 0
 ZIG_ON := $(filter 1,$(ZIG))
 zig_sel = $(if $(ZIG_ON),$(1),none)
+# UPX 压缩开关：base 版（ZIG=0）默认开启（71MB → ~24MB，冷启动多 ~300ms 可接受）；
+# full 版（ZIG=1）默认关闭（Zig 归档压缩收益有限且拖慢构建）。可显式 UPX=0/1 覆盖。
+UPX ?= $(if $(ZIG_ON),0,1)
+# 对产物跑 upx -9；UPX!=1 时无声跳过，upx 未安装/压失败时只告警不阻断发布。
+upx_compress = @if [ "$(UPX)" = "1" ]; then if command -v upx >/dev/null 2>&1; then \
+		echo "  UPX: $(1)" && upx -9 -q $(1) || echo "  ⚠ UPX 压缩 $(1) 失败（保持未压状态继续）"; \
+	else echo "  ⚠ upx 未安装，跳过压缩 $(1)（apt install upx-ucl）"; fi; fi
 
 .PHONY: all build debug dynamic test build-zig release release-tgz release-amd64 release-arm64 release-windows release-windows-win7 release-windows-both release-xz release-xz-amd64 release-xz-arm64 release-xz-windows upx clean zig-fetch zig-embed zig-select zig-clean webui-css webui-css-watch icon
 
@@ -102,9 +109,11 @@ release:
 	@echo ">>> linux/amd64$(if $(ZIG_ON),（内嵌 x86_64-linux Zig）,（不内嵌 Zig）)"
 	@scripts/zigdist-select.sh $(call zig_sel,x86_64-linux) || true
 	GOOS=linux   GOARCH=amd64 $(GOENV) go build -ldflags="$(LDFLAGS)" $(TRIM) -o dist/$(BINARY)-linux-amd64 $(PKG)
+	$(call upx_compress,dist/$(BINARY)-linux-amd64)
 	@echo ">>> windows/amd64$(if $(ZIG_ON),（内嵌 x86_64-windows Zig）,（不内嵌 Zig）)"
 	@scripts/zigdist-select.sh $(call zig_sel,x86_64-windows) || true
 	GOOS=windows GOARCH=amd64 $(GOENV) go build -ldflags="$(LDFLAGS) -X main.buildTag=win10-native" $(TRIM) -o dist/$(BINARY)-windows-amd64.exe $(PKG)
+	$(call upx_compress,dist/$(BINARY)-windows-amd64.exe)
 	@scripts/zigdist-select.sh none >/dev/null 2>&1 || true
 	@echo "--- dist/ ---"
 	@ls -lh dist/ | awk '{print $$5, $$9}'
@@ -143,12 +152,14 @@ release-amd64:
 	@mkdir -p dist
 	@scripts/zigdist-select.sh $(call zig_sel,x86_64-linux) || true
 	GOOS=linux GOARCH=amd64 $(GOENV) go build -ldflags="$(LDFLAGS)" $(TRIM) -o dist/$(BINARY)-linux-amd64 $(PKG)
+	$(call upx_compress,dist/$(BINARY)-linux-amd64)
 	@ls -lh dist/$(BINARY)-linux-amd64 | awk '{print $$5, $$9}'
 
 release-arm64:
 	@mkdir -p dist
 	@scripts/zigdist-select.sh $(call zig_sel,aarch64-linux) || true
 	GOOS=linux GOARCH=arm64 $(GOENV) go build -ldflags="$(LDFLAGS)" $(TRIM) -o dist/$(BINARY)-linux-arm64 $(PKG)
+	$(call upx_compress,dist/$(BINARY)-linux-arm64)
 	@scripts/zigdist-select.sh none >/dev/null 2>&1 || true
 	@$(MAKE) --no-print-directory release-tgz TARBALL_KEYS=linux-arm64
 	@ls -lh dist/$(BINARY)-linux-arm64 | awk '{print $$5, $$9}'
@@ -160,6 +171,7 @@ release-windows:
 	@mkdir -p dist
 	@scripts/zigdist-select.sh $(call zig_sel,x86_64-windows) || true
 	GOOS=windows GOARCH=amd64 $(GOENV) go build -ldflags="$(LDFLAGS) -X main.buildTag=win10-native" $(TRIM) -o dist/$(BINARY)-windows-amd64.exe $(PKG)
+	$(call upx_compress,dist/$(BINARY)-windows-amd64.exe)
 	@scripts/zigdist-select.sh none >/dev/null 2>&1 || true
 	@$(MAKE) --no-print-directory release-tgz TARBALL_KEYS=windows-amd64.exe
 	@ls -lh dist/$(BINARY)-windows-amd64.exe | awk '{print $$5, $$9}'
@@ -169,7 +181,7 @@ release-windows:
 # 这里改用打过 go-win7 补丁的 Go SDK 编译，业务代码零改动。
 # 详见 third_party/go-win7/README.md 与 scripts/build-win7.sh。
 release-windows-win7:
-	@HOME="$${HOME:-/root}" ZIG=$(ZIG) scripts/build-win7.sh
+	@HOME="$${HOME:-/root}" ZIG=$(ZIG) UPX=$(UPX) scripts/build-win7.sh
 	@$(MAKE) --no-print-directory release-tgz TARBALL_KEYS=win7.exe
 
 # 一次出两份 Windows 产物（内网同时有 Win7 和 Win10 机器时用这个）。
