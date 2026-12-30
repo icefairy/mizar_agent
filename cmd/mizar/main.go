@@ -1905,6 +1905,9 @@ func main() {
 
 	a.PluginDir = extAbs
 	a.WorkDir = wd
+	// 仓库地图摘要：进入代码项目就自动给模型一份「这是什么样的仓库」的坐标系，
+	// 不必等它先 grep 撞一圈（见 internal/agent/repo_mapprompt.go）。
+	a.RepoMapPrompt = agent.RepoMapSummary(wd)
 	agent.WorkDirs().Init(wd)
 	agent.WorkDirs().RegisterAgent(a)
 	// 默认启用弱模型宽容策略：死循环检测 + 解析失败降级 + LLM 故障重试
@@ -2532,6 +2535,8 @@ func main() {
 	a.Commands.Register(newMouseCommand(persistMouse))
 	// 内置 /zig 命令：释放/管理内嵌 Zig 工具链（详见 zigcmd.go）
 	registerZigCommand(a)
+	// 内置 /repomap 命令：直接看仓库地图（详见 repomapcmd.go）
+	registerRepoMapCommand(a)
 	// 内置 /apikey 命令：查看/设置 API Key（与 /provider 配合使用）
 	a.Commands.Register(agent.Command{
 		Name:        "apikey",
@@ -4434,6 +4439,7 @@ exit 2 = 拒绝（stderr 作为原因）；其它非零/超时 = 记日志放行
 			}
 			a.WorkDir = gwWd
 			wd = gwWd
+			a.RepoMapPrompt = agent.RepoMapSummary(gwWd)
 			agent.WorkDirs().Init(gwWd)
 			// BgReview 在前面（约 1850 行）就按启动目录创建了，这里同步到网关 workdir，
 			// 否则复盘仍按家目录产出 project-<家目录名> 技能。SetWorkDir 自带 nil 保护。

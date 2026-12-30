@@ -213,3 +213,66 @@ func mkdir(t *testing.T, dir string, subdirs ...string) {
 		t.Fatal(err)
 	}
 }
+
+func TestBuild_SkipsDependencyDirs(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, "main.go", "package main")
+	writeFile(t, dir, "node_modules/pkg/index.js", "module.exports = 1")
+	writeFile(t, dir, ".git/HEAD", "ref: refs/heads/main")
+	writeFile(t, dir, "vendor/a.go", "package a")
+
+	rm, err := Build(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rm.Files) != 1 || rm.Files[0].RelPath != "main.go" {
+		t.Fatalf("expected only main.go, got %v", rm.Files)
+	}
+	if len(rm.Dirs) != 0 {
+		t.Fatalf("expected no dirs, got %v", rm.Dirs)
+	}
+}
+
+func TestSummary_Basic(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, "main.go", "package main")
+	writeFile(t, dir, "internal/agent/loop.go", "package agent")
+	writeFile(t, dir, "internal/agent/tool.go", "package agent")
+	writeFile(t, dir, "docs/a.md", "# a")
+	writeFile(t, dir, "README.md", "# readme")
+	writeFile(t, dir, "go.mod", "module x")
+
+	rm, err := Build(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := rm.Summary(2000)
+	for _, want := range []string{"仓库地图摘要", "Go ×3", "internal/(2)", "README.md", "go.mod"} {
+		if !strings.Contains(s, want) {
+			t.Errorf("summary 缺少 %q:\n%s", want, s)
+		}
+	}
+}
+
+func TestSummary_Truncates(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, "main.go", "package main")
+	rm, err := Build(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := rm.Summary(30)
+	if len([]rune(s)) > 32 {
+		t.Fatalf("expected truncation, got %d runes: %q", len([]rune(s)), s)
+	}
+}
+
+func TestSummary_Empty(t *testing.T) {
+	rm, err := Build(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := rm.Summary(500); s != "" {
+		t.Fatalf("expected empty summary, got %q", s)
+	}
+}

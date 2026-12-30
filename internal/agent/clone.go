@@ -25,6 +25,7 @@ func (a *Agent) Clone() *Agent {
 		System:         a.System,
 		Soul:           a.Soul,
 		SkillsPrompt:   a.SkillsPrompt,
+		RepoMapPrompt:  a.RepoMapPrompt, // 仓库地图摘要随工作目录，克隆时继承
 		MemoryPrompt:   a.MemoryPrompt,
 		ContextAllow:   a.ContextAllow,   // P-5 项目信任放行判定（进程级策略）
 		TodoInject:     a.TodoInject,     // H-2 压缩后待办重注入（共用同一回调）
@@ -52,6 +53,16 @@ func (a *Agent) Clone() *Agent {
 
 		RunMetrics:    a.RunMetrics, // 行为指标回调：进程级只读，子会话同样上报
 		MetricsSource: a.MetricsSource,
+
+		// —— 进程级只读回调/决策器（2026-12-30 审计修复）——
+		// 之前漏了这四项，WebUI/网关的每会话克隆实例拿不到它们：
+		//   - SkillRelevant：按任务相关性注入技能段永不触发（技能「在 WebUI 没体现」的根因）
+		//   - Policy / PolicyTelemetry / PolicyMetrics：~/.mizar/policies/*.ts 策略层与遥测在 WebUI 会话失效
+		// 四者都是进程级单例（main.go 里一次装配），按 clone.go 顶部约定应当共享。
+		SkillRelevant:   a.SkillRelevant,
+		Policy:          a.Policy,
+		PolicyTelemetry: a.PolicyTelemetry,
+		PolicyMetrics:   a.PolicyMetrics,
 
 		// ---- 运行态：全新，不继承父实例 ----
 		Initial: nil,

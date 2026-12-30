@@ -112,6 +112,9 @@ type Agent struct {
 	System       string // 用户自定义个性化指令（注入 context 层）
 	Soul         string // SOUL.md 内容（identity 层，跨会话稳定）
 	SkillsPrompt string // 技能索引/正文（volatile 层，插件热加载时通过 ReloadTools 失效缓存）
+	// RepoMapPrompt 仓库地图摘要（volatile 层，见 repo_mapprompt.go）。
+	// 启动与 /cd 切换目录时由 RepoMapSummary 生成；空串表示不注入（非代码项目）。
+	RepoMapPrompt string
 	// MemoryPrompt 结构化长期记忆注入段（C-7，volatile 层：memory 工具写入后
 	// 调用 SetMemoryPrompt 刷新并失效缓存，使新事实当轮即可见）。
 	MemoryPrompt string
@@ -447,6 +450,9 @@ const stableBasePrompt = `你是开阳(Mizar) Agent，一个自举的编码智�
 - 搜索文件时优先用 grep/find 在当前目录递归，不要盲目向上层目录或全局搜索。
 - 只有在当前目录找不到目标时，才扩大搜索范围并说明原因。
 - 使用绝对路径时优先使用相对于当前目录的路径（如 ./src/main.go 而不是 /home/user/project/src/main.go）。
+- 进入**不熟悉的新项目**时：先看系统提示里的「仓库地图摘要」，不够就用 repo_map 工具（或 /repomap 命令）
+  拿完整地图，再决定读哪些文件——不要一上来就全盘 grep/find 乱撞。摸清结构后，把「模块划分、关键入口文件、
+  约定」这类有长期价值的结论写进项目技能 project-<名>，下次同类任务直接命中，别重复摸索。
 
 ## 能力不足时：换语言 / 造工具（重要）
 工具失败、或现有工具压根不覆盖这类任务时，**不要反复重试同一个工具，也不要直接放弃**。
@@ -626,6 +632,10 @@ func (a *Agent) buildVolatileSection() string {
 	// 技能索引/正文（volatile：技能增删时通过 ReloadTools 失效缓存）
 	if a.SkillsPrompt != "" {
 		sb.WriteString(a.SkillsPrompt)
+	}
+	// 仓库地图摘要（volatile：启动/切换目录时自动生成，见 repo_mapprompt.go）
+	if rm := strings.TrimSpace(a.RepoMapPrompt); rm != "" {
+		sb.WriteString("\n" + rm + "\n")
 	}
 	// 结构化长期记忆已移到「历史之后、本轮 user 之前」以 user 消息追加（见 Run），
 	// 不再拼进 system：memory 写入频繁，放 system 会字节级改写整条前缀、

@@ -144,6 +144,8 @@ func (m *WorkDirManager) Set(raw string) (string, error) {
 	m.current = abs
 	for a := range m.agents {
 		a.WorkDir = abs
+		// 换目录＝换项目：重画仓库地图摘要（/cd 后模型立刻知道新项目长什么样）
+		a.RepoMapPrompt = RepoMapSummary(abs)
 		a.ReloadTools() // 让系统提示更新段里「当前工作目录」与 AGENTS.md 即时生效
 		if a.BgReview != nil {
 			a.BgReview.SetWorkDir(abs)

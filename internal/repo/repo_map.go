@@ -5,6 +5,7 @@ package repo
 
 import (
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -53,6 +54,11 @@ func Build(root string) (*RepoMap, error) {
 		}
 
 		if info.IsDir() {
+			// 跳过隐藏目录与公认的依赖/产物目录（.git / node_modules / vendor …）：
+			// 它们不构成「代码结构」，却能让一次扫描从毫秒变成分钟。
+			if skipDir(info.Name()) {
+				return filepath.SkipDir
+			}
 			rm.Dirs = append(rm.Dirs, rel)
 			return nil
 		}
@@ -72,6 +78,10 @@ func Build(root string) (*RepoMap, error) {
 		}
 		rm.Files = append(rm.Files, finfo)
 		rm.LangMap[finfo.Ext] = append(rm.LangMap[finfo.Ext], rel)
+		// 兜底上限：单仓扫描超过 maxScanFiles 就停，宁要残缺的地图也不要卡死启动。
+		if len(rm.Files) >= maxScanFiles {
+			return fs.SkipAll
+		}
 		return nil
 	})
 
@@ -135,6 +145,131 @@ func (rm *RepoMap) Render(maxFiles int) string {
 	}
 
 	return sb.String()
+}
+
+// maxScanFiles 单次扫描的文件数上限（兜底，防止在超大目录上卡住）。
+const maxScanFiles = 20000
+
+// skipDirNames 扫描时整体跳过的目录名（依赖/产物/工具缓存）。
+// 判断只看目录名，不看层级——这些名字在任何语言的项目里都不是「代码结构」。
+var skipDirNames = map[string]bool{
+	"node_modules": true, "vendor": true,
+	"dist": true, "build": true, "target": true, "out": true,
+	"__pycache__": true, ".venv": true, "venv": true,
+	"obj": true, "bin": true, "coverage": true,
+}
+
+// skipDir 该目录是否应整体跳过（隐藏目录 + 依赖/产物目录）。
+func skipDir(name string) bool {
+	if strings.HasPrefix(name, ".") {
+		return true
+	}
+	return skipDirNames[name]
+}
+
+// Summary 生成**紧凑**的仓库摘要（供系统提示 volatile 层注入，控制在 maxChars 内）。
+//
+// 与 Render 的区别：Render 是给人/模型细看的完整地图（可能上千行），
+// Summary 只回答「这是什么样的仓库」——语言分布、顶层目录、入口/清单文件，
+// 让模型在第一次调 repo_map / ls 之前就有坐标系。超出 maxChars 截断。
+func (rm *RepoMap) Summary(maxChars int) string {
+	if rm == nil || len(rm.Files) == 0 {
+		return ""
+	}
+	var sb strings.Builder
+	sb.WriteString("## 仓库地图摘要（" + rm.Root + "）\n")
+	sb.WriteString(fmt.Sprintf("文件 %d 个 / 目录 %d 个\n", len(rm.Files), len(rm.Dirs)))
+
+	// 语言分布：按文件数取前 4
+	type lc struct {
+		name string
+		n    int
+	}
+	counts := map[string]int{}
+	for _, f := range rm.Files {
+		name := f.Language
+		if name == "" {
+			name = "其他"
+		}
+		counts[name]++
+	}
+	langs := make([]lc, 0, len(counts))
+	for k, v := range counts {
+		langs = append(langs, lc{k, v})
+	}
+	sort.Slice(langs, func(i, j int) bool {
+		if langs[i].n != langs[j].n {
+			return langs[i].n > langs[j].n
+		}
+		return langs[i].name < langs[j].name
+	})
+	if len(langs) > 4 {
+		langs = langs[:4]
+	}
+	parts := make([]string, 0, len(langs))
+	for _, l := range langs {
+		parts = append(parts, fmt.Sprintf("%s ×%d", l.name, l.n))
+	}
+	sb.WriteString("语言: " + strings.Join(parts, " · ") + "\n")
+
+	// 顶层目录（按文件数降序取前 8）
+	top := map[string]int{}
+	for _, f := range rm.Files {
+		d := f.RelPath
+		if i := strings.IndexByte(d, filepath.Separator); i >= 0 {
+			top[d[:i]+"/"]++
+		}
+	}
+	type dc struct {
+		name string
+		n    int
+	}
+	dirs := make([]dc, 0, len(top))
+	for k, v := range top {
+		dirs = append(dirs, dc{k, v})
+	}
+	sort.Slice(dirs, func(i, j int) bool {
+		if dirs[i].n != dirs[j].n {
+			return dirs[i].n > dirs[j].n
+		}
+		return dirs[i].name < dirs[j].name
+	})
+	if len(dirs) > 8 {
+		dirs = dirs[:8]
+	}
+	if len(dirs) > 0 {
+		dp := make([]string, 0, len(dirs))
+		for _, d := range dirs {
+			dp = append(dp, fmt.Sprintf("%s(%d)", d.name, d.n))
+		}
+		sb.WriteString("顶层: " + strings.Join(dp, " ") + "\n")
+	}
+
+	// 入口 / 清单文件（存在才列）
+	have := map[string]bool{}
+	for _, f := range rm.Files {
+		have[f.RelPath] = true
+	}
+	var keys []string
+	for _, k := range []string{
+		"README.md", "AGENTS.md", "CLAUDE.md", "go.mod", "package.json",
+		"pyproject.toml", "Cargo.toml", "pom.xml", "Makefile", "docker-compose.yml",
+		"cmd/mizar/main.go",
+	} {
+		if have[k] {
+			keys = append(keys, k)
+		}
+	}
+	if len(keys) > 0 {
+		sb.WriteString("清单/入口: " + strings.Join(keys, " ") + "\n")
+	}
+	sb.WriteString("完整地图: repo_map 工具 或 /repomap；首次进入本项目时值得把要点写进项目技能（project-<名>）。\n")
+
+	out := sb.String()
+	if maxChars > 0 && len([]rune(out)) > maxChars {
+		out = string([]rune(out)[:maxChars]) + "…\n"
+	}
+	return out
 }
 
 // langFromExt 从扩展名推断编程语言。
