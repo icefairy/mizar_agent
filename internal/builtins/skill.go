@@ -54,6 +54,20 @@ func skillManage(skillsDir string) plugins.Tool {
 
 var skillNameRe = regexp.MustCompile(`^[a-z0-9-]+$`)
 
+// skillChangedHook 技能文件被写入/删除后触发（main.go 在技能库就绪后注入：重载 skm +
+// 重建技能提示段）。skill_manage / skill_manager 是模型最常用的写技能入口，
+// 不重载的话「刚建的技能 /skills 查不到、skill_search 搜不到」，要重启才生效。
+var skillChangedHook func(path string)
+
+// SetSkillChangedHook 注入技能文件变更回调（path 为被写入/删除的 SKILL.md 路径）。
+func SetSkillChangedHook(fn func(path string)) { skillChangedHook = fn }
+
+func notifySkillChanged(path string) {
+	if skillChangedHook != nil && path != "" {
+		skillChangedHook(path)
+	}
+}
+
 func validSkillName(name string) error {
 	if name == "" || len(name) > 64 {
 		return fmt.Errorf("技能名需 1-64 字符")
@@ -128,6 +142,7 @@ func skillWrite(skillsDir, op, name, description, content string) (string, error
 	if err := os.WriteFile(skillPath(skillsDir, name), []byte(md), 0o644); err != nil {
 		return "", err
 	}
+	notifySkillChanged(skillPath(skillsDir, name))
 	return fmt.Sprintf("%s 技能 %q -> %s", map[string]string{"create": "创建", "edit": "更新"}[op], name, skillPath(skillsDir, name)), nil
 }
 
@@ -156,6 +171,7 @@ func skillPatch(skillsDir, name, find, replace string) (string, error) {
 	if err := os.WriteFile(p, []byte(text), 0o644); err != nil {
 		return "", err
 	}
+	notifySkillChanged(p)
 	return fmt.Sprintf("已更新技能 %q", name), nil
 }
 
@@ -171,6 +187,7 @@ func skillDelete(skillsDir, name string) (string, error) {
 		return "", err
 	}
 	os.Remove(filepath.Dir(p)) // 目录空则删除，失败忽略
+	notifySkillChanged(p)
 	return fmt.Sprintf("已删除技能 %q", name), nil
 }
 

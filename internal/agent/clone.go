@@ -64,6 +64,11 @@ func (a *Agent) Clone() *Agent {
 		PolicyTelemetry: a.PolicyTelemetry,
 		PolicyMetrics:   a.PolicyMetrics,
 
+		// 技能/记忆提示段的共享盒子（母体与克隆共用同一份指针）：
+		// 否则母体重载技能后，已存在的会话克隆仍持旧串（见 shared_prompt.go）。
+		skillsBox: a.skillsBox,
+		memBox:    a.memBox,
+
 		// ---- 运行态：全新，不继承父实例 ----
 		Initial: nil,
 		// ConvID 由调用方（server.agentPool）在克隆后立即赋值；

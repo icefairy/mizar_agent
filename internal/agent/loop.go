@@ -112,6 +112,11 @@ type Agent struct {
 	System       string // 用户自定义个性化指令（注入 context 层）
 	Soul         string // SOUL.md 内容（identity 层，跨会话稳定）
 	SkillsPrompt string // 技能索引/正文（volatile 层，插件热加载时通过 ReloadTools 失效缓存）
+	// skillsBox / memBox 母体与克隆共享的提示段盒子（见 shared_prompt.go）。
+	// 非 nil 时 SkillsPrompt / MemoryPrompt 字段的写入会同步进盒子，
+	// 已存在的克隆实例立刻读到新值（否则克隆只是创建时的一份值拷贝）。
+	skillsBox *sharedText
+	memBox    *sharedText
 	// RepoMapPrompt 仓库地图摘要（volatile 层，见 repo_mapprompt.go）。
 	// 启动与 /cd 切换目录时由 RepoMapSummary 生成；空串表示不注入（非代码项目）。
 	RepoMapPrompt string
@@ -630,8 +635,8 @@ func (a *Agent) buildVolatileSection() string {
 		sb.WriteString(idx)
 	}
 	// 技能索引/正文（volatile：技能增删时通过 ReloadTools 失效缓存）
-	if a.SkillsPrompt != "" {
-		sb.WriteString(a.SkillsPrompt)
+	if sp := a.skillsPromptText(); sp != "" {
+		sb.WriteString(sp)
 	}
 	// 仓库地图摘要（volatile：启动/切换目录时自动生成，见 repo_mapprompt.go）
 	if rm := strings.TrimSpace(a.RepoMapPrompt); rm != "" {
@@ -751,6 +756,9 @@ func (a *Agent) ReloadTools() {
 // 不再改写 system 前缀。原来清空缓存会让整条 system+历史作废、命中率断崖。
 func (a *Agent) SetMemoryPrompt(p string) {
 	a.MemoryPrompt = p
+	if a.memBox != nil {
+		a.memBox.set(p)
+	}
 }
 
 // Run 执行任务。返回最终回复。
@@ -893,7 +901,7 @@ func (a *Agent) Run(task string) (reply string, err error) {
 			msgs = append(msgs, Message{Role: RoleUser, Kind: KindVolatile, Content: vol})
 		}
 	}
-	if mem := strings.TrimSpace(a.MemoryPrompt); mem != "" {
+	if mem := strings.TrimSpace(a.memoryPromptText()); mem != "" {
 		msgs = append(msgs, Message{Role: RoleUser, Kind: KindMemory, Content: mem})
 	}
 	// 子代理对话留档：Run 返回前把本次消息流交给调用方（delegate continue 用）。

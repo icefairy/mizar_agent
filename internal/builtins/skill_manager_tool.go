@@ -99,6 +99,7 @@ func (sm *SkillManager) create(name, category, body string) (string, error) {
 	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
 		return "", fmt.Errorf("skill_manager create file: %w", err)
 	}
+	notifySkillChanged(path)
 	msg := fmt.Sprintf("✓ 已创建技能 %q（%s）", name, path)
 	if category != "" {
 		msg = fmt.Sprintf("✓ 已创建技能 %q（分类 %s，%s）", name, category, path)
@@ -186,6 +187,7 @@ func (sm *SkillManager) edit(name, body string) (string, error) {
 	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
 		return "", fmt.Errorf("skill_manager edit file: %w", err)
 	}
+	notifySkillChanged(path)
 	if cat != "" {
 		return fmt.Sprintf("✓ 已更新技能 %q（分类 %s）", name, cat), nil
 	}
@@ -214,6 +216,7 @@ func (sm *SkillManager) patch(name, find, replace string) (string, error) {
 	if err := os.WriteFile(path, []byte(newData), 0o644); err != nil {
 		return "", fmt.Errorf("skill_manager patch write: %w", err)
 	}
+	notifySkillChanged(path)
 	return fmt.Sprintf("✓ 已修补技能 %q", name), nil
 }
 
@@ -231,6 +234,7 @@ func (sm *SkillManager) delete(name string) (string, error) {
 	if err := os.RemoveAll(dir); err != nil {
 		return "", fmt.Errorf("skill_manager delete: %w", err)
 	}
+	notifySkillChanged(path)
 	// 分类目录空了顺手清掉，避免留一堆空壳。
 	parent := filepath.Dir(dir)
 	if parent != sm.baseDir {

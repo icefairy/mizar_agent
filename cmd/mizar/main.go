@@ -1214,6 +1214,10 @@ func main() {
 		SetMouseFromConfig(scfg.Mouse)
 	}
 
+	// onSkillDirWrite 由下方技能库（skm）就绪后填充：往技能目录里写文件后重载技能库
+	// 并重建技能提示段。插件 fs_write（/market install）、skill_manage / skill_manager、
+	// write/edit 三条写入路径都经由它，否则新技能要重启才进索引（2026-12-30 审计）。
+	var onSkillDirWrite func(path string) string
 	// 宿主函数集
 	host := &engine.HostFuncs{
 		// Sleep：插件 sleep(ms) 原生休眠（time.Sleep，不开进程）。此前从未赋值，
@@ -1243,7 +1247,15 @@ func main() {
 		// 单次最多 4MB，大文件插件用循环分片读。
 		FSReadRange: engine.FSReadRangeFn,
 		// FSWrite：自动创建父目录（pluginFSWrite，见 pluginfshost.go）。
-		FSWrite: pluginFSWrite,
+		// 写入技能目录（~/.mizar/skills）后顺带重载技能库 —— /market install 走的就是
+		// 这条路（插件用 fs_write 落盘 SKILL.md），不重载的话「装完即用」是假的。
+		FSWrite: func(p, c string) error {
+			err := pluginFSWrite(p, c)
+			if err == nil && onSkillDirWrite != nil {
+				onSkillDirWrite(p)
+			}
+			return err
+		},
 		FSList: func(dir string) ([]string, error) {
 			es, e := os.ReadDir(dir)
 			if e != nil {
@@ -1605,6 +1617,10 @@ func main() {
 	// 正确的禁用点在下方的 skm.SetDisabledFromList（技能加载后、渲染前）。
 	// agent 实例先声明后赋值（builtins.All 的插件热重载回调需要引用它）
 	a := agent.New(client, pm)
+	// 技能/记忆提示段在母体与克隆之间共享（WebUI/网关每会话一个克隆）：
+	// 否则 /skills disable|enable、后台复盘、记忆写入之后，已存在的会话克隆
+	// 仍持旧串 —— 「禁用了技能老会话里还在」「新记的事实老会话看不到」。
+	a.EnableSharedPrompts()
 	// 出站会话头（x-session-id）：网关（璇玑）据此做账号亲和，同一会话的连续
 	// 请求才会打到同一上游实例——否则 codebuddy 十账号轮转下，前缀缓存按实例
 	// 隔离，命中率会在 99% ↔ 45% 之间锯齿，单次成本差 20 倍。
@@ -1628,8 +1644,19 @@ func main() {
 	// 插件自动热重载：write/edit 写入插件目录内的 .ts/.js 文件后触发。
 	// 解决“模型自己写插件 → 未重载就调用 → tool not found 错误循环”的自举断裂问题。
 	onPluginChanged := onPluginFileWritten(extAbs, pm, a)
+	// 技能目录同理：write/edit 改了 SKILL.md 后重载技能库（onSkillDirWrite 在下方技能库
+	// 就绪后赋值；此刻是 nil，首次调用时才有值——闭包捕获变量，不是快照）。
+	onFileChanged := func(path string) string {
+		if out := onPluginChanged(path); out != "" {
+			return out
+		}
+		if onSkillDirWrite != nil {
+			return onSkillDirWrite(path)
+		}
+		return ""
+	}
 	// 注册 pi 式内置工具（bash/grep/find/read/write/edit/ls/skill_manage + dsh 复刻）
-	for _, t := range builtins.All(skAbs, onPluginChanged) {
+	for _, t := range builtins.All(skAbs, onFileChanged) {
 		pm.RegisterBuiltin(t)
 	}
 	for _, t := range lsp.All() {
@@ -1722,7 +1749,34 @@ func main() {
 	if skPrompt != "" {
 		log.Printf("技能注入 %d 个 (%s)", len(skLoaded), skMode)
 	}
-	a.SkillsPrompt = skPrompt
+	a.SetSkillsPrompt(skPrompt)
+	// 技能目录写入后重载技能库（/market install 的 fs_write、skill_manage / skill_manager、
+	// write/edit 直接改 SKILL.md 三条写入路径都覆盖）——否则「装完即用」是假的：
+	// skm 只在启动/后台复盘//skills enable/learn 时才 LoadAll，新技能要重启才进索引。
+	reloadSkills := func() {
+		skm.LoadAll()
+		if disabled := stats.DisabledNames(); len(disabled) > 0 {
+			skm.SetDisabledFromList(disabled)
+		}
+		a.SetSkillsPrompt(renderSkillsPrompt(skm, cfgSkillMode(), skOpt))
+		a.ReloadTools()
+	}
+	onSkillDirWrite = func(path string) string {
+		if path == "" || skAbs == "" {
+			return ""
+		}
+		abs, err := filepath.Abs(path)
+		if err != nil {
+			abs = path
+		}
+		rel, rerr := filepath.Rel(skAbs, abs)
+		if rerr != nil || strings.HasPrefix(rel, "..") {
+			return "" // 不在技能目录内，不管
+		}
+		reloadSkills()
+		return "\n[技能库已重载] 检测到技能目录变更，已重新扫描并刷新技能索引"
+	}
+	builtins.SetSkillChangedHook(func(p string) { onSkillDirWrite(p) })
 	// 按本次任务再补一段相关技能（不破坏 system 前缀缓存：它作为消息插入）。
 	a.SkillRelevant = func(task string) string {
 		if cfg, err := config.Load(config.DefaultPath()); err == nil && !cfg.SkillInjectIsIndex() {
@@ -1856,7 +1910,7 @@ func main() {
 		if projMem != nil {
 			prompt += projMem.Render()
 		}
-		a.MemoryPrompt = prompt
+		a.SetMemoryPrompt(prompt)
 	}
 
 	// 会话全文搜索（H-1）：SQLite FTS5 增量索引，放在会话根目录（跨作用域共享）。
@@ -2033,7 +2087,7 @@ func main() {
 			// 否则新沉淀的项目技能要等下次启动才进系统提示（本该「下次聊到就恢复」
 			// 的语义就断了）。重载后重建技能提示段并失效提示缓存。
 			skm.LoadAll()
-			a.SkillsPrompt = renderSkillsPrompt(skm, cfgSkillMode(), skOpt)
+			a.SetSkillsPrompt(renderSkillsPrompt(skm, cfgSkillMode(), skOpt))
 			a.ReloadTools()
 			// 推 UI 轻提示（TUI 状态栏 toast / WebUI 通知）；仅在有写入时才走到这里。
 			// 带 convID：多会话并发时提示只落到触发复盘的那个会话。
@@ -2658,7 +2712,7 @@ func main() {
 				stats.SetDisabled(name, true)
 				skm.SetDisabledFromList(stats.DisabledNames())
 				builtins.SetDisabledSkills(stats.DisabledNames())
-				a.SkillsPrompt = renderSkillsPrompt(skm, cfgSkillMode(), skOpt)
+				a.SetSkillsPrompt(renderSkillsPrompt(skm, cfgSkillMode(), skOpt))
 				a.ReloadTools() // 让系统提示重建（技能索引段变化）
 				return fmt.Sprintf("✓ 已禁用技能 %s（不再注入系统提示，skill 工具也拒读；/skills enable %s 可恢复）", name, name), nil
 			case "enable", "on":
@@ -2670,7 +2724,7 @@ func main() {
 				skm.SetDisabledFromList(stats.DisabledNames())
 				builtins.SetDisabledSkills(stats.DisabledNames())
 				skm.LoadAll() // 重新加载磁盘技能（可能之前根本没加载到内存）
-				a.SkillsPrompt = renderSkillsPrompt(skm, cfgSkillMode(), skOpt)
+				a.SetSkillsPrompt(renderSkillsPrompt(skm, cfgSkillMode(), skOpt))
 				a.ReloadTools()
 				return fmt.Sprintf("✓ 已启用技能 %s", name), nil
 			default:
@@ -3430,7 +3484,7 @@ func main() {
 					return "", err
 				}
 				cfg.SkillInjectMode = v
-				a.SkillsPrompt = renderSkillsPrompt(skm, v, skOpt)
+				a.SetSkillsPrompt(renderSkillsPrompt(skm, v, skOpt))
 				a.ReloadTools()
 				return "技能注入模式已设为 " + v, nil
 			},

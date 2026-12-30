@@ -86,3 +86,31 @@ func TestSkillManageNotTouchPlugins(t *testing.T) {
 		t.Fatal("skill leaked outside skills dir")
 	}
 }
+
+// skill_manage / skill_manager 写技能后必须触发变更回调（main 接到「重载技能库」）。
+// 2026-12-30 审计：此前写盘后没人重载荷 skm → 新建的技能 /skills、skill_search 查不到。
+func TestSkillManageNotifiesChanged(t *testing.T) {
+	dir := t.TempDir()
+	var got []string
+	SetSkillChangedHook(func(p string) { got = append(got, p) })
+	defer SetSkillChangedHook(nil)
+
+	if _, err := skillManage(dir).Run(`{"operation":"create","name":"hook-test","description":"d","content":"BODYTEXT-ONE"}`); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if len(got) != 1 || !strings.Contains(got[0], "hook-test") {
+		t.Fatalf("create 后应回调一次（带 SKILL.md 路径），got %v", got)
+	}
+	if _, err := skillManage(dir).Run(`{"operation":"patch","name":"hook-test","find":"BODYTEXT-ONE","replace":"BODYTEXT-TWO"}`); err != nil {
+		t.Fatalf("patch: %v", err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("patch 后应再回调一次，got %v", got)
+	}
+	if _, err := skillManage(dir).Run(`{"operation":"delete","name":"hook-test"}`); err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+	if len(got) != 3 {
+		t.Fatalf("delete 后应再回调一次，got %v", got)
+	}
+}
