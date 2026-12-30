@@ -2508,7 +2508,11 @@ func (m *tuiModel) submitInput(s string) {
 	}
 	// 记入输入历史（含 / 斜杠命令与 ! 本地命令），供 ↑ 键调回重发
 	m.recordInput(s)
-	// "!" 前缀：本地命令经平台默认 shell 直接执行（不经模型），命令与输出都纳入对话历史。
+	// "!" 前缀：本地命令经平台默认 shell 直接执行（不经模型）。
+	// 命令与输出**只展示、不进对话历史**（不写 agent.Initial、不落盘会话）——
+	// 与 /repomap 这类内部命令同一口径：这是人自己敲的终端操作，不是对话内容，
+	// 进了上下文只会白烧 token 并让模型误以为「用户说过这些」。要给模型看，
+	// 用 bash 工具或把结论贴进消息里。
 	if strings.HasPrefix(s, "!") {
 		cmd := strings.TrimSpace(strings.TrimPrefix(s, "!"))
 		if cmd == "" {
@@ -2518,24 +2522,13 @@ func (m *tuiModel) submitInput(s string) {
 		}
 		m.addChatLine(chatLine{role: "user", content: "!" + cmd, ts: time.Now()})
 		m.renderAllDirect()
-		go func() {
-			out, err := runUserBash(cmd)
-			out = strings.TrimRight(out, "\n")
-			echo := buildBashEchoContent(cmd, out, err)
+		go runLocalBash(cmd, func(echo string) {
 			m.app.QueueUpdateDraw(func() {
 				// cmd 角色保留原始换行，不按 markdown 重排
 				m.addChatLine(chatLine{role: "cmd", content: echo, ts: time.Now()})
-				// 命令与输出都写入内存历史，下一轮模型能延续上下文
-				m.agent.Initial = append(m.agent.Initial, agent.Message{Role: agent.RoleUser, Content: "!" + cmd})
-				m.agent.Initial = append(m.agent.Initial, agent.Message{Role: agent.RoleAssistant, Content: echo})
-				// 落盘，保证会话重启后仍可续接
-				if m.store != nil && m.curSessionID() != "" {
-					m.store.Append(m.curSessionID(), agent.Message{Role: agent.RoleUser, Content: "!" + cmd})
-					m.store.Append(m.curSessionID(), agent.Message{Role: agent.RoleAssistant, Content: echo})
-				}
 				m.renderAllDirect()
 			})
-		}()
+		})
 		return
 	}
 	// 若当前有 ask_user_question 等待回答，将输入作为答案（优先于正常任务流）。

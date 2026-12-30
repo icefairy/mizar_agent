@@ -389,7 +389,7 @@ func onPluginFileWritten(pluginDir string, pm *plugins.Manager, a *agent.Agent) 
 
 // runUserBash 用平台默认 shell（internal/shell：Unix=bash/sh，Windows=PowerShell/cmd）
 // 执行用户以 ! 前缀输入的命令，返回合并后的 stdout+stderr。
-// 超时由 context 控制（30s）。输出按原样返回（不裁剪），由调用方决定展示与历史入账。
+// 超时由 context 控制（30s）。输出按原样返回（不裁剪），由调用方决定怎么展示。
 func runUserBash(cmd string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -404,11 +404,21 @@ func runUserBash(cmd string) (string, error) {
 	return shell.CleanOutput(buf.String()), err
 }
 
-// "!" 本地命令输出在「显示 + 进历史」两侧共用的上限。
+// runLocalBash 执行 "!cmd" 本地命令，把裁剪后的回显交给 emit（同步调用一次）。
 //
-// 一条 `!git log` 的输出可达数十 KB —— 原样写进会话历史后，下一轮请求的
-// 估算量会瞬间越过上下文窗口（状态栏直接显示 >100%），连正常对话都发不出去。
-// 超过上限时只保留头部，完整输出落盘到临时文件，历史里留一行路径提示。
+// 只负责「跑 + 回显」，**完全不碰对话历史**：命令与输出既不进 agent.Initial 也不落盘
+// 会话——那是人自己敲的终端操作，不是对话内容；模型要看命令结果，由它自己调 bash 工具，
+// 或用户把结论贴进消息。TUI / 经典 REPL 共用这一个实现，避免两边口径再分叉。
+func runLocalBash(cmd string, emit func(echo string)) {
+	out, err := runUserBash(cmd)
+	out = strings.TrimRight(out, "\n")
+	emit(buildBashEchoContent(cmd, out, err))
+}
+
+// "!" 本地命令的输出上限（只用于展示，不进对话历史）。
+//
+// 一条 `!git log` 的输出可达数十 KB —— 原样刷进终端/TUI 会把屏幕淹没，也拖慢渲染。
+// 超过上限时只保留头部，完整输出落盘到临时文件，末尾留一行路径提示。
 const (
 	bashHistoryMaxLines = 50
 	bashHistoryMaxBytes = 8 * 1024
@@ -460,11 +470,13 @@ func clipBashOutput(full string) (head string, totalLines, totalBytes int, trunc
 	return sb.String(), totalLines, totalBytes, true
 }
 
-// buildBashEchoContent 生成 bash 命令执行结果的 assistant 回显文本，
-// 用于纳入对话历史（以及终端/TUI 展示），让模型在后续轮次能看到命令输出。
+// buildBashEchoContent 生成 bash 命令执行结果的回显文本，用于终端/TUI 展示。
+//
+// 注意：回显**不再进对话历史**（曾经以 user/assistant 消息入账，现在只展示）——
+// 模型要看命令结果，由它自己调 bash 工具，或由用户把结论贴进消息里。
 //
 // 超长输出会被裁剪，完整内容落盘到临时文件（走 builtins.DumpLargeOutput，
-// 与 bash 工具同一套逻辑）—— 直接原样入账会把上下文窗口挤爆。
+// 与 bash 工具同一套逻辑）—— 直接原样刷屏会把几十行推上去没人看得清。
 func buildBashEchoContent(cmd, output string, err error) string {
 	head, totalLines, totalBytes, truncated := clipBashOutput(output)
 	var sb strings.Builder

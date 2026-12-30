@@ -37,7 +37,7 @@ func banner() string {
   ◆ 发送时机：执行中直接发消息=插嘴(注入当前任务) ｜ /queue 消息=排队(本轮结束后自动发送)
   ◆ 强制重绘：Ctrl+L（屏幕出现残留文字时一键清干净；也可输入 /redraw）
   ◆ 复制粘贴：鼠标直接拖选即复制 ｜ Alt+C 拷贝模式(↑↓ 选区→y 复制) ｜ Alt+L 复制最近回复 ｜ 输入框 Ctrl+Q 复制
-  ◆ 本地命令：!开头直接执行（交给平台默认 shell：Unix=bash，Windows=PowerShell/cmd），命令与输出纳入对话历史
+  ◆ 本地命令：!开头直接执行（交给平台默认 shell：Unix=bash，Windows=PowerShell/cmd），输出只展示、不进对话历史
   ◆ 命令行模式：Enter 发送 ｜ 多行粘贴自动合并 ｜ /send 手动提交
 %s`, version, scrollHint())
 	if startupHint != "" {
@@ -189,8 +189,8 @@ func interactive(a *agent.Agent, st *session.Store, sessionID *string) {
 		rl.AppendHistory(trimmed)
 
 		// "!" 前缀：作为本地命令经平台默认 shell 直接执行（不经模型）。
-		// 命令与输出都纳入对话历史（user 消息 + assistant 回显），让模型在后续轮次
-		// 看到这次操作的上下文，可以基于结果继续推理或解释。
+		// 命令与输出**只展示、不进对话历史**（不写 agent.Initial、不落盘会话）——
+		// 与斜杠命令同一口径：这是人自己敲的终端操作，不是对话内容。
 		if strings.HasPrefix(trimmed, "!") {
 			cmd := strings.TrimSpace(strings.TrimPrefix(trimmed, "!"))
 			fmt.Printf("$ %s\n", cmd)
@@ -198,20 +198,12 @@ func interactive(a *agent.Agent, st *session.Store, sessionID *string) {
 				fmt.Println("(! 前面为空，用法: !ls -la)")
 				continue
 			}
-			out, err := runUserBash(cmd)
-			out = strings.TrimRight(out, "\n")
-			// 同一份回显既用于终端显示也写进历史：超长输出在这里被裁剪，
-			// 完整内容落盘（否则一条 `!git log` 就能把上下文窗口挤爆）。
-			echo := buildBashEchoContent(cmd, out, err)
-			// 首行是上面已经打印过的 "$ cmd"，显示时跳过避免重复
-			if _, body, ok := strings.Cut(echo, "\n"); ok && body != "" {
-				fmt.Println(body)
-			}
-			// 落盘 + 内存历史：user=bash 命令，assistant=命令输出（带非零退出标记）
-			st.Append(*sessionID, agent.Message{Role: agent.RoleUser, Content: "!" + cmd})
-			st.Append(*sessionID, agent.Message{Role: agent.RoleAssistant, Content: echo})
-			a.Initial = append(a.Initial, agent.Message{Role: agent.RoleUser, Content: "!" + cmd})
-			a.Initial = append(a.Initial, agent.Message{Role: agent.RoleAssistant, Content: echo})
+			runLocalBash(cmd, func(echo string) {
+				// 首行是上面已经打印过的 "$ cmd"，显示时跳过避免重复
+				if _, body, ok := strings.Cut(echo, "\n"); ok && body != "" {
+					fmt.Println(body)
+				}
+			})
 			continue
 		}
 

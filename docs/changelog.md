@@ -1,3 +1,33 @@
+## [未发布] — 2026-12-30 内部命令输出不进上下文 · 仓库地图精简（简介 + 顶层目录统计）
+
+### 🐞 修复
+
+- **内部命令的输出不再进 LLM 上下文**：
+  - WebUI 走 `/web/api/chat|run` 时，斜杠命令（`/repomap`、`/help`、`/model`…）的
+    命令与输出曾被存成 `user`+`assistant` **正文**，下一轮 `conversationInitial`
+    原样喂给模型（白烧 token，还让模型以为「用户说过这些」）。现在改存
+    `Role=system, Kind=cmd`（`Server.appendCmdTimeline`）：时间线照常展示
+    （刷新/切会话可回看），`conversationInitial` 只取 `text`/`tool`，`cmd` 被跳过；
+    `/compact` 与溢出裁剪回写历史时一并保留 `cmd` 行（同 `notice` 处理）。
+  - **`!` 本地命令（设计变更）**：命令与输出同样**只展示、不进对话历史**——
+    TUI 不再写 `agent.Initial` 与会话文件，经典 REPL 不再落盘；两处统一走
+    `runLocalBash(cmd, emit)`。模型要看命令结果由它自己调 `bash` 工具。
+    （TUI/经典 REPL 的斜杠命令本来就只打印不入账；IM 网关同理。）
+
+### ✨ 新特性
+
+- **仓库地图带「一句话简介」**（`internal/repo/repo_desc.go`）：从顶层 README 首段提取
+  「这个项目是干啥的」（跳过标题/徽章/HTML/表格/代码块，优先「X 是一个……」句式，
+  去 markdown 修饰并截到 100 字），`Render` / `Summary` / `RenderQuery` 三处都输出
+  `简介: …` 一行；没有 README 则留空，不瞎猜。
+
+### ♻️ 重构
+
+- **`/repomap` 结构视图不再逐个列文件**：改为「顶层目录统计（文件数降序 + 一级子目录数，
+  `./` 表示根目录直接文件）」+「重要文件（README/Makefile/go.mod 等清单 +
+  `cmd/*/main.go`、`main.*`、`src/main.*` 入口）」，末尾提示用带 query 的地图看单文件/符号。
+  `maxFiles` 语义随之改为「顶层目录列出上限」（`/repomap` 与 `repo_map` 默认 20）。
+
 ## [未发布] — 2026-12-30 repo_map 符号级地图：query 相关度 + token 预算 + 符号缓存
 
 ### ✨ 新特性
