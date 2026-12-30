@@ -22,10 +22,20 @@ import (
 //
 // 参照 Hermes gateway 的做法（gateway/run.py 的 _agent_cache：
 // OrderedDict[session_key] -> AIAgent，按会话缓存 + LRU 上限）。
+// maxPoolConvs 池里最多保留多少个会话 Agent 实例。
+//
+// 为什么需要上限：/web/api/run|abort|steer 等入口只校验 convID 非空，传任意
+// 不存在的 id 都会 Clone() 一个 Agent 并常驻 byConv（每个还带着会话历史），
+// 而只有 DELETE 会话才 drop —— 一个脚本循环发随机 id 就能让内存只涨不落。
+// 与文件头注释里提的 Hermes _agent_cache 对齐：按会话缓存 + LRU 上限。
+const maxPoolConvs = 64
+
 type agentPool struct {
 	template *agent.Agent // 组装好的主实例，作为克隆模板兼「默认会话」实例
 	mu       sync.Mutex
 	byConv   map[string]*agent.Agent
+	// order 最近使用顺序：末尾 = 刚用过，头部 = 最久未用（淘汰候选）。
+	order []string
 }
 
 func newAgentPool(template *agent.Agent) *agentPool {
@@ -44,8 +54,10 @@ func (p *agentPool) forConv(convID string) *agent.Agent {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if a, ok := p.byConv[convID]; ok {
+		p.touchLocked(convID)
 		return a
 	}
+	p.evictLocked()
 	a := p.template.Clone()
 	agent.WorkDirs().RegisterAgent(a)
 	// 行为指标来源标注（分层看数据用：WebUI 与 CLI 的步数分布不该混在一张表里）
@@ -58,7 +70,44 @@ func (p *agentPool) forConv(convID string) *agent.Agent {
 	// 跨轮恒定，网关据此把同一窗口的请求钉到同一上游实例。
 	a.SessionUUID = convID
 	p.byConv[convID] = a
+	p.order = append(p.order, convID)
 	return a
+}
+
+// touchLocked 把会话标记为「最近使用」（移到 order 末尾）。调用方须持锁。
+func (p *agentPool) touchLocked(convID string) {
+	for i, id := range p.order {
+		if id == convID {
+			p.order = append(append(p.order[:i], p.order[i+1:]...), convID)
+			return
+		}
+	}
+	p.order = append(p.order, convID)
+}
+
+// evictLocked 池子满时按 LRU 淘汰，但**正在跑的那一轮不能淘汰**（淘汰后下一次
+// 取实例会 Clone 一个新的，跑着的那轮状态就丢了）——在跑的会话轮回到队尾继续等。
+// 调用方须持锁。
+func (p *agentPool) evictLocked() {
+	for tries := 0; len(p.byConv) >= maxPoolConvs && tries < len(p.order); tries++ {
+		if len(p.order) == 0 {
+			return
+		}
+		oldest := p.order[0]
+		p.order = p.order[1:]
+		a, ok := p.byConv[oldest]
+		if !ok {
+			continue
+		}
+		if a != nil && a.Running() {
+			p.order = append(p.order, oldest)
+			continue
+		}
+		delete(p.byConv, oldest)
+		if a != nil {
+			agent.WorkDirs().UnregisterAgent(a)
+		}
+	}
 }
 
 // peek 取已存在的实例，不创建（用于查询 Running/Aborted 等）。
@@ -82,6 +131,12 @@ func (p *agentPool) drop(convID string) {
 	p.mu.Lock()
 	a := p.byConv[convID]
 	delete(p.byConv, convID)
+	for i, id := range p.order { // 从 LRU 队列里一并摘掉，避免队列只增不减
+		if id == convID {
+			p.order = append(p.order[:i], p.order[i+1:]...)
+			break
+		}
+	}
 	p.mu.Unlock()
 	// 会话删除时注销实例，避免 /cd 的同步集合长期累积失效指针
 	if a != nil {
