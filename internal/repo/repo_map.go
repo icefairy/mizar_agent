@@ -99,61 +99,173 @@ func Build(root string) (*RepoMap, error) {
 	return rm, err
 }
 
-// Render 生成可读的仓库地图文本。
-func (rm *RepoMap) Render(maxFiles int) string {
+// Render 生成可读的仓库地图：**顶层目录统计 + 重要文件清单**，不逐个列文件。
+//
+// 为什么不列文件：几百上千个文件名对「我该读哪个文件」几乎没帮助，反而把重点
+// （目录骨架、README/Makefile 这类入口）淹掉。要文件级/符号级细节就用 RenderQuery
+// 按相关度定位。maxDirs 为顶层目录的列出上限（<=0 取默认 20）。
+func (rm *RepoMap) Render(maxDirs int) string {
+	if rm == nil {
+		return ""
+	}
+	if maxDirs <= 0 {
+		maxDirs = 20
+	}
 	var sb strings.Builder
 	sb.WriteString(fmt.Sprintf("## Repo Map (%s)\n\n", rm.Root))
 	if rm.Desc != "" {
 		sb.WriteString("简介: " + rm.Desc + "\n\n")
 	}
-	sb.WriteString(fmt.Sprintf("目录: %d 个\n", len(rm.Dirs)))
-	sb.WriteString(fmt.Sprintf("文件: %d 个\n\n", len(rm.Files)))
+	sb.WriteString(fmt.Sprintf("目录 %d 个 / 文件 %d 个\n\n", len(rm.Dirs), len(rm.Files)))
 
-	// 按目录分组展示
-	dirFiles := make(map[string][]FileInfo)
-	for _, f := range rm.Files {
-		dir := filepath.Dir(f.RelPath)
-		dirFiles[dir] = append(dirFiles[dir], f)
-	}
-
-	dirs := make([]string, 0, len(dirFiles))
-	for d := range dirFiles {
-		dirs = append(dirs, d)
-	}
-	sort.Strings(dirs)
-
-	totalShown := 0
-	for _, dir := range dirs {
-		if totalShown >= maxFiles {
+	stats := rm.topDirStats()
+	sb.WriteString("### 顶层目录（按文件数）\n")
+	shown := 0
+	for _, d := range stats {
+		if shown >= maxDirs {
 			break
 		}
-		files := dirFiles[dir]
-		sb.WriteString(fmt.Sprintf("### %s/\n", dir))
-		for i, f := range files {
-			if totalShown >= maxFiles {
-				remaining := len(files) - i
-				if remaining > 0 {
-					sb.WriteString(fmt.Sprintf("  ... (%d more files)\n", remaining))
-				}
-				break
-			}
-			size := fmt.Sprintf("%d bytes", f.Size)
-			if f.Size > 1024*1024 {
-				size = fmt.Sprintf("%.1f MB", float64(f.Size)/1024/1024)
-			} else if f.Size > 1024 {
-				size = fmt.Sprintf("%d KB", f.Size/1024)
-			}
-			sb.WriteString(fmt.Sprintf("  - %s (%s)\n", f.RelPath, size))
-			totalShown++
+		line := fmt.Sprintf("  %-26s %5d 文件", d.Name, d.Files)
+		if d.Subs > 0 {
+			line += fmt.Sprintf("（一级子目录 %d 个）", d.Subs)
 		}
-		sb.WriteString("\n")
+		sb.WriteString(line + "\n")
+		shown++
+	}
+	if len(stats) > shown {
+		rest := 0
+		for _, d := range stats[shown:] {
+			rest += d.Files
+		}
+		sb.WriteString(fmt.Sprintf("  … 另有 %d 个顶层目录 / %d 文件（maxFiles 或 /repomap <n> 可多列）\n",
+			len(stats)-shown, rest))
 	}
 
-	if totalShown >= maxFiles {
-		sb.WriteString(fmt.Sprintf("... (%d total files shown %d/%d)\n", len(rm.Files), totalShown, len(rm.Files)))
+	if imp := rm.importantFiles(); len(imp) > 0 {
+		sb.WriteString("\n### 重要文件\n")
+		for _, f := range imp {
+			sb.WriteString(fmt.Sprintf("  - %s (%s)\n", f.RelPath, humanSize(f.Size)))
+		}
 	}
-
+	sb.WriteString("\n单个文件/符号: repo_map 带 query（或 /repomap -- <关键词>）。\n")
 	return sb.String()
+}
+
+// dirStat 一个顶层目录的统计（Name 为 "./" 时表示根目录下的直接文件）。
+type dirStat struct {
+	Name  string
+	Files int
+	Subs  int // 一级子目录个数
+}
+
+// topDirStats 统计顶层目录：文件数降序、同数按名升序。
+func (rm *RepoMap) topDirStats() []dirStat {
+	files := map[string]int{}
+	subs := map[string]int{}
+	for _, f := range rm.Files {
+		files[topName(f.RelPath)]++
+	}
+	for _, d := range rm.Dirs {
+		i := strings.IndexByte(d, filepath.Separator)
+		if i < 0 {
+			continue // 顶层目录自身，不算「一级子目录」
+		}
+		if strings.IndexByte(d[i+1:], filepath.Separator) >= 0 {
+			continue // 更深层
+		}
+		subs[d[:i]+"/"]++
+	}
+	seen := map[string]bool{}
+	out := make([]dirStat, 0, len(files))
+	for name, n := range files {
+		seen[name] = true
+		out = append(out, dirStat{Name: name, Files: n, Subs: subs[name]})
+	}
+	for name, s := range subs {
+		if !seen[name] {
+			out = append(out, dirStat{Name: name, Subs: s})
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Files != out[j].Files {
+			return out[i].Files > out[j].Files
+		}
+		return out[i].Name < out[j].Name
+	})
+	return out
+}
+
+// topName RelPath 所属的顶层目录名；根目录下的直接文件记为 "./"。
+func topName(rel string) string {
+	if i := strings.IndexByte(rel, filepath.Separator); i >= 0 {
+		return rel[:i] + "/"
+	}
+	return "./"
+}
+
+// manifestNames 顶层清单/入口文件候选（存在才列）。
+var manifestNames = []string{
+	"README.md", "README_zh.md", "README.rst", "AGENTS.md", "CLAUDE.md",
+	"go.mod", "package.json", "pyproject.toml", "requirements.txt",
+	"Cargo.toml", "pom.xml", "build.gradle", "Makefile", "justfile",
+	"Taskfile.yml", "Dockerfile", "docker-compose.yml", "docker-compose.yaml",
+}
+
+// importantFiles 值得一眼看到的文件：顶层清单 + 入口（cmd/*/main.go、main.*、src/main.*）。
+func (rm *RepoMap) importantFiles() []FileInfo {
+	byPath := make(map[string]FileInfo, len(rm.Files))
+	for _, f := range rm.Files {
+		byPath[f.RelPath] = f
+	}
+	out := make([]FileInfo, 0, len(manifestNames)+4)
+	seen := map[string]bool{}
+	for _, n := range manifestNames {
+		if f, ok := byPath[n]; ok {
+			out = append(out, f)
+			seen[n] = true
+		}
+	}
+	entries := 0
+	for _, f := range rm.Files {
+		if entries >= 4 || seen[f.RelPath] || !isEntryFile(f.RelPath) {
+			continue
+		}
+		out = append(out, f)
+		entries++
+	}
+	return out
+}
+
+// isEntryFile 是否是程序入口（顶层 / cmd/<x>/ / src/ 下的 main.* 或 index.*）。
+func isEntryFile(rel string) bool {
+	rel = filepath.ToSlash(rel)
+	base := filepath.Base(rel)
+	isMain := base == "main.go" || base == "main.py" || base == "main.rs" ||
+		base == "main.ts" || base == "main.js" || base == "index.ts" || base == "index.js"
+	if !isMain {
+		return false
+	}
+	switch strings.Count(rel, "/") {
+	case 0:
+		return true
+	case 2:
+		return strings.HasPrefix(rel, "cmd/")
+	case 1:
+		return strings.HasPrefix(rel, "src/")
+	}
+	return false
+}
+
+// humanSize 人类可读的文件大小。
+func humanSize(n int64) string {
+	switch {
+	case n >= 1024*1024:
+		return fmt.Sprintf("%.1f MB", float64(n)/1024/1024)
+	case n >= 1024:
+		return fmt.Sprintf("%d KB", n/1024)
+	default:
+		return fmt.Sprintf("%d bytes", n)
+	}
 }
 
 // maxScanFiles 单次扫描的文件数上限（兜底，防止在超大目录上卡住）。
@@ -258,21 +370,11 @@ func (rm *RepoMap) Summary(maxChars int) string {
 	}
 
 	// 入口 / 清单文件（存在才列）
-	have := map[string]bool{}
-	for _, f := range rm.Files {
-		have[f.RelPath] = true
-	}
-	var keys []string
-	for _, k := range []string{
-		"README.md", "AGENTS.md", "CLAUDE.md", "go.mod", "package.json",
-		"pyproject.toml", "Cargo.toml", "pom.xml", "Makefile", "docker-compose.yml",
-		"cmd/mizar/main.go",
-	} {
-		if have[k] {
-			keys = append(keys, k)
+	if imp := rm.importantFiles(); len(imp) > 0 {
+		keys := make([]string, 0, len(imp))
+		for _, f := range imp {
+			keys = append(keys, f.RelPath)
 		}
-	}
-	if len(keys) > 0 {
 		sb.WriteString("清单/入口: " + strings.Join(keys, " ") + "\n")
 	}
 	sb.WriteString("完整地图: repo_map 工具 或 /repomap；首次进入本项目时值得把要点写进项目技能（project-<名>）。\n")

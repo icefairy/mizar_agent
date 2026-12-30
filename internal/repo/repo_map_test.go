@@ -102,8 +102,9 @@ func TestRender_Basic(t *testing.T) {
 
 func TestRender_MaxFiles(t *testing.T) {
 	dir := t.TempDir()
+	// 10 个顶层目录 + 其下文件：Render 只列顶层目录统计，maxDirs 控制列出上限
 	for i := 0; i < 10; i++ {
-		writeFile(t, dir, filepath.Join("dir", string(rune('a'+i))+".go"), "")
+		writeFile(t, dir, filepath.Join("d"+string(rune('a'+i)), "a.go"), "")
 	}
 
 	rm, err := Build(dir)
@@ -111,18 +112,41 @@ func TestRender_MaxFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	output := rm.Render(3)
-	if !strings.Contains(output, "total files shown") {
+	if !strings.Contains(output, "另有 7 个顶层目录") {
 		t.Fatalf("expected truncation message, got:\n%s", output)
+	}
+}
+
+// TestRender_NoPerFileListing 不逐个列文件，只给顶层目录统计 + 重要文件。
+func TestRender_TopDirsAndImportantFiles(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, "README.md", "# demo")
+	writeFile(t, dir, "Makefile", "all:\n")
+	for i := 0; i < 3; i++ {
+		writeFile(t, dir, filepath.Join("pkg", "sub", "f"+string(rune('a'+i))+".go"), "")
+	}
+	writeFile(t, dir, "cmd/app/main.go", "package main")
+
+	rm, err := Build(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := rm.Render(20)
+	if strings.Contains(out, "sub/fa.go") || strings.Contains(out, "sub/fb.go") {
+		t.Fatalf("不应逐个列文件:\n%s", out)
+	}
+	for _, want := range []string{"顶层目录", "pkg/", "3 文件", "一级子目录", "重要文件", "README.md", "Makefile"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("输出缺 %q:\n%s", want, out)
+		}
 	}
 }
 
 func TestRender_SizeFormatting(t *testing.T) {
 	dir := t.TempDir()
-	// 创建一个大于 1KB 的文件
-	bigContent := strings.Repeat("x", 2048)
-	writeFile(t, dir, "big.dat", bigContent)
-	// 创建一个小文件
-	writeFile(t, dir, "small.txt", "hi")
+	// 重要文件里的大小要人可读（KB/MB）
+	writeFile(t, dir, "Makefile", strings.Repeat("x", 2048))
+	writeFile(t, dir, "a.go", "package a")
 
 	rm, err := Build(dir)
 	if err != nil {

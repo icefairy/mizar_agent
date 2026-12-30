@@ -8,10 +8,10 @@ package main
 //
 // 用法：
 //
-//	/repomap                    # 当前目录，最多 120 个文件
+//	/repomap                    # 当前目录，列最多 20 个顶层目录
 //	/repomap <dir>              # 指定目录
-//	/repomap <dir> <maxFiles>   # 指定目录与上限
-//	/repomap <maxFiles>         # 只给数字 = 当前目录 + 上限
+//	/repomap <dir> <maxDirs>    # 指定目录与顶层目录上限
+//	/repomap <maxDirs>          # 只给数字 = 当前目录 + 上限
 
 import (
 	"fmt"
@@ -29,7 +29,7 @@ import (
 func newRepoMapCommand() agent.Command {
 	return agent.Command{
 		Name: "repomap",
-		Description: "查看仓库地图：/repomap ｜ /repomap <dir> ｜ /repomap <dir> <maxFiles> ｜ " +
+		Description: "查看仓库地图（顶层目录统计 + 重要文件）：/repomap ｜ /repomap <dir> ｜ /repomap <dir> <maxDirs> ｜ " +
 			"/repomap [dir] -- <query>（符号级相关度地图，按 token 预算截断）",
 		Timeout: 60 * time.Second,
 		Run: func(args string) (string, error) {
@@ -42,12 +42,12 @@ func newRepoMapCommand() agent.Command {
 //
 // 参数语法：
 //
-//	/repomap                      当前目录 + 结构视图（120 个文件）
-//	/repomap <dir> [maxFiles]     指定目录
+//	/repomap                      当前目录 + 结构视图（最多 20 个顶层目录）
+//	/repomap <dir> [maxDirs]      指定目录 / 顶层目录上限
 //	/repomap [dir] -- <query>     符号级相关度地图（token 预算 = repo 默认 1500）
 func runRepoMap(base, args string) (string, error) {
 	dir := "."
-	maxFiles := 120
+	maxFiles := 20
 	query := ""
 	if i := strings.Index(args, "--"); i >= 0 {
 		query = strings.TrimSpace(args[i+2:])

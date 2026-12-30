@@ -17,29 +17,28 @@ func TestRepoMapCommand_Default(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out, "Repo Map") || !strings.Contains(out, "a.go") {
+	if !strings.Contains(out, "Repo Map") || !strings.Contains(out, "顶层目录") {
 		t.Fatalf("unexpected output:\n%s", out)
 	}
 }
 
-// TestRepoMapCommand_DirAndMax 显式目录 + 文件上限。
+// TestRepoMapCommand_DirAndMax 显式目录 + 顶层目录上限。
 func TestRepoMapCommand_DirAndMax(t *testing.T) {
 	dir := t.TempDir()
-	sub := filepath.Join(dir, "sub")
-	if err := os.MkdirAll(sub, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	for _, n := range []string{"a.go", "b.go", "c.go", "d.go"} {
-		if err := os.WriteFile(filepath.Join(sub, n), []byte("package s"), 0o644); err != nil {
+	for _, d := range []string{"sub", "sub2", "sub3"} {
+		if err := os.MkdirAll(filepath.Join(dir, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, d, "a.go"), []byte("package s"), 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
-	out, err := runRepoMap(dir, "sub 2")
+	out, err := runRepoMap(dir, ". 1")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out, "total files shown") {
-		t.Fatalf("expected truncation with maxFiles=2:\n%s", out)
+	if !strings.Contains(out, "另有 2 个顶层目录") {
+		t.Fatalf("expected truncation with maxDirs=1:\n%s", out)
 	}
 }
 
