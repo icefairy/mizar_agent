@@ -179,6 +179,15 @@ POSIX 路径拼接，自动处理分隔符。变参。
 用于「插件收到外部消息，必须让用户知道」这类事（与 status_bar 的常驻段互补）。
 **不要**用它把外部内容塞进模型上下文——提示只是提醒，内容仍要用户主动查看。
 示例: notify_user("📨 A2A 消息 1a2b3c4d 来自 alice → /a2a read 1a2b3c4d")`},
+	{Name: "ai_input", Brief: "把一段文本喂进 AI 输入（等于用户自己发这句话）", Full: `ai_input(text, mode) -> bool
+把一段外部文本当作「用户输入」交给当前运行模式的 AI（TUI / WebUI / IM 网关都会接）：
+  mode = "steer"（默认，插话）：AI 正在跑 → 直接 Steer 进当前循环（下一次 LLM 调用前注入）；
+                                 空闲 → 起一轮新任务。
+  mode = "queue"（排队）：本轮结束后再发（不打断正在进行的任务）。
+返回是否真的有接收端接了（false = 当前模式没有 AI 输入可投，如 headless 模式）。
+⚠ 这是**把外部内容塞进模型上下文**的入口：只在可信来源（如认证过的内网 A2A 伙伴、
+   自己写的定时任务）上用，别拿它转发未鉴权的公网消息。
+示例: ai_input("【A2A】来自 alice：帮我 review PR", "steer")`},
 	{Name: "status_bar", Brief: "写状态栏命名段（如 peer 3 msg 2）", Full: `status_bar(key, text) -> bool
 在状态栏写一个「命名段」：TUI 第一行（项目行）末尾 + WebUI 状态栏都会显示。
 key 是段的标识（同名覆盖），text 为空串 = 删除该段。返回是否真的变了（变了才重绘）。

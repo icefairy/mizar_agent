@@ -108,6 +108,59 @@ func emitUINoticeFor(convID, text string) {
 	}
 }
 
+// ---------------------------------------------------------------------------
+// AI 输入投递（插件宿主函数 ai_input(text, mode) 的落点）
+//
+// 与 uiNotices 同一套扇出：各运行模式（TUI / WebUI / IM 网关）启动时各自注册一个
+// 接收端，插件（如 a2a 自动模式）把外部文本投进来，效果 = 用户自己把这句话打进
+// 输入框并回车（TUI 里就是 submitInput 那套语义：在跑就 Steer，空闲就起新任务）。
+//
+// 为什么要扇出而不是直接改某个全局：mizar 有 TUI / -serve(WebUI) / IM 网关三种
+// 运行模式，同一份插件在三者里都会跑，但「输入」落在哪、怎么投只有各模式自己知道。
+// ---------------------------------------------------------------------------
+var aiInputSinks struct {
+	mu  sync.Mutex
+	fns []func(text, mode string) bool
+}
+
+// registerAIInput 注册一个 AI 输入接收端（各运行模式启动时调用）。
+func registerAIInput(fn func(text, mode string) bool) {
+	if fn == nil {
+		return
+	}
+	aiInputSinks.mu.Lock()
+	aiInputSinks.fns = append(aiInputSinks.fns, fn)
+	aiInputSinks.mu.Unlock()
+}
+
+// normalizeInputMode 归一化输入模式：只认 steer / queue，其它一律回落默认 steer（插话）。
+func normalizeInputMode(mode string) string {
+	if strings.EqualFold(strings.TrimSpace(mode), "queue") {
+		return "queue"
+	}
+	return "steer"
+}
+
+// emitAIInput 把一条外部文本投给已注册的 AI 输入接收端；返回是否有接收端接了。
+// 空文本直接丢弃（投了也只是白白起一轮空跑）。
+func emitAIInput(text, mode string) bool {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return false
+	}
+	mode = normalizeInputMode(mode)
+	aiInputSinks.mu.Lock()
+	fns := append([]func(string, string) bool{}, aiInputSinks.fns...)
+	aiInputSinks.mu.Unlock()
+	handled := false
+	for _, fn := range fns {
+		if fn(text, mode) {
+			handled = true
+		}
+	}
+	return handled
+}
+
 // 进程内工具调用计数（供 /learn reflect 的「高频工具」洞察；不持久化）。
 var (
 	toolUsageMu sync.Mutex
@@ -1219,6 +1272,9 @@ func main() {
 		// 接收者在各运行模式启动时才注册，所以这里是函数值（运行期解析），
 		// 不是启动时的快照。
 		UINotify: emitUINotice,
+		// AIInput：插件 ai_input(text, mode) → 喂进当前模式的 AI 输入（见 registerAIInput）。
+		// 与 UINotify 同理，接收端由各运行模式启动时才注册，这里只放函数值。
+		AIInput: emitAIInput,
 		// DBQuery：内置数据库查询（sqlite3/mysql/postgres），插件 db_query() 直达
 		DBQuery: engine.DBQueryFn,
 		// DBExecBatch：事务批量执行，插件 db_exec_batch() 直达（连接池复用）
@@ -4391,6 +4447,8 @@ exit 2 = 拒绝（stderr 作为原因）；其它非零/超时 = 记日志放行
 			a.Permission.SetAskUser(gw.AskUser)
 		}
 		agent.SetPlanAskUser(gw.AskUser)
+		// 外部输入注入（宿主函数 ai_input → A2A 自动模式等）：喂进 IM 网关的 AI 输入。
+		registerAIInput(gw.SubmitAutoInput)
 		gwAd := gateway.NewFeishu(gwCfg.Feishu, gwCfg.Feishu.Domain, func(in gateway.Inbound) { _ = gw.Handle(in) }, log.Printf)
 		gw.Register(gwAd)
 		// 后台作业/通知改走 IM（配了主渠道才接，否则保持原行为）
@@ -4478,6 +4536,8 @@ exit 2 = 拒绝（stderr 作为原因）；其它非零/超时 = 记日志放行
 			cfg.MaxConcurrentRuns = diskCfg.MaxConcurrentRuns
 		}
 		srv := server.New(cfg, a, st)
+		// 外部输入注入（宿主函数 ai_input → A2A 自动模式等）：喂进 Server 模式的 AI 输入。
+		registerAIInput(srv.SubmitAutoInput)
 		// /cd 切换工作目录后状态栏即时刷新（status 读 s.agent.WorkDir）
 		srv.WireWorkDirHook()
 		// Web 问答通道：把 ask_user_question / exit_plan_mode 的阻塞回调

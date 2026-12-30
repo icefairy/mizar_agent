@@ -91,6 +91,13 @@ type HostFuncs struct {
 	// 提醒用户来看」这类必须让用户知道的事（与 status_bar 常驻段互补）。
 	// nil 时不注册 notify_user。
 	UINotify func(text string)
+	// AIInput 把一条外部文本喂进「AI 输入」（ai_input(text, mode)）：
+	// 等于用户自己把这句话打进输入框并回车 —— 由各运行模式（TUI / WebUI / IM 网关）
+	// 各自注册接收端，扇出给所有已注册端。mode = "steer"（默认，插话：正在跑就
+	// Steer 进当前循环）| "queue"（排队：本轮结束后再发）。
+	// 返回值：是否真的有接收端处理了（无接收端 = false）。
+	// nil 时不注册 ai_input。
+	AIInput func(text, mode string) bool
 	// WSClient 插件 WS 客户端桥（连外部 WS 服务，如飞书长连接）。
 	WSClient *WSClientBridge
 	// DBQuery 内置数据库查询：db_query(driver, dsn, sql) -> JSON。
@@ -310,6 +317,9 @@ func (e *Engine) registerHostFuncs() error {
 	}
 	if h.UINotify != nil {
 		reg("notify_user", h.UINotify)
+	}
+	if h.AIInput != nil {
+		reg("ai_input", h.AIInput)
 	}
 	if h.DBQuery != nil {
 		guarded("db_query", h.DBQuery)

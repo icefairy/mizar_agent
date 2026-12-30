@@ -10,8 +10,14 @@
  * 收到对方的包时用**包的源地址**回单播（NAT 打洞回来的那条路，不能按名片端口）。
  * 消息走同一通道，按 to 过滤。
  *
- * 安全约定：**收到消息只进 inbox + 状态栏计数 + 主动提示用户（notify_user），
- * 绝不自动注入模型上下文**。用户必须主动 /a2a read <id> 查看，自己决定怎么处理。
+ * 安全约定（manual 模式，默认）：**收到消息只进 inbox + 状态栏计数 + 主动提示
+ * 用户（notify_user），绝不自动注入模型上下文**。用户必须主动 /a2a read <id>
+ * 查看，自己决定怎么处理。
+ *
+ * mode=auto（可信环境构建智能体集群用，默认 manual）：收到消息后**直接喂进 AI
+ * 输入**（宿主函数 ai_input），AI 直接响应；input_mode 选「插话 steer」（默认，
+ * 正在跑就 Steer 进当前循环）或「排队 queue」（本轮结束后再发）。
+ * ⚠ auto 等于把外部内容写进模型上下文：只在可信的伙伴/内网用，公网别开。
  *
  * 身份：name（用户可改，默认 profile 名）+ role + 项目列表（用户自定义 id）。
  * 项目不依赖文件夹名 —— 同一个项目在不同人机器上的目录不同，靠 id 对齐。
@@ -26,6 +32,8 @@
  *   /a2a name <name>            改名字
  *   /a2a role <role>            改角色
  *   /a2a heartbeat [秒|off]     心跳间隔（默认 15s）
+ *   /a2a mode [manual|auto]     自动模式（默认 manual：只提示不注入；auto：直接进 AI 输入）
+ *   /a2a input [steer|queue]    自动模式的输入方式（默认 steer 插话；queue 排队）
  *   /a2a discover               主动探测一轮
  *   /a2a peer add <ip:port>     加静态 peer 地址（跨网段时组播到不了，靠单播）
  *   /a2a clear                  清空收件箱
@@ -71,6 +79,8 @@ interface A2AState {
   group: string;
   secret: string;
   heartbeat_sec?: number; // 心跳间隔（秒）；0 = 关闭；缺省 = DEFAULT_HEARTBEAT_SEC
+  mode?: string; // manual（默认，只提示不注入）| auto（收到消息直接进 AI 输入，可信环境集群用）
+  input_mode?: string; // auto 模式下的输入方式：steer（默认，插话）| queue（排队）
   peers: string[]; // 静态 peer 地址（"ip:port"）——跨网段时组播广播到不了，靠它单播捎带
   projects: Project[];
   current: string;
@@ -116,6 +126,8 @@ function loadState(): A2AState {
     group: String(o.group || DEFAULT_GROUP),
     secret: String(o.secret || ""),
     heartbeat_sec: isFinite(hb) && hb >= 0 ? Math.floor(hb) : DEFAULT_HEARTBEAT_SEC,
+    mode: String(o.mode || "").toLowerCase() === "auto" ? "auto" : "manual",
+    input_mode: String(o.input_mode || "").toLowerCase() === "queue" ? "queue" : "steer",
     peers: (Array.isArray(o.peers) ? o.peers : []).map(function (x: any) { return String(x || "").trim(); })
       .filter(function (x: string) { return x.length > 0; }),
     projects: Array.isArray(o.projects) ? o.projects : [],
@@ -349,6 +361,34 @@ function handleHello(p: any, fromAddr?: string): void {
   updateStatusBar();
 }
 
+// hostAIInput 把一段文本喂进「AI 输入」（宿主函数 ai_input(text, mode)）。
+// 老版本 mizar 没有这个宿主函数（热重载早于升级）→ typeof 守卫后返回 false，
+// 插件据此回落成 notify_user 提示，不会抛异常。
+function hostAIInput(text: string, mode: string): boolean {
+  try {
+    if (typeof ai_input !== "function") return false;
+    // @ts-ignore 宿主函数（见 internal/engine/hostdoc.go ai_input）
+    return !!ai_input(text, mode);
+  } catch (e) {
+    try { log("a2a: ai_input 调用失败: " + e); } catch (e2) { /* ignore */ }
+    return false;
+  }
+}
+
+// autoPrompt 把一条 A2A 消息拼成喂给 AI 的 prompt。
+// 必须自描述：AI 不知道这句话从哪来、该不该回、怎么回。所以带上来源/角色/项目/
+// 消息 id，并点明回复工具（a2a_send），否则模型只会把答复打在本地聊天里。
+function autoPrompt(m: Msg): string {
+  const s = loadState();
+  const from = m.from + (m.fromRole ? "（" + m.fromRole + "）" : "");
+  const proj = m.project ? " · 项目 " + m.project : "";
+  return "[A2A 消息 " + m.id.slice(0, 8) + " · 来自 " + from + proj + "]\n" +
+    m.body + "\n\n" +
+    "（这是 A2A 伙伴 " + m.from + " 发来的消息，请直接处理并回应；" +
+    "要回消息给对方就用工具 a2a_send(\"" + m.from + "\", \"……\")。" +
+    "你是 " + s.name + (s.role ? "（" + s.role + "）" : "") + "）";
+}
+
 function handleMsg(p: any): void {
   const id = String(p.id || "");
   if (!id) return;
@@ -366,20 +406,40 @@ function handleMsg(p: any): void {
     ts: Number(p.ts) || time_unix(),
     read: false,
   };
+  // mode=auto（可信环境集群）：不等用户 /a2a read，直接把这条消息喂进 AI 输入。
+  // 注入成功就把该条标成已读（已经被处理了，不该再挂在未读计数里）。
+  let autoFed = false;
+  if (s.mode === "auto") {
+    const prompt = autoPrompt(m);
+    autoFed = hostAIInput(prompt, s.input_mode || "steer");
+    if (autoFed) m.read = true;
+  }
   s.inbox.push(m);
   while (s.inbox.length > MAX_INBOX) s.inbox.shift();
   saveState();
   updateStatusBar();
   // 主动提示用户（TUI toast / WebUI notice / IM 网关主渠道都会收到）。
-  // 只提示「有新消息 + 怎么查看」，绝不把消息正文塞进模型上下文 —— 要不要
-  // 处理由用户自己 /a2a read 之后决定。
+  // manual 模式只提示「有新消息 + 怎么查看」，绝不把消息正文塞进模型上下文 ——
+  // 要不要处理由用户自己 /a2a read 之后决定。
   try {
     const brief = m.body.length > 40 ? m.body.slice(0, 40) + "…" : m.body;
-    notify_user("📨 A2A 消息 " + m.id.slice(0, 8) + " 来自 " + m.from +
-      "（" + ago(m.ts) + "）：" + brief.replace(/\n/g, " ") +
-      "  → /a2a read " + m.id.slice(0, 8));
+    if (autoFed) {
+      notify_user("📨 A2A 消息 " + m.id.slice(0, 8) + " 来自 " + m.from +
+        " 已按自动模式交给 AI（" + (s.input_mode || "steer") + "）：" +
+        brief.replace(/\n/g, " "));
+    } else if (s.mode === "auto") {
+      notify_user("⚠ A2A 消息 " + m.id.slice(0, 8) + " 来自 " + m.from +
+        "：自动模式投递失败（当前模式没有 AI 输入可投？）→ /a2a read " + m.id.slice(0, 8));
+    } else {
+      notify_user("📨 A2A 消息 " + m.id.slice(0, 8) + " 来自 " + m.from +
+        "（" + ago(m.ts) + "）：" + brief.replace(/\n/g, " ") +
+        "  → /a2a read " + m.id.slice(0, 8));
+    }
   } catch (e) { /* notify_user 不可用时静默 */ }
-  try { log("a2a: 收到消息 " + id.slice(0, 8) + " 来自 " + m.from + " → " + to); } catch (e) { /* ignore */ }
+  try {
+    log("a2a: 收到消息 " + id.slice(0, 8) + " 来自 " + m.from + " → " + to +
+      (autoFed ? "（自动交给 AI）" : ""));
+  } catch (e) { /* ignore */ }
 }
 
 function onPacket(data: string, fromAddr: string): void {
@@ -485,6 +545,8 @@ function cmdHelp(): string {
     "  /a2a peers                    列出 peer（不按项目限制）",
     "  /a2a discover                 主动探测一轮（广播 hello；启动时已自动探一次）",
     "  /a2a heartbeat [秒|off]       心跳间隔（默认 15s；0/off 关闭）",
+    "  /a2a mode [manual|auto]       自动模式（默认 manual 只提示；auto 直接进 AI 输入）",
+    "  /a2a input [steer|queue]      auto 模式的输入方式（默认 steer 插话；queue 排队）",
     "  /a2a inbox                    收件箱",
     "  /a2a read <id>                看一条消息（标已读）",
     "  /a2a send <to> <text>         发消息",
@@ -500,8 +562,10 @@ function cmdHelp(): string {
     "  /a2a role <role>              设置角色（如 dev / jragent）",
     "  /a2a clear                    清空收件箱",
     "",
-    "安全：收到消息只进 inbox + 状态栏计数 + 主动提示（toast/网关），不注入模型上下文。",
-    "      想看就用 /a2a read <id>，自己决定要不要交给 agent。",
+    "安全：manual（默认）下收到消息只进 inbox + 状态栏计数 + 主动提示（toast/网关），",
+    "      不注入模型上下文；想看就用 /a2a read <id>，自己决定要不要交给 agent。",
+    "      auto（/a2a mode auto）下收到消息直接喂进 AI 输入自动响应——只用于可信环境的",
+    "      智能体集群；输入方式 /a2a input steer(插话,默认) | queue(排队)。",
   ].join("\n");
 }
 
@@ -528,6 +592,10 @@ function cmdStatus(s: A2AState): string {
   lines.push("  peers: " + peerCount() + " 在线 / " + knownCount() + " 已知（在线阈值 " + peerTTL() + "s）");
   lines.push("  静态地址: " + (s.peers.length > 0 ? s.peers.join(", ") : "（无）— /a2a peer add <ip:port> 跨网段用"));
   lines.push("  心跳: " + (hb > 0 ? hb + " 秒一次（/a2a heartbeat <秒> 可改）" : "已关闭（/a2a heartbeat 15 开启）"));
+  const auto = s.mode === "auto";
+  lines.push("  模式: " + (auto ? "auto 自动进 AI 输入" : "manual 手动（只提示，不注入）") +
+    (auto ? " · 输入方式 " + (s.input_mode === "queue" ? "queue 排队" : "steer 插话") : "") +
+    "   （/a2a mode / /a2a input 可改）");
   lines.push("  inbox: " + unreadCount() + " 未读 / " + s.inbox.length + " 条");
   lines.push("  配置: " + statePath());
   lines.push("  用法: /a2a help");
@@ -609,13 +677,13 @@ function cmdRead(s: A2AState, rest: string): string {
   return lines.join("\n");
 }
 
-function cmdSend(s: A2AState, rest: string): string {
-  const sp = rest.indexOf(" ");
-  if (sp < 0) {
-    return "用法: /a2a send <to> <text>\n  to: <名字> | * (所有人) | #<项目id> | @ (当前项目)";
-  }
-  const to0 = rest.slice(0, sp);
-  const text = rest.slice(sp + 1).trim();
+// sendMsg 发一条 A2A 消息（/a2a send 与工具 a2a_send 共用同一套发送逻辑）。
+// to 支持：<名字> | *（所有人）| #<项目id> | @（当前项目）。
+function sendMsg(to0: string, text: string): string {
+  const s = loadState();
+  to0 = String(to0 || "").trim();
+  text = String(text || "").trim();
+  if (!to0) return "缺少收件人（<名字> | * | #<项目id> | @）";
   if (!text) return "消息内容不能为空";
   let to = to0;
   let project = "";
@@ -640,15 +708,22 @@ function cmdSend(s: A2AState, rest: string): string {
   };
   const data = JSON.stringify(pkt);
   let sent = 0;
-  const s2 = loadState();
-  try { udp_send(udpSock, s2.group + ":" + s2.port, data); sent++; } catch (e) { /* ignore */ }
-  try { udp_send(udpSock, "255.255.255.255:" + s2.port, data); sent++; } catch (e) { /* ignore */ }
+  try { udp_send(udpSock, s.group + ":" + s.port, data); sent++; } catch (e) { /* ignore */ }
+  try { udp_send(udpSock, "255.255.255.255:" + s.port, data); sent++; } catch (e) { /* ignore */ }
   const ex = extraAddrs();
   for (let i = 0; i < ex.length; i++) {
     try { udp_send(udpSock, ex[i], data); sent++; } catch (e) { /* ignore */ }
   }
   if (sent === 0) return "发送失败（组播、广播和单播地址都没发出去）";
   return "✅ 已发送 → " + to + "（" + text.length + " 字）";
+}
+
+function cmdSend(s: A2AState, rest: string): string {
+  const sp = rest.indexOf(" ");
+  if (sp < 0) {
+    return "用法: /a2a send <to> <text>\n  to: <名字> | * (所有人) | #<项目id> | @ (当前项目)";
+  }
+  return sendMsg(rest.slice(0, sp), rest.slice(sp + 1));
 }
 
 function cmdProject(s: A2AState, rest: string): string {
@@ -804,6 +879,48 @@ function cmdHeartbeat(s: A2AState, rest: string): string {
   return "✅ 心跳间隔已设为 " + n + " 秒（在线阈值 " + peerTTL() + " 秒）";
 }
 
+// cmdMode 设置/查看自动模式：manual（默认，只提示不注入）| auto（直接进 AI 输入）。
+function cmdMode(s: A2AState, rest: string): string {
+  const cur = s.mode === "auto" ? "auto" : "manual";
+  const v = rest.trim().toLowerCase();
+  if (!v) {
+    return "A2A 模式: " + cur + "\n" +
+      "  manual（默认）—— 收到消息只进 inbox 并提示，绝不注入模型上下文\n" +
+      "  auto —— 收到消息直接喂进 AI 输入，AI 自动响应（可信环境集群用）\n" +
+      "用法: /a2a mode manual|auto";
+  }
+  if (v !== "manual" && v !== "auto" && v !== "手动" && v !== "自动") {
+    return "用法: /a2a mode manual|auto（当前 " + cur + "）";
+  }
+  s.mode = (v === "auto" || v === "自动") ? "auto" : "manual";
+  saveState();
+  if (s.mode === "auto") {
+    return "✅ 已切到 auto：伙伴发来的消息会直接进 AI 输入（输入方式 " +
+      (s.input_mode === "queue" ? "queue 排队" : "steer 插话") + "）\n" +
+      "⚠ 等于把外部内容写进模型上下文，只在可信的伙伴/内网里用。";
+  }
+  return "✅ 已切回 manual：收到消息只提示，不注入模型上下文";
+}
+
+// cmdInput 设置/查看 auto 模式下的输入方式：steer（默认，插话）| queue（排队）。
+function cmdInput(s: A2AState, rest: string): string {
+  const cur = s.input_mode === "queue" ? "queue" : "steer";
+  const v = rest.trim().toLowerCase();
+  if (!v) {
+    return "自动模式输入方式: " + cur + "\n" +
+      "  steer（默认）—— 插话：AI 正在跑就把消息 Steer 进当前循环（下一次 LLM 调用前注入）\n" +
+      "  queue —— 排队：本轮任务结束后再把这批消息发出去\n" +
+      "用法: /a2a input steer|queue";
+  }
+  if (v !== "steer" && v !== "queue" && v !== "插话" && v !== "排队") {
+    return "用法: /a2a input steer|queue（当前 " + cur + "）";
+  }
+  s.input_mode = (v === "queue" || v === "排队") ? "queue" : "steer";
+  saveState();
+  return "✅ 自动模式输入方式 → " + s.input_mode +
+    "（" + (s.input_mode === "queue" ? "排队，本轮结束后再发" : "插话，正在跑就注入当前循环") + "）";
+}
+
 function cmdClear(s: A2AState): string {
   const n = s.inbox.length;
   s.inbox = [];
@@ -818,10 +935,12 @@ function cmdClear(s: A2AState): string {
  * A2A 局域网 P2P 协作（自发现 + 消息 + 状态栏）。用户主动查看，不自动注入模型上下文。
  * 用法: /a2a ｜ /a2a help 查看全部子命令
  * @timeout 30s
- * @complete peers discover heartbeat inbox read send project peer name role clear help
+ * @complete peers discover heartbeat inbox read send project peer name role mode input clear help
  * @complete project: add use del
  * @complete peer: add del
  * @complete heartbeat: off
+ * @complete mode: manual auto
+ * @complete input: steer queue
  */
 export function command_a2a(args: string): string {
   const s = loadState();
@@ -844,7 +963,43 @@ export function command_a2a(args: string): string {
   if (sub === "name") return cmdName(s, rest);
   if (sub === "role") return cmdRole(s, rest);
   if (sub === "heartbeat" || sub === "hb") return cmdHeartbeat(s, rest);
+  if (sub === "mode") return cmdMode(s, rest);
+  if (sub === "input") return cmdInput(s, rest);
   if (sub === "clear") return cmdClear(s);
   if (sub === "help" || sub === "-h" || sub === "--help") return cmdHelp();
   return "未知子命令: " + sub + "\n" + cmdHelp();
+}
+
+// ── 工具（供模型自己调，自动模式回复伙伴、手动模式查看 inbox 用） ──
+
+/**
+ * 给 A2A 伙伴发消息（局域网 P2P，同 /a2a send）。
+ * 何时用：收到 A2A 消息要回复对方（自动模式下的响应出口）、或主动把进度/结果同步给伙伴时。
+ * 参数: {"to": "<伙伴名>|* |#<项目id>|@", "text": "消息正文"}
+ *   to=@ 表示发给当前项目；*= 所有人；#<id>= 该项目在线的伙伴。
+ */
+export function tool_a2a_send(args: string): string {
+  let p: any = {};
+  try { p = JSON.parse(args || "{}"); } catch (e) { return "a2a_send: 参数不是合法 JSON\n{ \"to\": \"alice\", \"text\": \"...\" }"; }
+  return sendMsg(String(p.to || ""), String(p.text || ""));
+}
+
+/**
+ * 列出当前发现的 A2A 伙伴（在线/已知、角色、项目、地址）。
+ * 何时用：想知道有哪些伙伴、对方在不在线、该发给谁时。
+ * 参数: {}（无参数）
+ */
+export function tool_a2a_peers(_args: string): string {
+  return cmdPeers(loadState());
+}
+
+/**
+ * 查看 A2A 收件箱（未读消息；加 all 看全部）。
+ * 何时用：手动模式下想看伙伴发来了什么、或确认某条消息是否已处理时。
+ * 参数: {"all": true}  （可空）
+ */
+export function tool_a2a_inbox(args: string): string {
+  let p: any = {};
+  try { p = JSON.parse(args || "{}"); } catch (e) { p = {}; }
+  return cmdInbox(loadState(), p && p.all ? "all" : "");
 }
