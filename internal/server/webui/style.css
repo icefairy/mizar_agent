@@ -307,7 +307,7 @@ body.lb-open { overflow: hidden; }
 .history-hint {
   display: block; width: 100%; padding: 6px; margin-bottom: 6px;
   border: 1px dashed var(--border); border-radius: 8px;
-  background: transparent; color: var(--muted); font-size: 12px; cursor: pointer;
+  background: transparent; color: var(--text-dim); font-size: 12px; cursor: pointer;
 }
 .history-hint:hover:not(:disabled) { background: var(--bg-panel); color: var(--text); }
 .history-hint:disabled { cursor: default; opacity: .6; }
