@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"time"
 
 	"mizar/internal/agent"
 )
@@ -141,6 +142,9 @@ func newModelCommand(
 	return agent.Command{
 		Name:        "model",
 		Description: description,
+		// 拉模型清单 / 切换模型都是网络 IO：此前没声明超时，落回 TUI 的默认值（当年 5s），
+		// 网关冷启动或跨网段时 5s 就报「命令 /model 执行超时」。
+		Timeout: 60 * time.Second,
 		Run: func(args string) (string, error) {
 			args = strings.TrimSpace(args)
 			// 清单拉取失败不阻断：列表与切换都要能降级工作（网关可能接受任意模型名）

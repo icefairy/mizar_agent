@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"log"
 	"strings"
+	"time"
 
 	"mizar/internal/agent"
 	"mizar/internal/config"
@@ -137,7 +138,9 @@ func newProviderCommand(client *llm.OpenAI, a *agent.Agent, ctxWindow *int) agen
 	return agent.Command{
 		Name:        "provider",
 		Description: "管理 LLM 供应商：/provider list | add <名> <url> [key] [model] | use <名> | del <名>",
-		Timeout:     0,
+		// 此前写 0（原意"不限时"），但 0 的语义是"沿用调用方默认值" → 落回 TUI 的 5s；
+		// list 要探活、add/use 会写配置+探活，都是网络 IO，显式给 60s。
+		Timeout: 60 * time.Second,
 		Run: func(args string) (string, error) {
 			args = strings.TrimSpace(args)
 			cfg, err := config.LoadForWrite(config.DefaultPath())

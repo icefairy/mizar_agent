@@ -2623,7 +2623,7 @@ func (m *tuiModel) submitInput(s string) {
 			m.addChatLine(chatLine{role: "cmd", content: ack, ts: time.Now()})
 		}
 		// 异步执行命令，避免网络IO（如 /model）阻塞主线程
-		ch := m.agent.Commands.DispatchAsync(s, 5*time.Second)
+		ch := m.agent.Commands.DispatchAsync(s, defaultCmdTimeout)
 		go func() {
 			result := <-ch
 			m.app.QueueUpdateDraw(func() {
