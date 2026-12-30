@@ -779,10 +779,8 @@ func (s *Server) handleWebChat(w http.ResponseWriter, r *http.Request) {
 		// （见 RequestKickoff）：命令输出照常落盘/回显，再以 kickoff 作为本轮
 		// 用户消息继续往下跑，用户不必再补一句「开始」。
 		kick := s.agent.Commands.TakeKickoff()
+		s.appendCmdTimeline(body.ConversationID, body.Message, out)
 		if body.ConversationID != "" {
-			s.web.store.appendMsg(body.ConversationID, convMessage{Role: "user", Content: body.Message,
-				Attachments: atts})
-			s.web.store.appendMsg(body.ConversationID, convMessage{Role: "assistant", Content: out})
 			s.web.store.setMode(body.ConversationID, "chat")
 		}
 		if kick == "" {
@@ -834,6 +832,25 @@ func (s *Server) handleWebChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"reply": reply})
+}
+
+// appendCmdTimeline 把一次斜杠命令的「命令 + 输出」记进会话时间线，但**不进 LLM 上下文**。
+//
+// 为什么不再存成 user/assistant 正文：/repomap、/help、/model 这类内部命令的输出是给
+// 人看的，不是给模型看的。存成正文后，下一轮 conversationInitial 会把它们当普通对话
+// 喂给模型——白烧 token，还会让模型误以为「用户说过这些」。
+// 这里改用 Kind=cmd（Role=system）：conversationInitial 只取 text/tool，cmd 被跳过；
+// 前端按 role=system 渲染成系统行，刷新/切会话仍能回看。
+func (s *Server) appendCmdTimeline(convID, cmd, out string) {
+	if convID == "" || s.web == nil || s.web.store == nil {
+		return
+	}
+	if strings.TrimSpace(cmd) != "" {
+		s.web.store.appendMsg(convID, convMessage{Role: "system", Kind: "cmd", Content: cmd})
+	}
+	if strings.TrimSpace(out) != "" {
+		s.web.store.appendMsg(convID, convMessage{Role: "system", Kind: "cmd", Content: out})
+	}
 }
 
 // dispatchWebCommand 尝试把消息当作斜杠命令执行。
@@ -945,11 +962,11 @@ func (s *Server) compactWebConversation(convID, customPrompt string) string {
 		}
 		out = append(out, convMessage{Role: role, Content: m.Content})
 	}
-	// 保留本轮运行中 appendNotice 写入的系统通知（压缩/裁剪提示）：
-	// 这些 Kind=notice 消息不在 newMsgs 里，重建历史时不能一并冲掉。
+	// 保留 appendNotice / appendCmdTimeline 写入的系统行（压缩提示、内部命令输出）：
+	// 这些 Kind=notice|cmd 消息不在 newMsgs 里，重建历史时不能一并冲掉。
 	if conv := s.web.store.get(convID); conv != nil {
 		for _, m := range conv.Messages {
-			if m.Role == "system" && m.Kind == "notice" {
+			if m.Role == "system" && (m.Kind == "notice" || m.Kind == "cmd") {
 				out = append(out, m)
 			}
 		}
@@ -1070,14 +1087,12 @@ func (s *Server) handleWebRun(w http.ResponseWriter, r *http.Request) {
 		// 自动开跑（见 RequestKickoff）：命令输出先用 notice 推出（本轮答复会被
 		// kickoff 那一轮覆盖），再以 kickoff 作为输入继续走下面的 Agent 循环。
 		kick := s.agent.Commands.TakeKickoff()
+		s.appendCmdTimeline(body.ConversationID, body.Message, out)
 		if kick == "" {
 			writeJSON(w, http.StatusOK, map[string]any{"reply": out, "command": true, "command_display": true})
 			return
 		}
 		if body.ConversationID != "" {
-			s.web.store.appendMsg(body.ConversationID, convMessage{Role: "user", Content: body.Message,
-				Attachments: atts})
-			s.web.store.appendMsg(body.ConversationID, convMessage{Role: "assistant", Content: out})
 			s.emit(map[string]any{"type": "event", "event": "notice",
 				"conversation_id": body.ConversationID, "text": out})
 		}
@@ -1266,11 +1281,11 @@ func (s *Server) persistTrimmedHistory(convID string, msgs []agent.Message) {
 		}
 		out = append(out, convMessage{Role: m.Role, Content: m.Content})
 	}
-	// 保留本轮运行中 appendNotice 写入的系统通知（Kind=notice 不在 ag.Initial
-	// 里，改写历史时不能一并冲掉——它们要留在时间线上供用户回看）。
+	// 保留本轮运行中 appendNotice / appendCmdTimeline 写入的系统行（Kind=notice|cmd
+	// 不在 ag.Initial 里，改写历史时不能一并冲掉——它们要留在时间线上供用户回看）。
 	if conv := s.web.store.get(convID); conv != nil {
 		for _, m := range conv.Messages {
-			if m.Role == "system" && m.Kind == "notice" {
+			if m.Role == "system" && (m.Kind == "notice" || m.Kind == "cmd") {
 				out = append(out, m)
 			}
 		}

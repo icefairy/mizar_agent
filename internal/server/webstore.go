@@ -22,17 +22,20 @@ import (
 
 // convMessage 一条会话消息。
 //
-// Role 保留 user / assistant（正文与工具过程）/ system（Kind=notice 的系统
-// 通知：压缩/裁剪等事件的留痕）。system+notice 在 conversationInitial 里被
-// 过滤（既非 text 也非 tool 消息），不进 LLM 上下文，只对前端展示。
+// Role 保留 user / assistant（正文与工具过程）/ system（Kind=notice 的系统通知：
+// 压缩/裁剪等事件的留痕；Kind=cmd：内部斜杠命令的回显与输出）。system 的这两种
+// kind 在 conversationInitial 里被过滤（既非 text 也非 tool 消息），不进 LLM 上下文，
+// 只对前端展示。
 type convMessage struct {
-	Role    string `json:"role"` // user | assistant
+	Role    string `json:"role"` // user | assistant | system
 	Content string `json:"content"`
 	// Ts 消息时间（RFC3339）。旧数据为空，加载时继承 createdAt 兼容。
 	Ts string `json:"ts,omitempty"`
 	// Kind 消息种类，空 = text（向前兼容旧数据）。
 	//   text     普通对话正文
 	//   tool     工具调用过程（Tool/Args/Result 有值，Content 为一行摘要）
+	//   notice   系统通知（压缩/裁剪等），只展示不进上下文
+	//   cmd      内部斜杠命令的回显与输出，只展示不进上下文
 	Kind string `json:"kind,omitempty"`
 	// Tool 工具名（Kind=tool 时）。
 	Tool string `json:"tool,omitempty"`
