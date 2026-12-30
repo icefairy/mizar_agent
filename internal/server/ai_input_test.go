@@ -53,3 +53,31 @@ func TestSubmitAutoInputEmptyText(t *testing.T) {
 		t.Fatal("空文本应返回 false")
 	}
 }
+
+// TestSayNoticeFallsBackToToast 无会话时 ui_say 退化成全局 toast；有空会话时落进
+// 该会话时间线（Kind=notice）——但不进模型上下文。
+func TestSayNoticeFallsBackToToast(t *testing.T) {
+	llm := &mockLLM{}
+	a := agent.New(llm, testPluginManager(t))
+	cfg := NewConfig("127.0.0.1:0", "t")
+	cfg.SetAll(true, true, true)
+	srv := New(cfg, a, session.New(t.TempDir()))
+
+	if !srv.SayNotice("📨 来自 alice 的消息") {
+		t.Fatal("SayNotice 应返回 true")
+	}
+	if srv.SayNotice("   ") {
+		t.Error("空文本应返回 false")
+	}
+}
+
+// TestIsBusyIdle 无会话在跑时 IsBusy=false。
+func TestIsBusyIdle(t *testing.T) {
+	llm := &mockLLM{}
+	a := agent.New(llm, testPluginManager(t))
+	cfg := NewConfig("127.0.0.1:0", "t")
+	srv := New(cfg, a, session.New(t.TempDir()))
+	if srv.IsBusy() {
+		t.Error("空闲时 IsBusy 应为 false")
+	}
+}

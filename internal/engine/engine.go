@@ -91,6 +91,16 @@ type HostFuncs struct {
 	// 提醒用户来看」这类必须让用户知道的事（与 status_bar 常驻段互补）。
 	// nil 时不注册 notify_user。
 	UINotify func(text string)
+	// UIBusy 当前是否有任务在跑（is_busy() -> bool）：各运行模式（TUI loading /
+	// Server 有会话在跑 / IM 网关有会话忙）各注册一个探测端，扇出「任一为真即忙」。
+	// 插件据此判断「现在 mizar 空闲吗」（如 a2a 空闲时把 peer 消息完整显示给用户）。
+	// nil 时不注册 is_busy。
+	UIBusy func() bool
+	// UISay 把一段文本作为「系统提示行」直接显示给用户（ui_say(text) -> bool）：
+	// 只显示、**不进模型上下文**（与 ai_input 相反）。落点：TUI 聊天区 /
+	// WebUI 会话时间线（Kind=notice）/ IM 网关主渠道。返回是否真有接收端显示了。
+	// nil 时不注册 ui_say。
+	UISay func(text string) bool
 	// AIInput 把一条外部文本喂进「AI 输入」（ai_input(text, mode)）：
 	// 等于用户自己把这句话打进输入框并回车 —— 由各运行模式（TUI / WebUI / IM 网关）
 	// 各自注册接收端，扇出给所有已注册端。mode = "steer"（默认，插话：正在跑就
@@ -317,6 +327,12 @@ func (e *Engine) registerHostFuncs() error {
 	}
 	if h.UINotify != nil {
 		reg("notify_user", h.UINotify)
+	}
+	if h.UIBusy != nil {
+		reg("is_busy", h.UIBusy)
+	}
+	if h.UISay != nil {
+		reg("ui_say", h.UISay)
 	}
 	if h.AIInput != nil {
 		reg("ai_input", h.AIInput)

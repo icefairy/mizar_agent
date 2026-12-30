@@ -90,3 +90,25 @@ func TestSubmitAutoInputNoTarget(t *testing.T) {
 		t.Fatal("空文本应直接丢弃")
 	}
 }
+
+// TestIsBusyAndSayHome is_busy() 的网关接收端看有会话在跑；ui_say 的网关接收端
+// 发到主渠道（未配主渠道 → false，不报错）。
+func TestIsBusyAndSayHome(t *testing.T) {
+	g, _ := newTestGateway(t, nil, func(string) (string, error) { return "x", nil })
+	if g.IsBusy() {
+		t.Error("无会话忙时 IsBusy 应为 false")
+	}
+	s := g.sessionFor(dm("B1", "ou_1", "任务"))
+	s.mu.Lock()
+	s.busy = true
+	s.mu.Unlock()
+	if !g.IsBusy() {
+		t.Error("有会话忙时 IsBusy 应为 true")
+	}
+	if g.SayHome("   ") {
+		t.Error("空文本应返回 false")
+	}
+	if g.SayHome("hello") {
+		t.Error("未配主渠道时应返回 false（没有接收端）")
+	}
+}

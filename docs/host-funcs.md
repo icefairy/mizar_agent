@@ -38,6 +38,8 @@
 - ws_emit(event, dataJSON) — 向 WS 客户端推送事件
 - notify_user(text) — 主动给用户推一条提示（toast/网关）
 - ai_input(text, mode) — 把文本喂进 AI 输入（mode: steer 插话[默认] | queue 排队）
+- is_busy() — 当前是否有任务在跑（TUI loading / Server 有会话在跑 / 网关有会话忙）
+- ui_say(text) — 把文本作为系统提示行直接显示给用户（只显示、不进模型上下文）
 - status_bar(key, text) — 写状态栏命名段（如 peer 3 msg 2）
 - lsp_register_diagnostic(name, fn) — 注册 LSP 诊断提供者
 - lsp_register_completion(name, fn) — 注册 LSP 补全提供者

@@ -1,3 +1,25 @@
+## [未发布] — a2a 空闲时把 peer 消息全文直接显示给用户（idle_show）
+
+### ✨ 新特性
+- **a2a 插件 `idle_show`（默认开）**：manual 模式下收到伙伴消息时，若 mizar 空闲（`is_busy()` 为假）
+  就用 `ui_say` 把**消息全文**作为系统提示行直接显示在对话区（只显示、**不进模型上下文**），
+  再补一条 toast 轻提示；忙时只发 toast 摘要不打扰。新命令 `/a2a idleshow on|off`。
+- **新宿主函数 `is_busy()`**：当前是否有任务在跑（TUI `loading` / Server `anyRunLive` / 网关 `busyCount>0`），
+  扇出注册表 `uiBusySinks`（任一接收端为真即忙；无接收端 = 空闲）。
+- **新宿主函数 `ui_say(text)`**：把文本作为系统提示行直接显示给用户（与 `ai_input` 相反，**不进模型上下文**），
+  扇出注册表 `uiSaySinks`：TUI 聊天区 `system` 行 / WebUI 最近会话时间线 `Kind=notice`（无会话时退化全局 toast）/
+  IM 网关主渠道。
+- 各接收端：`tuiModel.isBusy`（`loadingFlag` 原子镜像，任意 goroutine 可读）/ `tuiModel.sayLine`、
+  `Server.IsBusy` / `Server.SayNotice`、`Gateway.IsBusy` / `Gateway.SayHome`。
+- a2a 工具描述补充「伙伴 / peer」关键词（`a2a_send` 等 6 个工具 + `command_a2a` + a2a 技能 description/triggers），
+  让「伙伴」「peer」「a2a」都能匹配到。
+
+### 🧪 测试
+- `internal/engine/a2a_plugin_idleshow_test.go`：真 `a2a.ts` 端到端——空闲+默认 → 调 `ui_say` 且不调 `ai_input`；
+  忙 → 不调 `ui_say` 只 toast；`idle_show=false` → 不调 `ui_say`。
+- `cmd/mizar/ui_busy_say_test.go`（两个扇出表）、`internal/server/ai_input_test.go`（`SayNotice`/`IsBusy`）、
+  `internal/gateway/ai_input_test.go`（`IsBusy`/`SayHome`）。
+
 ## [v1.0.5] — 2026-12-30 自动检查更新 + /update · a2a 自动模式 · base 版默认 UPX · Gitee 制品
 
 ### ✨ 新特性

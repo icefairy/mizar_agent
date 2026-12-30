@@ -66,3 +66,15 @@ func truncForLog(s string) string {
 	}
 	return strings.ReplaceAll(string(r[:max]), "\n", " ") + "…"
 }
+
+// IsBusy 是否有会话正在跑任务（宿主函数 is_busy() 的网关接收端）。
+func (g *Gateway) IsBusy() bool { return g.busyCount() > 0 }
+
+// SayHome 把一段文本作为系统提示直接发到主渠道（宿主函数 ui_say(text) 的网关接收端）。
+// 未配置主渠道返回 false（没有接收端显示）。
+func (g *Gateway) SayHome(text string) bool {
+	if strings.TrimSpace(text) == "" {
+		return false
+	}
+	return g.NotifyHome(text) == nil
+}
