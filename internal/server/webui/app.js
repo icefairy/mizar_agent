@@ -965,9 +965,31 @@
       }
       async function delConv(c) {
         if (!confirm("删除该会话？")) return;
-        try { await api("/web/api/conversations?id=" + encodeURIComponent(c.id), { method: "DELETE" }); } catch (e) {}
+        // 删除失败以前被静默吞掉：列表里会话还在，用户不知道发生了什么、只会反复点
+        try {
+          await api("/web/api/conversations?id=" + encodeURIComponent(c.id), { method: "DELETE" });
+        } catch (e) {
+          flashQuick("删除失败：" + e.message);
+          return;
+        }
         if (c.id === S.curConv) { S.curConv = null; S.wsOpen = false; }
         await loadConversations(!S.curConv);
+      }
+      // renameConv 重命名会话（后端 PATCH 早已支持并置 title_manual，前端此前没入口）。
+      async function renameConv(c) {
+        const cur = (c && c.title) || "";
+        const title = prompt("会话名称（留空取消）", cur === "新会话" ? "" : cur);
+        if (title == null) return;
+        const t = title.trim();
+        if (!t || t === cur) return;
+        try {
+          await api("/web/api/conversation?id=" + encodeURIComponent(c.id), {
+            method: "PATCH", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ title: t }),
+          });
+          await loadConversations(false);
+          applyBrowserTitle();
+        } catch (e) { flashQuick("重命名失败：" + e.message); }
       }
       // replayEvtLog 把某会话缓存的运行中事件重新渲染到当前 DOM（切回时补齐）。
       function replayEvtLog(convId) {
@@ -1594,7 +1616,9 @@
         if (!rawText && !suffix) return;
         const text = suffix ? (rawText ? rawText + "\n\n" + suffix : suffix) : rawText;
         // /stop：立即停止当前任务
-        if (/^\/(stop|abort|停止|取消)$/i.test(rawText)) {
+        // 前缀匹配：/stop 现在 这类带参数的也得拦住（原来只匹配精确一行，
+        // 带参数会落到服务端 → 基座 agent 判定「没有运行任务」→ 假结论）。
+        if (/^\/(stop|abort|停止|取消)(\s|$)/i.test(rawText)) {
           S.inputText = "";
           autoGrow();
           await requestStop();
@@ -2250,7 +2274,7 @@
         // 侧栏 / 主题
         toggleTheme, togglePin, toggleSidebar, closeSidebar,
         // 会话
-        selectConv, createConv, delConv, setMode,
+        selectConv, createConv, delConv, renameConv, setMode,
         // 历史
         loadOlderHistory,
         // 滚动 / 过程面板

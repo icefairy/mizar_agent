@@ -870,6 +870,25 @@ func (s *Server) appendCmdTimeline(convID, cmd, out string) {
 	}
 }
 
+// webUnsupportedCommands 在 WebUI 里语义错位/无意义、必须显式拒绝的斜杠命令。
+// 键为命令名（不带斜杠），值为指路文案。
+//
+// 背景（2026-12-30 审计）：这些命令的实现闭包捕获的是 TUI 的 *sessionID 与基座
+// agent 的 a.Initial，而 WebUI 的会话历史在 webStore、每会话跑的是克隆实例
+// （agentPool.forConv）。放它们执行的结果是「假成功」——回一句 ✓，实际什么都没变。
+var webUnsupportedCommands = map[string]string{
+	"reset":    "在 WebUI 里请用侧栏「+ 新建会话」开新会话（/reset 清的是 TUI 的会话内存，Web 历史不动）。",
+	"new":      "在 WebUI 里请用侧栏「+ 新建会话」（/new 换的是 TUI 的 session id）。",
+	"session":  "WebUI 的会话在左侧列表里，没有 TUI 那套 session id。",
+	"sessions": "WebUI 的会话在左侧列表里，没有 TUI 那套 session id。",
+	"fork":     "WebUI 暂无分叉会话；可让模型总结当前会话后新建会话继续。",
+	"export":   "WebUI 暂无导出会话文件（/export 导的是 TUI 的会话 JSONL）。",
+	"handoff":  "WebUI 暂无交接文档（/handoff 取的是 TUI 会话的当前任务与历史，会得到空上下文）。",
+	"quit":     "WebUI 请直接关闭页面或点左下角「退出」。",
+	"mouse":    "WebUI 没有鼠标上报开关（那是 TUI 终端选项）。",
+	"color":    "WebUI 配色用右上角 🌙/☀️ 切换（/color 只作用于 TUI）。",
+}
+
 // dispatchWebCommand 尝试把消息当作斜杠命令执行。
 // 命中返回（输出文本, true）；非命令返回 ("", false)。
 // 未知命令也返回 true（提示「未知命令」），避免把 /xxx 当普通消息误发 LLM；
@@ -886,6 +905,37 @@ func (s *Server) dispatchWebCommand(msg, convID string) (string, bool) {
 	// 慢命令先推一条即时提示（前端把 notice 渲染成系统行），避免界面长时间无反馈。
 	if ack := s.agent.Commands.Ack(trimmed); ack != "" && convID != "" {
 		s.emit(map[string]any{"type": "event", "event": "notice", "conversation_id": convID, "text": ack})
+	}
+	// 以下命令在 WebUI 语义错位/无意义（它们操作 TUI 的 *sessionID 与基座 agent 的
+	// a.Initial，而 Web 会话历史在 webStore）——此前会**假成功**：回「✓ 会话已重置
+	// （历史已清空）」，实际下一轮仍整段发给 LLM。这里明确拒绝并指路（2026-12-30 审计）。
+	if name, _ := splitCommand(trimmed); name != "" {
+		if hint, bad := webUnsupportedCommands[name]; bad {
+			return fmt.Sprintf("✗ /%s 在 WebUI 不可用：%s", name, hint), true
+		}
+	}
+	// /stop | /abort：按会话中止。必须打到本会话的克隆实例上 —— 基座 a 的
+	// Running()/Abort() 判定不到克隆里正在跑的那一轮（此前回「当前没有正在运行的任务」）。
+	if name, _ := splitCommand(trimmed); name == "stop" || name == "abort" {
+		ag := s.agentFor(convID)
+		if ag != nil && ag.Running() {
+			ag.Abort()
+			ag.ClearSteer()
+			return "⏹ 已请求停止当前任务（当前步骤结束后退出）", true
+		}
+		return "当前没有正在运行的任务", true
+	}
+	// /queue：WebUI 有「打断 / 排队」开关（输入区底部），运行中直接发消息即可；
+	// 走基座的 RequestKickoff 会在忙时撞 409 并给出两条相反反馈，故直接指路。
+	if name, _ := splitCommand(trimmed); name == "queue" {
+		return "WebUI 不需要 /queue：输入区底部有「打断 / 排队」开关，运行中直接发消息即可" +
+			"（打断=注入当前循环，排队=本轮结束后自动发送）。", true
+	}
+	// /apikey <key>：Web 的斜杠命令原文会落进会话历史（webui.json）并随历史发给模型，
+	// 明文密钥不该出现在这两处。只允许查看，改密钥请用设置面板/配置文件。
+	if name, args := splitCommand(trimmed); name == "apikey" && strings.TrimSpace(args) != "" {
+		return "✗ WebUI 不接受 /apikey <密钥>（会明文落进会话历史并随上下文发给模型）。" +
+			"请用设置面板的供应商表单，或 /provider <baseURL> <key>。", true
 	}
 	// /compact 特判：Web 的会话历史在 webStore，需压缩当前会话并回写，
 	// 而不是操作 agent 内存里的 a.Initial（那是 TUI/单会话语义）。
@@ -1184,7 +1234,12 @@ func (s *Server) handleWebRun(w http.ResponseWriter, r *http.Request) {
 		ag.OnEmergencyTrim = func(pct, keptMsgs int) {
 			s.appendNotice(convID, fmt.Sprintf("⚠ 上下文超限：已临时裁剪 %d%% 历史消息（保留 %d 条），原始记录仍完整保存在会话文件中", pct, keptMsgs))
 		}
-		defer func() { ag.OnCompactStart = nil; ag.OnCompact = nil; ag.OnCompactBackoff = nil; ag.OnEmergencyTrim = nil }()
+		defer func() {
+			ag.OnCompactStart = nil
+			ag.OnCompact = nil
+			ag.OnCompactBackoff = nil
+			ag.OnEmergencyTrim = nil
+		}()
 	}
 
 	// 流式输出：把每步 LLM 的 reply 文本增量 + 思考过程通过 WS 广播给前端。

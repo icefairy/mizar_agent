@@ -689,3 +689,7 @@ body.lb-open { overflow: hidden; }
   opacity: 1;
   transform: translateX(-50%) translateY(0);
 }
+
+/* 系统气泡保留原文排版：/help、/skills、/model 这类命令输出靠空格对齐，
+   默认 white-space:normal 会把连续空格与换行折叠成一坨（2026-12-30 审计）。 */
+.msg.sys .body { white-space: pre-wrap; word-break: break-word; }

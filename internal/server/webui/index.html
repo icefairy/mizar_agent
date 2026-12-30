@@ -40,6 +40,7 @@
         <div class="flex flex-col gap-[3px] px-[9px] py-2 rounded-lg cursor-pointer max-[721px]:p-2.5" v-for="c in convs" :key="c.id" :class="c.id === curConv ? 'bg-accent-soft' : 'hover:bg-hover'">
           <div class="flex items-center gap-1.5" @click="selectConv(c.id)">
             <span class="flex-1 overflow-hidden text-ellipsis whitespace-nowrap text-[13px]">{{ c.title || '新会话' }}</span>
+            <button class="border-0 bg-transparent text-dim text-[12px] px-1 py-0.5 rounded hover:text-accent hover:bg-hover" title="重命名" @click.stop="renameConv(c)">✎</button>
             <button class="border-0 bg-transparent text-dim text-[12px] px-1 py-0.5 rounded hover:text-danger hover:bg-hover" title="删除" @click.stop="delConv(c)">✕</button>
           </div>
           <div class="flex items-center gap-1.5" @click="selectConv(c.id)">
