@@ -88,6 +88,14 @@ func toolSkill(dir string) plugins.Tool {
 }
 
 func findSkillFile(dir, name string) string {
+	// 0) 跨分类查找（<category>/<name>/SKILL.md），分类布局也支持按名加载。
+	//    以相对 dir 的路径返回，调用方 filepath.Join(dir, file) 即可。
+	if p, _ := resolveSkillPath(dir, name); p != "" {
+		if rel, err := filepath.Rel(dir, p); err == nil {
+			return rel
+		}
+		return p
+	}
 	// 1) 子目录形式：<name>/SKILL.md（大小写不敏感）
 	entries, err := os.ReadDir(dir)
 	if err != nil {

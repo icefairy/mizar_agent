@@ -68,7 +68,21 @@ func notifySkillChanged(path string) {
 	}
 }
 
+// validSkillName 校验技能名：单层安全标识符，或 "category/name" 形式（分类限定）。
 func validSkillName(name string) error {
+	parts := strings.Split(strings.ReplaceAll(name, ":", "/"), "/")
+	if len(parts) == 2 {
+		if err := validSkillName(parts[1]); err != nil {
+			return err
+		}
+		if safeSegment(parts[0]) != nil {
+			return fmt.Errorf("分类名非法")
+		}
+		return nil
+	}
+	if len(parts) != 1 {
+		return fmt.Errorf("技能名只能是 <name> 或 <category>/<name>")
+	}
 	if name == "" || len(name) > 64 {
 		return fmt.Errorf("技能名需 1-64 字符")
 	}
@@ -81,7 +95,12 @@ func validSkillName(name string) error {
 	return nil
 }
 
+// skillPath 返回技能 SKILL.md 路径：已存在（含分类目录里的）就返回实际路径，
+// 否则回退到顶层 <name>/SKILL.md（新建时的默认落点）。
 func skillPath(skillsDir, name string) string {
+	if p, _ := resolveSkillPath(skillsDir, name); p != "" {
+		return p
+	}
 	return filepath.Join(skillsDir, name, "SKILL.md")
 }
 
@@ -94,13 +113,35 @@ func skillList(skillsDir string) (string, error) {
 		return "", err
 	}
 	var out []string
+	add := func(cat, dir string) {
+		p := filepath.Join(dir, "SKILL.md")
+		if !fileExists(p) {
+			return
+		}
+		fm, _ := readFrontmatter(p)
+		label := filepath.Base(dir)
+		if cat != "" {
+			label = cat + "/" + label
+		}
+		out = append(out, fmt.Sprintf("- **%s**: %s", label, fm["description"]))
+	}
 	for _, e := range entries {
 		if !e.IsDir() {
 			continue
 		}
-		p := skillPath(skillsDir, e.Name())
-		fm, _ := readFrontmatter(p)
-		out = append(out, fmt.Sprintf("- **%s**: %s", e.Name(), fm["description"]))
+		top := filepath.Join(skillsDir, e.Name())
+		if fileExists(filepath.Join(top, "SKILL.md")) {
+			add("", top) // 未分类
+			continue
+		}
+		// 分类目录：列出其下的技能
+		if subs, err := os.ReadDir(top); err == nil {
+			for _, se := range subs {
+				if se.IsDir() {
+					add(e.Name(), filepath.Join(top, se.Name()))
+				}
+			}
+		}
 	}
 	if len(out) == 0 {
 		return "暂无技能", nil
@@ -131,14 +172,21 @@ func skillWrite(skillsDir, op, name, description, content string) (string, error
 		return "", fmt.Errorf("skill_manage %s: 缺少 description", op)
 	}
 	dir := filepath.Join(skillsDir, name)
+	if p, _ := resolveSkillPath(skillsDir, name); p != "" {
+		dir = filepath.Dir(p) // 已有技能（可能在分类目录里）就地更新，不另起一份
+	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", err
 	}
 	body := content
-	if body == "" {
-		body = "# " + name
+	baseName := name
+	if i := strings.LastIndexAny(name, "/:"); i >= 0 {
+		baseName = name[i+1:]
 	}
-	md := fmt.Sprintf("---\nname: %s\ndescription: %s\n---\n\n%s\n", name, strings.TrimSpace(description), strings.TrimSpace(body))
+	if body == "" {
+		body = "# " + baseName
+	}
+	md := fmt.Sprintf("---\nname: %s\ndescription: %s\n---\n\n%s\n", baseName, strings.TrimSpace(description), strings.TrimSpace(body))
 	if err := os.WriteFile(skillPath(skillsDir, name), []byte(md), 0o644); err != nil {
 		return "", err
 	}
@@ -187,6 +235,12 @@ func skillDelete(skillsDir, name string) (string, error) {
 		return "", err
 	}
 	os.Remove(filepath.Dir(p)) // 目录空则删除，失败忽略
+	// 分类目录空了也顺手清掉（别留一堆空壳分类）。
+	if parent := filepath.Dir(filepath.Dir(p)); parent != filepath.Clean(skillsDir) {
+		if ents, err := os.ReadDir(parent); err == nil && len(ents) == 0 {
+			_ = os.Remove(parent)
+		}
+	}
 	notifySkillChanged(p)
 	return fmt.Sprintf("已删除技能 %q", name), nil
 }
