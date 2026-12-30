@@ -532,7 +532,17 @@ func (s *Server) handleConversations(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"conversation": c})
 	case http.MethodDelete:
 		id := r.URL.Query().Get("id")
-		if id == "" || !st.delete(id) {
+		if id == "" {
+			errJSON(w, http.StatusBadRequest, "id required")
+			return
+		}
+		// 正在跑的会话不许删：删除会 drop 掉它的 Agent 实例 + RemoveAll 工作空间目录，
+		// 本轮结果静默丢失、工作目录被删（2026-12-30 审计）。
+		if s.runLiveFor(id) {
+			errJSON(w, http.StatusConflict, "该会话正在运行，请先停止再删除")
+			return
+		}
+		if !st.delete(id) {
 			errJSON(w, http.StatusNotFound, "conversation not found")
 			return
 		}

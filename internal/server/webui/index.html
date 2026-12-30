@@ -71,7 +71,7 @@
           <button id="modeAgent" class="px-3.5 py-[5px] border-none rounded-md text-[13px] max-[721px]:flex-1 max-[721px]:px-0 max-[721px]:py-2 max-[721px]:text-center" type="button" :class="mode === 'agent' ? 'bg-panel text-fg font-semibold [box-shadow:var(--shadow)]' : 'bg-transparent text-dim'" @click="setMode('agent')">Agent 模式</button>
         </div>
         <div class="ml-auto flex items-center gap-2 max-[721px]:gap-1.5">
-          <span id="modelTag" class="text-[12px] text-dim max-w-[220px] overflow-hidden text-ellipsis whitespace-nowrap max-[721px]:hidden">{{ modelTag }}</span>
+          <span id="modelTag" class="text-[12px] text-dim max-w-[220px] overflow-hidden text-ellipsis whitespace-nowrap max-[721px]:max-w-[120px]" title="当前模型（/model 可切换）">{{ modelTag }}</span>
           <button id="wsBtn" class="px-2.5 py-2 border border-line rounded-lg bg-transparent text-fg text-[13px] hover:bg-hover" type="button" title="本会话工作空间（上传/下载文件）" @click="openWsPanel">📁</button>
           <button id="themeBtn" class="px-2.5 py-2 border border-line rounded-lg bg-transparent text-fg text-[13px] hover:bg-hover" type="button" title="切换主题" @click="toggleTheme">{{ theme === 'dark' ? '☀️' : '🌙' }}</button>
           <button id="abortBtn" class="px-2.5 py-2 border border-line rounded-lg bg-transparent text-fg text-[13px] hover:bg-hover" type="button" :class="{hidden: !abortVisible}" @click="requestStop">中止</button>

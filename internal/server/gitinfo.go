@@ -5,6 +5,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
+	"time"
 )
 
 // gitInfo 工作目录的版本控制状态（供 Web UI 状态栏展示，对齐 TUI 项目行）。
@@ -14,9 +16,34 @@ type gitInfo struct {
 	Dirty  int    `json:"dirty,omitempty"`  // 未提交改动条数
 }
 
-// collectGitInfo 采集工作目录的 git 状态。非仓库或 git 不可用时返回零值。
-// 注意：每次调用会 fork git 进程，调用方应做节流/缓存（状态栏轮询间隔 ≥1.5s 可接受）。
+// gitCache 给 collectGitInfo 加个短 TTL 缓存：/web/api/status 每 1.5s 被前端轮询
+// （多标签页还在放大），每次都 fork 2-3 个 git 进程太浪费（2026-12-30 审计）。
+var gitCache struct {
+	mu    sync.Mutex
+	at    time.Time
+	dir   string
+	value gitInfo
+}
+
+const gitCacheTTL = 3 * time.Second
+
+// collectGitInfo 采集工作目录的 git 状态（带 3s 缓存）。非仓库或 git 不可用时返回零值。
 func collectGitInfo(dir string) gitInfo {
+	gitCache.mu.Lock()
+	if gitCache.dir == dir && time.Since(gitCache.at) < gitCacheTTL {
+		v := gitCache.value
+		gitCache.mu.Unlock()
+		return v
+	}
+	gitCache.mu.Unlock()
+	g := collectGitInfoUncached(dir)
+	gitCache.mu.Lock()
+	gitCache.dir, gitCache.at, gitCache.value = dir, time.Now(), g
+	gitCache.mu.Unlock()
+	return g
+}
+
+func collectGitInfoUncached(dir string) gitInfo {
 	var g gitInfo
 	if dir == "" || !isDir(dir) {
 		return g
