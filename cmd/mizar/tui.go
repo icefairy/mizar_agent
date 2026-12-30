@@ -2705,6 +2705,59 @@ func (m *tuiModel) submitInput(s string) {
 	m.startTask(s)
 }
 
+// deliverAIInput 把一条外部文本喂进 TUI 输入流 —— 宿主函数 ai_input(text, mode) 的
+// TUI 接收端（A2A 自动模式等外部来源用）。
+//
+// 语义 = 用户自己把这句话打进输入框回车（submitInput），或显式 /queue：
+//   - steer（默认，插话）：正在跑 → agent.Steer 进当前循环 + 上屏 + 记 toolLog（与
+//     submitInput 的运行中分支完全一致）；空闲 → startTask 起一轮新任务。
+//   - queue（排队）：正在跑 / 取消中 → 入 m.queue，本轮结束自动发送；空闲 → startTask。
+//
+// 回调来自插件 goroutine（如 UDP 收包），改 UI 状态必须投递回事件循环线程。
+// 返回 false 表示 TUI 还没跑起来（没人能接），调用方据此决定要不要回落提示。
+func (m *tuiModel) deliverAIInput(text, mode string) bool {
+	text = strings.TrimSpace(text)
+	if text == "" || !m.running.Load() {
+		return false
+	}
+	m.app.QueueUpdateDraw(func() { m.handleInjectedInput(text, mode) })
+	return true
+}
+
+// handleInjectedInput 在事件循环线程里执行注入（deliverAIInput 投过来的闭包）。
+func (m *tuiModel) handleInjectedInput(text, mode string) {
+	if mode == "queue" {
+		if m.loading || m.canceling.Load() {
+			m.queue = append(m.queue, text)
+			m.renderQueue()
+			m.addChatLine(chatLine{
+				role:    "cmd",
+				content: fmt.Sprintf("⏳ 外部输入已排队（共 %d 条）—— 本轮结束后自动发送", len(m.queue)),
+				ts:      time.Now(),
+			})
+			return
+		}
+		m.startTask(text)
+		return
+	}
+	// steer（默认，插话）：与 submitInput 的运行中分支同口径
+	if m.canceling.Load() {
+		m.queue = append(m.queue, text)
+		m.renderQueue()
+		return
+	}
+	if m.loading {
+		m.agent.Steer(text)
+		m.liveMu.Lock()
+		m.toolLog = append(m.toolLog, agent.Message{Role: agent.RoleUser, Content: text})
+		m.liveMu.Unlock()
+		m.addChatLine(chatLine{role: "user", content: text, ts: time.Now()})
+		m.renderAllDirect()
+		return
+	}
+	m.startTask(text)
+}
+
 // popQueue 取出队首消息（FIFO：先排的先发）；队列为空返回 ""。
 func (m *tuiModel) popQueue() string {
 	if len(m.queue) == 0 {
@@ -3525,6 +3578,8 @@ func runTUI(a *agent.Agent, st *session.Store, sessionID *string, titleCache *se
 	m.mcpStats = mcpStats
 	// 后台自学习等轻提示 → 状态栏 toast（仅在有写入时才推，见 BackgroundReview）。
 	registerUINotice(func(_, text string) { m.showNotice(text) })
+	// 外部输入注入（宿主函数 ai_input → A2A 自动模式等）：等同用户在输入框回车。
+	registerAIInput(m.deliverAIInput)
 	// 插件状态段（status_bar 宿主函数）变化 → 重绘项目行（第一行）。
 	// 回调可能来自任意 goroutine（插件定时器/收包），必须投递回事件循环。
 	uistatus.OnChange(func() {

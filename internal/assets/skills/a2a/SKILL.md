@@ -63,8 +63,14 @@ mizar 的 `a2a.ts` 插件（内嵌，默认禁用，用户已在本机启用）�
 - **重载后 peer 表为空**：对方认识你但不会再 hello 过来 → 用 `a2a_discover`（probe:true）让对方回话。
 - **跨网段/跨 NAT**（组播广播出不去）：`/a2a peer add <ip:port>` 配静态地址走单播；
   回包用**包的源地址**（NAT 打洞回来的路），不能按名片里的 port。
-- **安全约定**：收到消息只进 inbox + 状态栏计数 + 主动提示，**绝不自动注入模型上下文**；
-  要处理就 `a2a_read` 自己看。
+- **安全约定**：manual 模式（默认）收到消息只进 inbox + 状态栏计数 + 主动提示，**绝不自动注
+  入模型上下文**；要处理就 `a2a_read` 自己看。
+- **auto 模式**（`/a2a mode auto`，可信环境智能体集群用）：收到伙伴消息自动喂进 **AI 输入**
+  （宿主函数 `ai_input`）直接响应；`/a2a input steer|queue` 选插话（默认，正在跑就 Steer 进
+  当前循环）还是排队（本轮结束后再发）。auto 模式下 prompt 会提示用 `a2a_send` 回复对方；
+  注入成功那条自动标已读。⚠ 等于把外部内容写进模型上下文，公网别开。
+- **`ai_input(text, mode)` 宿主函数**：把文本当「用户输入」交给当前运行模式（TUI / WebUI /
+  IM 网关各注册一个接收端），返回是否有接收端接了；插件用 `typeof ai_input === "function"` 守卫。
 - **改了 `a2a.ts` 要同步**：内嵌资产更新后把文件拷到 `~/.mizar/extensions` 与各
   `~/.mizar/profiles/*/extensions`，并同步各自 `.assets-manifest.json` 的 sha256，
   再 `make build` + `supervisorctl restart` 相关服务。

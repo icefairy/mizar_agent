@@ -12,6 +12,22 @@
 - **base 版（ZIG=0）默认 UPX 压缩**：`Makefile` 新增 `UPX ?= $(if $(ZIG_ON),0,1)` 与 `upx_compress` 宏（`upx -9`，未装 upx / 压失败只告警不阻断），release / release-amd64 / release-arm64 / release-windows 各产物编完即压；`scripts/build-win7.sh` 同样在 `ZIG=0` 且 `UPX=1` 时压（已压过则跳过）。
 - `.github/workflows/release-assets.yml`：装 upx；先编 full（ZIG=1）改名 `*-full`，再编 base（ZIG=0，UPX）改名 `*-upx`；压缩与清理清单同步。
 
+### ✨ a2a 自动模式（收到伙伴消息直接进 AI 输入）
+- **a2a `mode`（默认 manual，可切 auto）+ `input_mode`（默认 steer 插话，可切 queue 排队）**：
+  - `manual`（默认）：保持原有安全约定——收到消息只进 inbox + 状态栏计数 + 主动提示（`notify_user`），**绝不注入模型上下文**，用户自己 `/a2a read` 决定。
+  - `auto`：收到伙伴消息后直接喂进 **AI 输入**（宿主函数 `ai_input`），AI 直接响应；用于**可信环境**构建智能体集群（⚠ 等于把外部内容写进模型上下文，公网别开）。注入成功的那条消息自动标已读。
+  - `input_mode`：`steer`（默认，插话）= 正在跑就 Steer 进当前循环（下一次 LLM 调用前注入）；`queue`（排队）= 本轮任务结束后再发。
+  - 新命令：`/a2a mode manual|auto`、`/a2a input steer|queue`（`/a2a` 状态总览与 `/a2a help` 均显示当前值；`@complete` 带候选）。auto 模式下 prompt 里会点明用 `a2a_send` 工具回复对方。
+- **新宿主函数 `ai_input(text, mode)`**：把一段外部文本当「用户输入」交给当前运行模式的 AI，返回是否有接收端接了。扇出注册表（`registerAIInput`，同 uiNotices 一套），三种运行模式各注册一个接收端：
+  - **TUI**：等价用户在输入框回车（steer：运行中 `agent.Steer` + 上屏 + 记 toolLog；空闲 `startTask`；queue：入 `m.queue`）；
+  - **WebUI / `-serve`**：后台在主 agent 上起一轮 Run（steer 时若 `s.agent` 正在跑则直接 Steer），本轮并回 `a.agent.Initial` 保持上下文连续，答复通过 `ui_notice` 推给前端；
+  - **IM 网关（`-gateway`）**：投给唯一在跑的会话；没有就投主渠道会话（`feishu.home_channel`，没起过会话就按同 key 建一个）；steer `chatSession.steer`，否则 `submit`（自动排队）。
+  - 老版本二进制没有这个宿主函数时，插件 `typeof ai_input === "function"` 守卫后回落成提示，不抛异常。
+
+### 🧪 测试
+- `internal/engine/a2a_plugin_auto_test.go`：把真 `a2a.ts` 编译进引擎跑全链路（真 UDP 回环，自建端口/假组播组）——auto+steer / auto+queue 都调 `ai_input`（prompt 含来源与正文、消息标已读），manual 不调只提示。
+- `cmd/mizar/ai_input_test.go`（扇出/归一化/空文本）、`internal/gateway/ai_input_test.go`（插话/排队/主渠道/无目标）、`internal/server/ai_input_test.go`（主 agent 起一轮并回写 Initial）。
+
 ## [未发布] — 2026-12-29 本地构建默认不再内嵌 Zig；GitHub Actions 出的包仍带 Zig
 
 ### 🔧 构建
