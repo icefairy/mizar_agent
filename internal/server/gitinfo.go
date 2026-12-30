@@ -1,6 +1,8 @@
 package server
 
 import (
+	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -82,11 +84,41 @@ func shortDirPath(p string) string {
 	return parent + "/" + base
 }
 
+// gitCmdTimeout 单次 git 命令的执行上限。
+//
+// /web/api/status 每 1.5s 被前端（多标签页还在放大）轮询，3s 缓存只是降频；
+// 原实现用 exec.Command 无超时，一个卡住的 git（index.lock、NFS 卡顿、超大仓库）
+// 会把 handler goroutine 永久挂住——每次轮询多挂一个。
+// 用变量而非 const：单测里缩短它以免拖慢测试。
+var gitCmdTimeout = 3 * time.Second
+
+// runGitIn 执行 git 命令，带硬超时。
+//
+// 为什么光用 exec.CommandContext 不够：git 会 fork 子进程（分页器/钩子/包装脚本），
+// context 只能 kill 直接子进程，孙进程仍持有 stdout 管道 → cmd.Output() 会一直等到
+// 管道关闭（实测假 git `sh -c "sleep 10"` 让 200ms 的超时拖成 10s）。
+// 所以再加一层 select：超时立刻返回错误（handler 不被挂住），同时 cancel 尽力 kill，
+// 悬空的 goroutine 会在 git 真正退出后自行收尾。
 func runGitIn(dir string, args ...string) (string, error) {
-	cmd := exec.Command("git", args...)
+	ctx, cancel := context.WithTimeout(context.Background(), gitCmdTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = dir
-	out, err := cmd.Output()
-	return string(out), err
+	type res struct {
+		out string
+		err error
+	}
+	ch := make(chan res, 1) // 带缓冲：超时后 goroutine 仍能写入并退出，不泄漏
+	go func() {
+		out, err := cmd.Output()
+		ch <- res{string(out), err}
+	}()
+	select {
+	case r := <-ch:
+		return r.out, r.err
+	case <-ctx.Done():
+		return "", fmt.Errorf("git %s 超时（%s）", strings.Join(args, " "), gitCmdTimeout)
+	}
 }
 
 func isDir(p string) bool {
