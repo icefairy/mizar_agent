@@ -1,4 +1,4 @@
-// @version 1.4.0
+// @version 1.4.1
 /**
  * A2A —— 局域网 P2P 智能体协作（自发现 + 消息 + 状态栏）
  *
@@ -292,6 +292,31 @@ const RELAY_ID_MAX = 400;
 const relayIds: Record<string, number> = {};
 const relayOrder: string[] = [];
 
+// 中转日志：hello/beat 是心跳/发现包（每 15s 一轮 × 每个节点，还会互相转发），
+// 逐条打印会把后台日志刷满（实测每天几千行） —— 这类包**完全不打印**，只静默计数。
+// 只有 msg（真消息）才记日志，且 60s 窗口内最多一行（带窗口里的条数）。
+const RELAY_LOG_SEC = 60;
+let relayLogAt = 0;
+let relayLogMsg = 0;
+let relayLogLast = "";
+
+function relayLog(p: any, id: string, hops: number, n: number): void {
+  const t = String(p.t || "?");
+  if (t !== "msg") return; // 心跳/发现包不打印（见上）
+  const now = time_unix();
+  relayLogMsg++;
+  relayLogLast = t + " id=" + id.slice(0, 8) + " from=" + String(p.from || p.name || "?") +
+    " hops=" + hops + " → " + n + " 个目标";
+  if (relayLogAt > 0 && now - relayLogAt < RELAY_LOG_SEC) return; // 窗口内攒着，只在窗口头打一行
+  relayLogAt = now;
+  const cnt = relayLogMsg;
+  relayLogMsg = 0;
+  try {
+    log("a2a: 中转 " + (cnt > 1 ? cnt + " 个消息，最近 " : "") + relayLogLast +
+      (cnt > 1 ? "（每 " + RELAY_LOG_SEC + "s 最多一行）" : ""));
+  } catch (e) { /* ignore */ }
+}
+
 // relaySeen 这个包 id 是否已经转发过（转发用独立表，不占 handleMsg 的去重表）。
 function relaySeen(id: string): boolean {
   if (!id) return true; // 没有 id 的包不转发（无法去重，宁可不转）
@@ -351,13 +376,7 @@ function relayForward(p: any, fromAddr: string): boolean {
   for (let i = 0; i < targets.length; i++) {
     try { udp_send(udpSock, targets[i], data); n++; } catch (e) { /* ignore */ }
   }
-  if (n > 0) {
-    try {
-      log("a2a: 中转 " + String(p.t || "?") + " id=" + id.slice(0, 8) +
-        " from=" + String(p.from || p.name || "?") + " hops=" + (hops + 1) +
-        " → " + n + " 个目标");
-    } catch (e) { /* ignore */ }
-  }
+  if (n > 0) relayLog(p, id, hops + 1, n);
   return n > 0;
 }
 
