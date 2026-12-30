@@ -506,7 +506,7 @@
   </div>
 
   <!-- ask_user_question 问答弹窗（模型需要用户选择时弹出；无超时，一直等用户作答） -->
-  <div id="askModal" class="modal" v-if="ask" @keydown.enter.prevent="submitAsk">
+  <div id="askModal" class="modal" v-if="ask" @keydown.enter="onAskEnter($event)">
     <div class="modal-card ask-card">
       <div class="modal-head">
         <h2 id="askTitle">{{ askTitle }}</h2>
@@ -526,10 +526,14 @@
                 <div class="odesc" v-if="o.description">{{ o.description }}</div>
               </span>
             </label>
+            <!-- 选项之外自由作答：每道有选项的题都留一个输入框（允许多选时既勾选项又补一句） -->
+            <input class="ask-free" type="text"
+                   :placeholder="q.multi_select ? '其他：补充选项之外的答案（可留空）' : '其他：输入选项之外的答案（填了就按它作答）'"
+                   :value="ask.free[qidOf(q, qi)] || ''" @input="onFreeInput(q, qi, $event.target.value)">
           </template>
           <template v-else>
             <input class="ask-free" type="text" placeholder="输入你的回答"
-                   :value="ask.free[qidOf(q, qi)] || ''" @input="ask.free[qidOf(q, qi)] = $event.target.value">
+                   :value="ask.free[qidOf(q, qi)] || ''" @input="onFreeInput(q, qi, $event.target.value)">
           </template>
         </div>
       </div>

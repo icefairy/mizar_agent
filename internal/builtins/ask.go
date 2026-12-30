@@ -37,9 +37,10 @@ type Answer struct {
 //   - Server/CLI 模式（AskUser == nil）：返回降级提示 "无交互界面，请基于已有信息自主决策"
 func toolAskUser() plugins.Tool {
 	return plugins.Tool{
-		Name:        "ask_user_question",
-		NoTimeout:   true,
-		Description: "Ask the user a concise question when you need confirmation, a choice, or missing information before proceeding. Send one or more questions with stable ids. When options are provided the user answers by picking a letter (A, B, C...) in interactive terminals or by replying with the option letter in a follow-up message (non-interactive environments). Digits are also accepted for backward compatibility. Args: {questions: array(of question objects: id string, question string, header? string, options? array of label/description, multi_select? bool)}",
+		Name:      "ask_user_question",
+		NoTimeout: true,
+		Description: "Ask the user a concise question when you need confirmation, a choice, or missing information before proceeding. Send one or more questions with stable ids. When options are provided the user answers by picking a letter (A, B, C...) in interactive terminals or by replying with the option letter in a follow-up message (non-interactive environments). Digits are also accepted for backward compatibility. Args: {questions: array(of question objects: id string, question string, header? string, options? array of label/description, multi_select? bool)}. " +
+			"注意：用户在界面上也可以在选项之外自由作答，返回值不保证等于某个选项标签（可能是任意文本）；应把回答当作自由文本来理解。",
 		Run: func(args string) (string, error) {
 			if agentAskUser == nil {
 				// 无交互界面（Server/管道/CI）：不能阻塞等待，但可变相达成——

@@ -1527,7 +1527,23 @@
           if (!ev.target.checked && idx >= 0) cur.splice(idx, 1);
         } else {
           S.ask.picked[qid] = [label];
+          // 单选：勾了选项就清掉「其他」里已填的自定义文本，避免两个答案打架（以最后一次操作为准）
+          if (S.ask.free[qid]) S.ask.free[qid] = "";
         }
+      }
+      // onFreeInput 处理「其他」自由作答（有选项的题也允许）。
+      // 单选：填了就按它作答 → 清掉已勾选项；多选：作为额外一项追加（与已勾选项共存）。
+      function onFreeInput(q, qi, val) {
+        if (!S.ask) return;
+        const qid = qidOf(q, qi);
+        S.ask.free[qid] = val;
+        if (val && String(val).trim() && !q.multi_select) S.ask.picked[qid] = [];
+      }
+      // onAskEnter 弹窗内回车提交：输入法组合中（拼音选词）的回车不算提交
+      function onAskEnter(e) {
+        if (!e || e.isComposing || e.keyCode === 229) return;
+        e.preventDefault();
+        submitAsk();
       }
       async function submitAsk() {
         if (!S.ask || S.ask.busy) return;
@@ -1550,9 +1566,19 @@
             continue;
           }
           const picked = S.ask.picked[qid] || [];
-          if (!picked.length) { S.ask.msg = "请选择第 " + (qi + 1) + " 个问题的选项"; return; }
-          if (q.multi_select) answers.push({ id: qid, value: picked[0], values: picked });
-          else answers.push({ id: qid, value: picked[0] });
+          // 「其他」自填文本：单选时填了就按它作答（优先于选项）；
+          // 多选时作为额外一项追加（与已勾选项共存）。
+          const free = String(S.ask.free[qid] || "").trim();
+          if (q.multi_select) {
+            const vals = picked.slice();
+            if (free) vals.push(free);
+            if (!vals.length) { S.ask.msg = "请选择第 " + (qi + 1) + " 个问题的选项，或填写自定义答案"; return; }
+            answers.push({ id: qid, value: vals[0], values: vals });
+          } else {
+            const val = free || picked[0] || "";
+            if (!val) { S.ask.msg = "请选择第 " + (qi + 1) + " 个问题的选项，或填写自定义答案"; return; }
+            answers.push({ id: qid, value: val });
+          }
         }
         S.ask.busy = true;
         S.ask.msg = "提交中…";
@@ -2440,7 +2466,7 @@
         // 日志区事件
         openLightbox,
         // ask 弹窗
-        qidOf, isPicked, onPick, submitAsk,
+        qidOf, isPicked, onPick, onFreeInput, onAskEnter, submitAsk,
         // 队列
         dropQueue, queueBadgeCls, queueBadgeLabel, queueStale,
         // 输入区

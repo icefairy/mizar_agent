@@ -170,3 +170,28 @@ func TestAskUserDescriptionMentionsLetterOptions(t *testing.T) {
 		t.Fatalf("Description 不该再说 number 选项: %s", desc)
 	}
 }
+
+// 用户可以在选项之外自由作答（WebUI 的「其他」输入框 / TUI 直接打字）：
+// 答案值不等于任何选项标签时，必须原样回传给模型，不能被丢弃或改写成某个选项。
+func TestAskUserQuestionFreeFormAnswerPassthrough(t *testing.T) {
+	SetAskUser(func(questionsJSON string) (string, error) {
+		// 单选：随手写的一句；多选：勾了 A + 自填一句
+		return `[{"id":"one","value":"两个都不要，改成方案D"},` +
+			`{"id":"many","value":"方案A","values":["方案A","再加一条：要能离线跑"]}]`, nil
+	})
+	defer SetAskUser(nil)
+	out, err := toolAskUser().Run(`[{"id":"one","question":"选哪个？","options":[{"label":"方案A"},{"label":"方案B"}]},` +
+		`{"id":"many","question":"要哪些特性？","multi_select":true,"options":[{"label":"方案A"},{"label":"方案B"}]}]`)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !strings.Contains(out, "两个都不要，改成方案D") {
+		t.Fatalf("选项外的自由作答应原样回传:\n%s", out)
+	}
+	if !strings.Contains(out, "再加一条：要能离线跑") {
+		t.Fatalf("多选里自填的一条应原样回传:\n%s", out)
+	}
+	if !strings.Contains(out, "方案A") {
+		t.Fatalf("多选已勾选项应保留:\n%s", out)
+	}
+}
