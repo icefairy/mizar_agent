@@ -315,9 +315,10 @@ git push github vX.Y.Z
 
 Win7 按需（`with_win7`）时同样两份。也可在 Actions 页面手动 `workflow_dispatch` 指定 tag 重跑。
 
-**Gitee 制品（本地编译上传，Gitee CI/CD 收费）**：发完 GitHub Release 后，在本机出同样两份资产并用
+**Gitee 制品（本地编译上传，Gitee CI/CD 收费）**：发完 GitHub Release 后，在本机出资产并用
 `python3 tools/gitee_release_upload.py create vX.Y.Z --notes-file /tmp/notes.md` 上传到 Gitee Release
-（凭据 `~/.mizar/gitee-token`，Gitee 是国内站直连、不走代理）。
+（凭据 `~/.mizar/gitee-token`，Gitee 是国内站直连、不走代理）。**Gitee 只传 base 版（`-upx`，3 平台各 ~22MB）**——
+full 版 66~107MB 超过 Gitee 附件体积限制，不传，要 full 去 GitHub 下。
 
 **自动更新**：`mizar` 启动时会异步查 GitHub + Gitee 的最新 Release，有新版会推一条轻提示；
 `/update` 下载并替换当前二进制（优先 Gitee 直连，失败回退 GitHub；`/update full` 取 full 版）。

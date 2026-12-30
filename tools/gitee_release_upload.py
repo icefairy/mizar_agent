@@ -27,14 +27,12 @@ OWNER = "icefairy"
 REPO = "mizar"
 API = f"https://gitee.com/api/v5/repos/{OWNER}/{REPO}"
 TOKEN_FILE = Path.home() / ".mizar" / "gitee-token"
-# base 版（UPX）+ full 版（内嵌 Zig）各三平台
+# Gitee 只传 base 版（UPX，3 平台，~21~24MB/个）。
+# full 版（内嵌 Zig，66~107MB）超过 Gitee 发行版附件体积限制，不传 —— 要 full 去 GitHub 下。
 DEFAULT_ASSETS = [
     "mizar-linux-amd64-upx.xz",
     "mizar-linux-arm64-upx.xz",
     "mizar-windows-amd64.exe-upx.xz",
-    "mizar-linux-amd64-full.xz",
-    "mizar-linux-arm64-full.xz",
-    "mizar-windows-amd64.exe-full.xz",
 ]
 
 
