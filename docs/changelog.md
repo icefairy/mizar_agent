@@ -1,4 +1,4 @@
-## [未发布] — a2a 空闲时把 peer 消息全文直接显示给用户（idle_show）
+## [v1.0.6] — 2026-12-30 WebUI 体验大修 · repo_map 符号级地图 · a2a 中转/空闲显示 · 内置资产按版本号同步
 
 ### ✨ 新特性
 - **a2a 插件 `idle_show`（默认开）**：manual 模式下收到伙伴消息时，若 mizar 空闲（`is_busy()` 为假）
@@ -20,7 +20,7 @@
 - `cmd/mizar/ui_busy_say_test.go`（两个扇出表）、`internal/server/ai_input_test.go`（`SayNotice`/`IsBusy`）、
   `internal/gateway/ai_input_test.go`（`IsBusy`/`SayHome`）。
 
-## [未发布] — 2026-12-30 内部命令输出不进上下文 · 仓库地图精简（简介 + 顶层目录统计）
+### [未发布] — 2026-12-30 内部命令输出不进上下文 · 仓库地图精简（简介 + 顶层目录统计）
 
 ### 🐞 修复
 
@@ -50,7 +50,7 @@
   `cmd/*/main.go`、`main.*`、`src/main.*` 入口）」，末尾提示用带 query 的地图看单文件/符号。
   `maxFiles` 语义随之改为「顶层目录列出上限」（`/repomap` 与 `repo_map` 默认 20）。
 
-## [未发布] — 2026-12-30 repo_map 符号级地图：query 相关度 + token 预算 + 符号缓存
+### [未发布] — 2026-12-30 repo_map 符号级地图：query 相关度 + token 预算 + 符号缓存
 
 ### ✨ 新特性
 
@@ -70,7 +70,7 @@
 - **技能随内置资产发布**：`internal/assets/skills/repo-map/SKILL.md`（v1.0.0），
   老机器启动即按版本号自动覆盖更新。
 
-## [未发布] — 2026-12-30 a2a 自动中转（relay）· /repomap 与仓库地图摘要
+### [未发布] — 2026-12-30 a2a 自动中转（relay）· /repomap 与仓库地图摘要
 
 ### ✨ 新特性
 
@@ -99,7 +99,7 @@
 - `cmd/mizar/repomapcmd_test.go`、`internal/repo/repo_map_test.go`（Summary / 跳过依赖
   目录）、`internal/agent/repo_mapprompt_test.go`（摘要生成 / 非项目不注入 / volatile 注入）。
 
-## [未发布] — 2026-12-30 内置资产同步改为「只看版本号」
+### [未发布] — 2026-12-30 内置资产同步改为「只看版本号」
 
 ### 🔄 变更
 
@@ -122,6 +122,39 @@
 - `internal/assets/assets_test.go`：版本号解析（TS 注释 / frontmatter / 正文不算）、
   旧版被覆盖并备份、现场版本更高保留、无版本号视为 0.0.0、旧清单被清理、内置资产
   必须声明版本号。
+
+### WebUI 体验大修：斜杠命令补全 · 资产面板 · 稳定性修复
+
+### ✨ 新特性
+- **WebUI 斜杠命令补全**（`internal/server/webassets.go` + 前端）：进入应用时拉一次命令清单，输入 `/` 显示候选行
+  （名字 + 一句话描述，最多 8 条），Tab 补全第一个匹配，点击即填入。
+- **WebUI 资产面板**（`/web/api/{skills,plugins,a2a,market}` + 侧栏「🧩 技能/插件/A2A」）：技能启停、插件启停/重载、
+  A2A 名片（未读 / 模式切换 / 标已读）、技能市场搜索与安装；`Config` 新增 5 个回调，main 注入；
+  `skills.Manager.AllWithDisabled()` 让管理面板能列出被禁用项。
+- **`ask_user_question` 弹窗支持自由作答**：有选项的题也带「其他」输入框，选项外文本原样回传；
+  弹窗回车走输入法守卫（选词回车不提交）。
+- **会话重命名入口**（侧栏 ✎，PATCH `/web/api/conversation`，后端早有、此前无入口）。
+
+### 🐞 修复
+- **WebUI 斜杠命令**：`/reset` `/new` `/session` `/fork` `/export` `/handoff` `/quit` 等在 WebUI 语义错位的命令
+  改为明确拒绝并指路（此前假成功）；`/stop` 按会话打到克隆实例；`/queue` 指路输入区开关；`/apikey` 拒绝明文入史。
+- **斜杠命令执行后前端重拉 settings**；`quickSave` 只 POST 改动字段；`/model` `/think` `/provider` 后头部标签即时更新。
+- **中文输入法选词回车不再误发送**（`isComposing` / keyCode 229）；`esc()` 补转义引号 + `safeURL` 白名单（拦 `javascript:`）。
+- **WS 自死锁**：`send()` 队列满分支不再持 `sendMu` 调 `close()`；`webui.go` 统一 `settingsView()`、`applySettings` 可清空。
+- **运行中会话禁止删除**（409「请先停止再删除」）；删除会话时清理事件回放缓冲（`evtLog.drop()`），内存不再只涨不落。
+- **`/web/api/status` 卡死**：git status 采集加 3s 硬超时 + 3s TTL 缓存；会话 Agent 池加 LRU 上限（64，跑着的不淘汰）。
+- **webstore 原子写**（tmp+fsync+rename）；解析失败存 `.corrupt` 留证；status 轮询页面隐藏时暂停。
+- 移动端 ≤720px 状态栏也显示模型名；`.history-hint` 未定义 CSS 变量修正；`/help` 等命令输出保留空格排版。
+
+### 合并期修复（timeout / mcp / session_search / compact / cmd）
+- **内置工具执行上限跟随自身 `timeout` 参数**（`plugins.Tool.TimeoutFor` 钩子）：`bash` 带 `timeout:300` 不再 30s 被掐断；
+  超时文案交代副作用可能已发生。
+- **MCP**：stdio 服务端 JSON-RPC error（code+message）原样带出；子进程退出后等待中的调用立刻报错（附 stderr 尾部）；
+  dead 连接自动摘除重建（`StdioTransport.Closed()`）。
+- **session_search**：LIKE 路径转义 `%`/`_`（`ESCAPE '\'`）；摘要定位到首个命中词；按 `ts DESC, seq DESC` 排序。
+- **compact**：图片附件按 1200 token/张计入估算，多模态历史不再压缩触发偏晚。
+- **cmd**：TUI 命令默认超时 5s → 30s，`/model` 与 `/provider` 显式声明 60s。
+- **agent**：`Clone` 补齐 `SkillRelevant`/`Policy` 等进程级字段 + 技能提示段共享 + 技能写入后自动重载。
 
 ## [v1.0.5] — 2026-12-30 自动检查更新 + /update · a2a 自动模式 · base 版默认 UPX · Gitee 制品
 
