@@ -114,3 +114,37 @@ func TestSkillManageNotifiesChanged(t *testing.T) {
 		t.Fatalf("delete 后应再回调一次，got %v", got)
 	}
 }
+
+// TestSkillManageCategorized 分类目录里的技能：patch/edit/delete 都要找得到，
+// list 要能列出（此前只扫顶层，分类技能全都摸不到）。
+func TestSkillManageCategorized(t *testing.T) {
+	dir := t.TempDir()
+	sub := filepath.Join(dir, "devops", "docker-ops")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(sub, "SKILL.md")
+	if err := os.WriteFile(p, []byte("---\nname: docker-ops\ndescription: docker 运维\n---\n旧正文\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sm := skillManage(dir)
+	if out, err := sm.Run(`{"operation":"list"}`); err != nil || !strings.Contains(out, "devops/docker-ops") {
+		t.Fatalf("list 应列出分类技能: out=%q err=%v", out, err)
+	}
+	if out, err := sm.Run(`{"operation":"patch","name":"docker-ops","find":"旧正文","replace":"新正文"}`); err != nil {
+		t.Fatalf("patch 分类技能失败: %v (%s)", err, out)
+	}
+	b, _ := os.ReadFile(p)
+	if !strings.Contains(string(b), "新正文") {
+		t.Fatalf("patch 未落到分类目录文件: %s", b)
+	}
+	if _, err := sm.Run(`{"operation":"delete","name":"docker-ops"}`); err != nil {
+		t.Fatalf("delete 分类技能失败: %v", err)
+	}
+	if _, err := os.Stat(p); err == nil {
+		t.Fatal("分类技能未删除")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "devops")); err == nil {
+		t.Fatal("空分类目录应顺手清掉")
+	}
+}

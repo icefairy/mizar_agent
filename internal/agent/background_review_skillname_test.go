@@ -152,9 +152,10 @@ func TestReviewFixesMissingPrefixAndFrontmatter(t *testing.T) {
 	if notice != "已沉淀 技能 project-pinyincraft" {
 		t.Errorf("提示应为实际落盘名，got %q", notice)
 	}
-	b, err := os.ReadFile(filepath.Join(skills, "project-pinyincraft", "SKILL.md"))
+	// 新建的项目技能统一归到 projects/ 分类目录（与既有 project-* 技能同处）。
+	b, err := os.ReadFile(filepath.Join(skills, "projects", "project-pinyincraft", "SKILL.md"))
 	if err != nil {
-		t.Fatalf("应写到 project-pinyincraft/SKILL.md: %v", err)
+		t.Fatalf("应写到 projects/project-pinyincraft/SKILL.md: %v", err)
 	}
 	content := string(b)
 	if !strings.HasPrefix(content, "---\n") || !strings.Contains(content, "name: project-pinyincraft") {

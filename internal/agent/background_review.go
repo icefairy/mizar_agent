@@ -616,12 +616,34 @@ func sanitizeSkillSlug(s string) string {
 	return out
 }
 
+// skillFilePath 在技能目录里按名定位 SKILL.md（跨分类）：
+// 顶层 <name>/SKILL.md 优先，其次各分类 <category>/<name>/SKILL.md。
+// 找不到时返回默认顶层路径（新建时落点）。
+func (br *BackgroundReview) skillFilePath(name string) string {
+	top := filepath.Join(br.cfg.SkillsDir, name, "SKILL.md")
+	if _, err := os.Stat(top); err == nil {
+		return top
+	}
+	if ents, err := os.ReadDir(br.cfg.SkillsDir); err == nil {
+		for _, e := range ents {
+			if !e.IsDir() {
+				continue
+			}
+			p := filepath.Join(br.cfg.SkillsDir, e.Name(), name, "SKILL.md")
+			if _, err := os.Stat(p); err == nil {
+				return p
+			}
+		}
+	}
+	return top
+}
+
 // readProjectSkill 读已有项目技能正文（不存在返回空串）。
 func (br *BackgroundReview) readProjectSkill(name string) string {
 	if br == nil || br.cfg.SkillsDir == "" || name == "" {
 		return ""
 	}
-	b, err := os.ReadFile(filepath.Join(br.cfg.SkillsDir, name, "SKILL.md"))
+	b, err := os.ReadFile(br.skillFilePath(name))
 	if err != nil {
 		return ""
 	}
@@ -714,14 +736,18 @@ func (br *BackgroundReview) writeSkill(name, body string, overwrite bool) string
 	if name == "" || body == "" || br.cfg.SkillsDir == "" {
 		return ""
 	}
-	dir := filepath.Join(br.cfg.SkillsDir, name)
-	path := filepath.Join(dir, "SKILL.md")
+	path := br.skillFilePath(name)
 	if !overwrite {
 		if _, err := os.Stat(path); err == nil {
 			return "" // 已存在，保留原样
 		}
 	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	// 新建：项目技能统一归到 projects/ 分类（与既有 project-* 技能同处），
+	// 通用技能仍落顶层。
+	if _, err := os.Stat(path); err != nil && strings.HasPrefix(name, "project-") {
+		path = filepath.Join(br.cfg.SkillsDir, "projects", name, "SKILL.md")
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return ""
 	}
 	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {

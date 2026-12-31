@@ -96,3 +96,25 @@ func TestSkillToolArgsSchema(t *testing.T) {
 		t.Fatalf("expected required=[name], got %#v", schema["required"])
 	}
 }
+
+// TestSkillToolCategorized 分类布局 <category>/<name>/SKILL.md 也必须能按名加载
+// （此前只找顶层，分类后的技能 skill 工具一律「not found」）。
+func TestSkillToolCategorized(t *testing.T) {
+	dir := t.TempDir()
+	sub := filepath.Join(dir, "devops", "docker-ops")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sub, "SKILL.md"),
+		[]byte("---\nname: docker-ops\ndescription: docker 运维\n---\n分类技能正文\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	st := toolSkill(dir)
+	out, err := st.Run(`{"name":"docker-ops"}`)
+	if err != nil {
+		t.Fatalf("分类技能应能按名加载: %v", err)
+	}
+	if !strings.Contains(out, "分类技能正文") {
+		t.Fatalf("未返回分类技能正文: %q", out)
+	}
+}
