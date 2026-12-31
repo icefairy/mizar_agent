@@ -250,7 +250,7 @@ def main():
 
     d.rounded_rectangle([W - 210, 36, W - 56, 74], radius=8,
                         fill=(10, 18, 38, 140), outline=(120, 170, 255, 56), width=1)
-    d.text((W - 194, 43), "v1.0.8 · AGPL v3", font=fr(17), fill=(123, 141, 184, 255))
+    d.text((W - 194, 43), "v1.0.9 · AGPL v3", font=fr(17), fill=(123, 141, 184, 255))
 
     out = Image.composite(img, Image.new("RGBA", (W, H), (6, 11, 24, 255)), img.split()[3]).convert("RGB")
     out.save(OUT, "PNG", optimize=True)

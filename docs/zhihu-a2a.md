@@ -51,16 +51,18 @@ Let's go。
 去 Gitee 拿 base 版。国内直连，不挂代理，不用跟网络科解释你在干什么：
 
 ```bash
-curl -LO https://gitee.com/icefairy/mizar/releases/download/v1.0.8/mizar-linux-amd64-upx.xz
-xz -d mizar-linux-amd64-upx.xz
+curl -LO https://gitee.com/icefairy/mizar/releases/download/v1.0.9/mizar-linux-amd64-upx
 chmod +x mizar-linux-amd64-upx
 mv mizar-linux-amd64-upx mizar
 
 ./mizar -version
-# mizar v1.0.8
+# mizar v1.0.9
 ```
 
-Windows 拿 `mizar-windows-amd64.exe-upx.xz`，arm 机器拿 `mizar-linux-arm64-upx.xz`，同一个 release 页面里排着。
+Windows 拿 `mizar-windows-amd64.exe-upx`，arm 机器拿 `mizar-linux-arm64-upx`，同一个 release 页面里排着。
+
+> **从 v1.0.9 起资产是裸二进制，不再套一层 `.xz`**（UPX 压完已经 ~28MB，再 xz 一遍收益不够那一步解压的工钱）。
+> 你要是手里还攥着 v1.0.8 或更早的包，才需要先 `xz -d xxx.xz`——多一道命令，就多一道「我怎么解压报错了」的群消息。
 
 **这玩意儿是个单个静态二进制。** 拷到一台没 Python、没 Node、没外网的内网机，`chmod +x` 就能跑。base 版还顺手内嵌了个 TinyCC（+0.8MB），哪天想现场编个 C，不用装 gcc，不用连网，直接 `tcc hello.c -o hello` 就完事。
 
@@ -495,5 +497,6 @@ A2A 在做的，是一件很朴素的事：**让 Agent 之间能互相传达，�
 ---
 
 **项目地址**：[gitee.com/icefairy/mizar](https://gitee.com/icefairy/mizar)
-**发布包**：[releases](https://gitee.com/icefairy/mizar/releases)（linux-amd64 / linux-arm64 / windows-amd64）
+**发布包**：[gitee.com/icefairy/mizar/releases](https://gitee.com/icefairy/mizar/releases)（**最新 v1.0.9**，linux-amd64 / linux-arm64 / windows-amd64；GitHub 侧另有内嵌 Zig 的 full 版）
+**本文写的版本**：mizar **v1.0.9** + a2a 插件 **v1.8.0**（2026-12-31）
 **A2A 详细文档**：装完之后 `/a2a help`，或者 `~/.mizar/skills/a2a/SKILL.md`
