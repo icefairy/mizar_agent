@@ -1,3 +1,34 @@
+## [未发布] — 2026-12-31 a2a 验签失败降级（不投 AI）· 黑名单（名字/id/ip/mac）
+
+### 🔒 安全
+
+- **验签失败从「整包丢弃」改为「降级」**（`internal/assets/extensions/a2a.ts` v1.6.0）：
+  v1.0.8 的做法是验签不过就丢整包——结果是「联网的两台机器只要一台没配 secret 就彻底不通，
+  且用户看不到对方说了什么」。现在改成降级：
+  - `msg` 验签不过 → **仍进 inbox，但标 `unverified` + 记 `fromIP`**，且**永不自动投喂 AI**
+    （无论 `mode=auto`、无论在 `auto_from` 白名单里）；要人 `/a2a accept <序号>` 才交给 AI。
+    `/a2a inbox` 行尾显示 `[未验签]`，`/a2a read` 首部有 ⚠ 警示 + 来源 IP，notify 也明说
+    「未通过验签，已降级为仅供参考」。
+  - `hello`/`beat` 验签不过仍**直接丢**（不进 peer 表——否则可冒名出现在 `/a2a peers`）。
+  - 未验签的包**一律不转发**（未验签内容不该由我们扩散）。
+- **黑名单 `blocklist`**：`/a2a block [add|del|clear] <条目...>`（简写 `/a2a block <条目>` = add）。
+  条目按形态自动分类匹配，**任一命中即整包丢弃**（连 inbox 都不进、不更新 peer 表、不转发），
+  日志 `a2a: 黑名单命中「…」→ 丢弃 …`（同一进程只记前 3 条）：
+  - `aa:bb:cc:dd:ee:ff` 或 `aa:bb:*` → **MAC**（查本机 ARP 表 `ip neigh show <ip>`，
+    兜底 `arp -a`，结果按 ip 缓存；查不到就只剩 IP/名字能匹配）
+  - `192.168.1.9` / `192.168.1.*` → **来源 IP**
+  - 其它 → **名字（from）或 instance id**（任一命中即可）
+  - 状态总览新增「黑名单」一行。用于挡扫段脚本 / 同事误开的节点 / 反复发垃圾的机器。
+
+### 🧪 测试
+
+- `internal/engine/a2a_plugin_security_test.go` 扩到 10 例：未验签 msg 降级（`unverified` 且
+  不投 AI、仍可 `/a2a accept`）、未验签 hello 不进 peer 表、黑名单 by name / by ip / ip 通配 /
+  by mac / mac 前缀通配 / by instance id（含「不命中照常收」的反例）、`block add|del|clear`
+  落盘与状态总览。
+- 技能 `internal/assets/skills/a2a/SKILL.md` v1.3.0 同步降级语义、黑名单规则，并补两条踩坑
+  （升 secret 后未同步的节点会降级而不是「消失」；MAC 查的是本机 ARP 表，跨网段只会看到网关 mac）。
+
 ## [未发布] — 2026-12-31 发布资产不再叠加 xz（UPX 后已够小）· `/update` 双后缀兼容
 
 ### 🔧 改进
