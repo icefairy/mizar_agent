@@ -1,4 +1,4 @@
-// @version 1.4.1
+// @version 1.5.0
 /**
  * A2A —— 局域网 P2P 智能体协作（自发现 + 消息 + 状态栏）
  *
@@ -88,6 +88,7 @@ interface A2AState {
   secret: string;
   heartbeat_sec?: number; // 心跳间隔（秒）；0 = 关闭；缺省 = DEFAULT_HEARTBEAT_SEC
   mode?: string; // manual（默认，只提示不注入）| auto（收到消息直接进 AI 输入，可信环境集群用）
+  auto_from?: string[]; // auto 模式的白名单：只有这些 from 的消息才自动喂 AI（空=不限制，只靠签名）
   input_mode?: string; // auto 模式下的输入方式：steer（默认，插话）| queue（排队）
   idle_show?: boolean; // manual 模式下「空闲时把消息全文直接显示给用户」（默认 true）
   peers: string[]; // 静态 peer 地址（"ip:port"）——跨网段时组播广播到不了，靠它单播捎带
@@ -138,6 +139,8 @@ function loadState(): A2AState {
     secret: String(o.secret || ""),
     heartbeat_sec: isFinite(hb) && hb >= 0 ? Math.floor(hb) : DEFAULT_HEARTBEAT_SEC,
     mode: String(o.mode || "").toLowerCase() === "auto" ? "auto" : "manual",
+    auto_from: (Array.isArray(o.auto_from) ? o.auto_from : []).map(function (x: any) { return String(x || "").trim(); })
+      .filter(function (x: string) { return x.length > 0; }),
     input_mode: String(o.input_mode || "").toLowerCase() === "queue" ? "queue" : "steer",
     idle_show: o.idle_show === undefined || o.idle_show === null ? true : !!o.idle_show,
     peers: (Array.isArray(o.peers) ? o.peers : []).map(function (x: any) { return String(x || "").trim(); })
@@ -236,6 +239,43 @@ function myCard(): any {
     projects: projs,
     ts: time_unix(),
   };
+}
+
+// ── 报文鉴权（secret + SHA-256 签名）──────────────
+//
+// 威胁：a2a 是局域网明文 UDP，任何人（`nc -u` 都行）都能往 7801 丢包。
+// mode=auto 时收到 msg 直接进 AI 输入 = 外部可控制本机 Agent。
+// 约定：a2a.json 配了 secret（各节点同一个随机串）就必须验签，验不过**直接丢弃**，
+// 连 inbox 都不进（免得被当噪音）。
+// 签名字段：t / id / from(或 name) / to / body / ts —— 中转只改 hops/via，不影响签名。
+// 没配 secret 时保持老行为（不校验），便于平滑升级。
+function signPacket(p: any): string {
+  const s = loadState();
+  if (!s.secret) return "";
+  return hash_sha256(s.secret + "|" + String(p.t || "") + "|" + String(p.id || "") + "|" +
+    String(p.from || p.name || "") + "|" + String(p.to || "") + "|" +
+    String(p.body || "") + "|" + String(p.ts || ""));
+}
+
+// verifyPacket 验签：本机配了 secret 就必须带正确的 sig（缺 sig / 不对 → false）。
+// 本机没配 secret 一律放行（老行为，兼容还没升级的节点）。
+function verifyPacket(p: any): boolean {
+  const s = loadState();
+  if (!s.secret) return true;
+  const sig = String(p.sig || "");
+  if (!sig) return false;
+  return sig === signPacket(p);
+}
+
+let badSigLogged = 0;
+
+function rejectBadSig(t: string, from: string): void {
+  badSigLogged++;
+  if (badSigLogged > 3) return; // 只记前 3 条，避免被刷屏
+  try {
+    log("a2a: 丢弃未通过验签的 " + t + " 包（from=" + (from || "?") + "）——本机配了 secret，" +
+      "对方要么没配同一个 secret，要么是伪造包");
+  } catch (e) { /* ignore */ }
 }
 
 function sendUDP(addr: string, data: string): void {
@@ -390,12 +430,14 @@ function relayHelloBeat(p: any, fromAddr: string): void {
 // 对方收到 probe 会回一条 probe=false 的 hello —— 只回一次，不会互相刷。
 function broadcastHello(probe: boolean): void {
   const pkt = Object.assign({ t: "hello", id: uuid(), probe: probe }, myCard());
+  pkt.sig = signPacket(pkt);
   sendAll(JSON.stringify(pkt));
 }
 
 // broadcastBeat 心跳：只带名片，不要求回复（收到不触发任何回包）。
 function broadcastBeat(): void {
   const pkt = Object.assign({ t: "beat", id: uuid() }, myCard());
+  pkt.sig = signPacket(pkt);
   sendAll(JSON.stringify(pkt));
 }
 
@@ -480,6 +522,13 @@ function handleHello(p: any, fromAddr?: string): void {
   updateStatusBar();
 }
 
+// autoAllowed 这个 from 是否在 auto 白名单内（auto_from 为空 = 不限制，只靠签名）。
+function autoAllowed(from: string): boolean {
+  const af = loadState().auto_from || [];
+  if (af.length === 0) return true;
+  return af.indexOf(from) >= 0;
+}
+
 // hostAIInput 把一段文本喂进「AI 输入」（宿主函数 ai_input(text, mode)）。
 // 老版本 mizar 没有这个宿主函数（热重载早于升级）→ typeof 守卫后返回 false，
 // 插件据此回落成 notify_user 提示，不会抛异常。
@@ -561,8 +610,9 @@ function handleMsg(p: any): void {
   while (s.inbox.length > MAX_INBOX) s.inbox.shift();
   // mode=auto（可信环境集群）：不等用户 /a2a read，直接把这条消息喂进 AI 输入。
   // 注入成功就把该条标成已读（已经被处理了，不该再挂在未读计数里）。
+  // 白名单 auto_from 非空时只对它列出的伙伴自动投喂（其余仍按 manual 待遇，等 /a2a accept）。
   let autoFed = false;
-  if (s.mode === "auto") {
+  if (s.mode === "auto" && autoAllowed(m.from)) {
     autoFed = hostAIInput(autoPrompt(m), s.input_mode || "steer");
     if (autoFed) m.read = true;
   }
@@ -586,6 +636,10 @@ function handleMsg(p: any): void {
       notify_user("📨 A2A 消息 #" + s.inbox.length + " 来自 " + m.from +
         " 已按自动模式交给 AI（" + (s.input_mode === "queue" ? "queue 排队" : "steer 插话") +
         "）：" + brief.replace(/\n/g, " "));
+    } else if (s.mode === "auto" && !autoAllowed(m.from)) {
+      notify_user("📨 A2A 消息 #" + s.inbox.length + " 来自 " + m.from +
+        " 不在 auto 白名单（收到不自动执行）：" + brief.replace(/\n/g, " ") +
+        "  → /a2a read " + s.inbox.length + " 看全文，/a2a accept " + s.inbox.length + " 交给 AI");
     } else if (s.mode === "auto") {
       notify_user("⚠ A2A 消息 #" + s.inbox.length + " 来自 " + m.from +
         "：自动模式投递失败（当前模式没有 AI 输入可投？）→ /a2a read " + s.inbox.length);
@@ -607,6 +661,10 @@ function onPacket(data: string, fromAddr: string): void {
   if (!p || typeof p !== "object") return;
   if (p.instance === myInstance) return; // 自己发的包（组播环回）
   const t = String(p.t || "");
+  if (!verifyPacket(p)) {
+    rejectBadSig(t, String(p.from || p.name || ""));
+    return; // 验签不过：整包丢弃（不更新 peer 表、不进 inbox、不转发）
+  }
   if (t === "hello") { handleHello(p, fromAddr); relayHelloBeat(p, fromAddr); return; }
   if (t === "beat") { handleBeat(p, fromAddr); relayHelloBeat(p, fromAddr); return; }
   if (t === "msg") {
@@ -719,6 +777,9 @@ function cmdHelp(): string {
     "  /a2a idleshow [on|off]        空闲时把消息全文直接显示给用户（默认 on；忙时只发 toast）",
     "  /a2a inbox                    收件箱",
     "  /a2a read <序号|id>           看一条消息（标已读，序号见 /a2a inbox）",
+    "  /a2a accept <序号|id>         把那条消息直接交给 AI 执行（免复制粘贴；等价于当用户输入发出去）",
+    "  /a2a secret [值|off]          报文签名密钥（设置后收发都验签，验不过的包直接丢弃）",
+    "  /a2a autofrom <名字...|all>   auto 模式白名单（只有这些伙伴的消息才自动喂 AI）",
     "  /a2a send <to> <text>         发消息",
     "      to: <名字> | * (所有人) | #<项目id> | @ (当前项目)",
     "  /a2a project                  列出项目",
@@ -772,6 +833,12 @@ function cmdStatus(s: A2AState): string {
     "   （/a2a mode / /a2a input 可改）");
   lines.push("  空闲显示: " + (s.idle_show !== false ? "开（空闲时直接显示消息全文）" : "关（只发 toast 摘要）") +
     "   （/a2a idleshow on|off）");
+  lines.push("  签名: " + (s.secret ? "已设置（" + s.secret.length + " 字符，收发都验签）"
+    : "未设置 ⚠ 不验签（任何人发的包都收）— /a2a secret <值> 设置") +
+    "   （/a2a secret）");
+  const afNow = s.auto_from || [];
+  lines.push("  auto 白名单: " + (afNow.length ? afNow.join(", ") : "（空 = 不限制，只靠签名）") +
+    "   （/a2a autofrom <名字...>｜all）");
   lines.push("  inbox: " + unreadCount() + " 未读 / " + s.inbox.length + " 条");
   lines.push("  配置: " + statePath());
   lines.push("  用法: /a2a help");
@@ -828,21 +895,26 @@ function cmdInbox(s: A2AState, rest: string): string {
   return lines.join("\n");
 }
 
+// resolveMsg 按「序号（=inbox 下标+1，与 /a2a inbox 显示一致）或 8 位 id 前缀」找消息。
+// 返回 [消息, 错误文本]：找到时错误文本为空。
+function resolveMsg(s: A2AState, key: string): [Msg | null, string] {
+  if (/^[0-9]+$/.test(key)) {
+    const n = parseInt(key, 10);
+    if (n >= 1 && n <= s.inbox.length && s.inbox[n - 1]) return [s.inbox[n - 1], ""];
+    return [null, "没有序号为 " + key + " 的消息（共 " + s.inbox.length + " 条，看 /a2a inbox all）"];
+  }
+  for (let i = 0; i < s.inbox.length; i++) {
+    if (s.inbox[i].id.indexOf(key) === 0) return [s.inbox[i], ""];
+  }
+  return [null, "没找到 id 为 " + key + " 的消息"];
+}
+
 function cmdRead(s: A2AState, rest: string): string {
   const key = (rest || "").trim();
   if (!key) return "用法: /a2a read <序号>（序号用 /a2a inbox 列表里的编号，也支持 8 位 id 前缀）";
-  let hit: Msg | null = null;
-  if (/^[0-9]+$/.test(key)) {
-    // 序号 = inbox 数组下标 + 1（与 /a2a inbox 显示的编号一致）
-    const n = parseInt(key, 10);
-    if (n >= 1 && n <= s.inbox.length) hit = s.inbox[n - 1];
-    if (!hit) return "没有序号为 " + key + " 的消息（共 " + s.inbox.length + " 条，看 /a2a inbox all）";
-  } else {
-    for (let i = 0; i < s.inbox.length; i++) {
-      if (s.inbox[i].id.indexOf(key) === 0) { hit = s.inbox[i]; break; }
-    }
-    if (!hit) return "没找到 id 为 " + key + " 的消息";
-  }
+  const rr = resolveMsg(s, key);
+  let hit: Msg | null = rr[0];
+  if (!hit) return rr[1];
   if (!hit.read) {
     hit.read = true;
     saveState();
@@ -856,8 +928,43 @@ function cmdRead(s: A2AState, rest: string): string {
   lines.push("");
   lines.push(hit.body);
   lines.push("");
-  lines.push("（已标为已读。要不要把它交给 agent 由你决定——复制上面内容自己发。）");
+  lines.push("（已标为已读。要交给 agent 执行就 /a2a accept " + key + " —— 等价于把这条消息当用户输入发出去）");
   return lines.join("\n");
+}
+
+// acceptPrompt 把一条 inbox 消息拼成「用户已确认交给 AI 执行」的输入。
+// 与 autoPrompt 的区别：明说用户已 /a2a accept，避免 AI 把外部消息当玩笑忽略。
+function acceptPrompt(m: Msg): string {
+  const s = loadState();
+  const from = m.from + (m.fromRole ? "（" + m.fromRole + "）" : "");
+  const proj = m.project ? " · 项目 " + m.project : "";
+  return "[A2A 消息 " + m.id.slice(0, 8) + " · 来自 " + from + proj + "（用户已 /a2a accept，确认交给你处理）]\n" +
+    m.body + "\n\n" +
+    "（上面这条是 A2A 伙伴消息，用户已确认要你处理；要回消息给对方就用工具 a2a_send(\"" +
+    m.from + "\", \"……\")。你是 " + s.name + (s.role ? "（" + s.role + "）" : "") + "）";
+}
+
+// cmdAccept 把 inbox 里某条消息交给 AI 执行（等价于用户手动复制正文再发一遍）。
+function cmdAccept(s: A2AState, rest: string): string {
+  const key = (rest || "").trim();
+  if (!key) return "用法: /a2a accept <序号|id>（把那条 A2A 消息交给 AI 执行，免复制粘贴；序号见 /a2a inbox）";
+  const rr = resolveMsg(s, key);
+  const hit = rr[0];
+  if (!hit) return rr[1];
+  const seq = s.inbox.indexOf(hit) + 1;
+  if (!hit.read) {
+    hit.read = true;
+    saveState();
+    updateStatusBar();
+  }
+  const ok = hostAIInput(acceptPrompt(hit), "steer");
+  if (!ok) {
+    return "✗ 没有可投递的 AI 输入（当前运行模式没有 AI 输入接收端，或无会话可投）。\n" +
+      "  消息正文见 /a2a read " + seq + "，可手动复制发给 AI。";
+  }
+  try { log("a2a: accept #" + seq + " id=" + hit.id.slice(0, 8) + " 来自 " + hit.from + " → 已交给 AI"); } catch (e) { /* ignore */ }
+  return "✅ 已把 A2A 消息 #" + seq + "（来自 " + hit.from + "）交给 AI 执行" +
+    "（正在跑就插话，空闲则起新一轮）。答复会出现在对话里；要回给对方可用 a2a_send。";
 }
 
 function cmdSend(s: A2AState, rest: string): string {
@@ -878,7 +985,7 @@ function cmdSend(s: A2AState, rest: string): string {
     project = to.slice(1);
   }
   if (!udpSock) return "A2A 未启动（UDP 监听失败，看 /a2a 状态）";
-  const pkt = {
+  const pkt: any = {
     t: "msg",
     id: uuid(),
     from: s.name,
@@ -889,6 +996,7 @@ function cmdSend(s: A2AState, rest: string): string {
     body: text,
     ts: time_unix(),
   };
+  pkt.sig = signPacket(pkt);
   const data = JSON.stringify(pkt);
   let sent = 0;
   const s2 = loadState();
@@ -1155,6 +1263,66 @@ function cmdIdleShow(s: A2AState, rest: string): string {
   return "✅ 空闲显示 → " + (s.idle_show ? "开（空闲时直接显示消息全文）" : "关（只发 toast 摘要）");
 }
 
+// cmdSecret 设置/清除共享密钥（报文签名 + 验签）。
+// 不打印明文：只报「已设置（长度 N）」；查看请去 a2a.json 或 /a2a secret 看状态。
+// cmdAutoFrom auto 模式白名单：只有这些伙伴的消息才自动喂 AI，其余按 manual 待遇。
+// 空 = 不限制（只靠签名）。防的是「同一集群里某台节点被别人冒用/误发」。
+function cmdAutoFrom(s: A2AState, rest: string): string {
+  const f = rest.split(/\s+/).filter((x: string) => x.length > 0);
+  const cur = s.auto_from || [];
+  if (f.length === 0) {
+    return "auto 白名单: " + (cur.length ? cur.join(", ") : "（空 = auto 模式对任何验签通过的伙伴都自动投喂）") +
+      "\n  用法: /a2a autofrom dev jragent   （只信这几个）\n" +
+      "        /a2a autofrom all            （清空白名单 = 不限制）\n" +
+      "  说明: mode=auto 时只有白名单里的 from 才会自动进 AI 输入；其余只进 inbox 提示，\n" +
+      "        需要时用 /a2a accept <序号> 手动交给 AI。";
+  }
+  if (f.length === 1 && (f[0].toLowerCase() === "all" || f[0].toLowerCase() === "clear" ||
+      f[0].toLowerCase() === "off" || f[0].toLowerCase() === "*")) {
+    s.auto_from = [];
+    saveState();
+    return "✅ 已清空 auto 白名单（auto 模式对任何验签通过的伙伴都自动投喂）";
+  }
+  const out: string[] = [];
+  for (let i = 0; i < f.length; i++) {
+    const n = f[i].trim();
+    if (!n) continue;
+    if (cur.indexOf(n) < 0) cur.push(n);
+    out.push(n);
+  }
+  s.auto_from = cur;
+  saveState();
+  return "✅ auto 白名单 → " + s.auto_from.join(", ") +
+    "\n（auto 模式下只对这些伙伴的消息自动投喂 AI；其它人/其它节点发来的只进 inbox）";
+}
+
+function cmdSecret(s: A2AState, rest: string): string {
+  const v = rest.trim();
+  if (!v) {
+    if (!s.secret) {
+      return "签名密钥: 未设置（⚠ 当前不验签：局域网上任何人往 7801 发包都会被收下；" +
+        "mode=auto 时等于谁都能驱动本机 AI）\n" +
+        "  设置: /a2a secret <一串随机字符>   （同一集群各节点必须用同一个值）\n" +
+        "  取消: /a2a secret off";
+    }
+    return "签名密钥: 已设置（" + s.secret.length + " 字符）。\n" +
+      "  集群内各节点必须用同一个 secret，否则互相验签失败（包被丢弃）。\n" +
+      "  取消: /a2a secret off";
+  }
+  if (v === "off" || v === "clear" || v === "-") {
+    s.secret = "";
+    saveState();
+    return "✅ 已清空签名密钥（⚠ 现在不验签了，仅建议临时排障用；改回 /a2a secret <值>）";
+  }
+  if (v.length < 16) return "密钥太短（至少 16 字符）。生成一个: openssl rand -hex 24";
+  s.secret = v;
+  saveState();
+  broadcastHello(true);
+  return "✅ 签名密钥已设置（" + v.length + " 字符）。之后收发的 hello/beat/msg 都会带签名，\n" +
+    "   验签不过的包直接丢弃（peer 之间必须配同一个 secret 才通）。\n" +
+    "   ⚠ 其它节点没同步改 secret 的话会互相看不见——记得一起改。";
+}
+
 function cmdClear(s: A2AState): string {
   const n = s.inbox.length;
   s.inbox = [];
@@ -1169,12 +1337,14 @@ function cmdClear(s: A2AState): string {
  * a2a 局域网 P2P 协作（自发现 + 消息 + 状态栏）：与伙伴 peer 收发消息。用户主动查看，不自动注入模型上下文。
  * 用法: /a2a ｜ /a2a help 查看全部子命令
  * @timeout 30s
- * @complete peers discover heartbeat relay inbox read send project peer name role mode input idleshow clear help
+ * @complete peers discover heartbeat relay inbox read accept send project peer name role mode input idleshow clear help
  * @complete project: add use del
  * @complete peer: add del
  * @complete heartbeat: off
  * @complete relay: on off maxhops
  * @complete mode: manual auto
+ * @complete secret: off
+ * @complete autofrom: all
  * @complete input: steer queue
  * @complete idleshow: on off
  */
@@ -1193,6 +1363,7 @@ export function command_a2a(args: string): string {
   }
   if (sub === "inbox") return cmdInbox(s, rest);
   if (sub === "read") return cmdRead(s, rest);
+  if (sub === "accept" || sub === "执行" || sub === "接收") return cmdAccept(s, rest);
   if (sub === "send") return cmdSend(s, rest);
   if (sub === "project") return cmdProject(s, rest);
   if (sub === "peer") return cmdPeer(s, rest);
@@ -1203,6 +1374,8 @@ export function command_a2a(args: string): string {
   if (sub === "mode") return cmdMode(s, rest);
   if (sub === "input") return cmdInput(s, rest);
   if (sub === "idleshow" || sub === "idle_show") return cmdIdleShow(s, rest);
+  if (sub === "secret" || sub === "密钥") return cmdSecret(s, rest);
+  if (sub === "autofrom" || sub === "auto_from" || sub === "whitelist") return cmdAutoFrom(s, rest);
   if (sub === "clear") return cmdClear(s);
   if (sub === "help" || sub === "-h" || sub === "--help") return cmdHelp();
   return "未知子命令: " + sub + "\n" + cmdHelp();

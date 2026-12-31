@@ -1,5 +1,5 @@
 ---
-version: 1.1.0
+version: 1.2.0
 name: a2a
 description: 用 A2A 局域网 P2P 通道与其他 mizar 节点 / 伙伴（peer，如 dev/jragent/jtt/novel）收发消息——提到 a2a、伙伴、peer 都能匹配；优先用 a2a_* 工具（a2a_send / a2a_inbox / a2a_read / a2a_peers / a2a_discover / a2a_status），而不是临时拼 UDP 包或手敲 /a2a 斜杠命令。
 triggers: [a2a, 局域网消息, 给 dev 发消息, 给 jragent 发消息, 节点, peer, 伙伴, 收到消息, 收件箱, 协作消息]
@@ -31,7 +31,7 @@ mizar 的 `a2a.ts` 插件（内嵌，默认禁用，用户已在本机启用）�
 
 ## 用户侧：斜杠命令（同义）
 
-`/a2a` 状态 ｜ `/a2a peers` ｜ `/a2a inbox [all]` ｜ `/a2a read <序号|id>` ｜
+`/a2a` 状态 ｜ `/a2a peers` ｜ `/a2a inbox [all]` ｜ `/a2a read <序号|id>` ｜ `/a2a accept <序号|id>` ｜
 `/a2a send <to> <text>` ｜ `/a2a discover` ｜ `/a2a peer add <ip[:port]>`（跨网段）｜
 `/a2a clear` ｜ `/a2a name <n>` ｜ `/a2a role <r>` ｜ `/a2a heartbeat <秒|off>` ｜
 `/a2a project add <id> <name> [branch]` / `use` / `del` ｜ `/a2a help`。
@@ -56,6 +56,25 @@ mizar 的 `a2a.ts` 插件（内嵌，默认禁用，用户已在本机启用）�
   - 名字必须是对方的 `name`（见 a2a.json 的 name 字段 / 对方名片），不是 profile 目录名。
   - 发 `hello`/`beat` 要带名片字段 `name`、`role`、`instance`、`port`、`projects`。
 
+## 安全：secret 签名 + auto 白名单（2026-12-31 加固，插件 v1.5.0）
+
+a2a 是局域网**明文 UDP**，`nc -u` 就能往 7801 丢包。`mode=auto` 下收到 msg 会直接进
+AI 输入 → 等于外部可驱动本机 Agent 执行任意命令（配合 `permission_mode=auto` 更危险）。
+现在两道闸：
+
+1. **报文签名（secret）**：`a2a.json` 的 `secret` 非空时，`hello`/`beat`/`msg` 都带
+   `sig = sha256(secret|t|id|from/name|to|body|ts)`；收包时验不过就**整包丢弃**
+   （不进 inbox、不更新 peer 表、不转发），日志打 `a2a: 丢弃未通过验签的 <t> 包（from=…）`。
+   - 设/改：`/a2a secret <至少16字符>`（集群各节点必须同一个值）；`/a2a secret off` 取消。
+   - 没配 secret 的节点保持老行为（不验签），便于平滑升级。
+   - 状态总览只显示「已设置（N 字符）」，**不回显明文**。
+2. **auto 白名单（auto_from）**：`mode=auto` 时只有 `from` 在白名单里的伙伴消息才会
+   `ai_input` 自动投喂；其余只进 inbox + 提示（用 `/a2a accept <序号>` 手动交给 AI）。
+   - 设：`/a2a autofrom dev jragent …`；清空（= 不限制，只靠签名）：`/a2a autofrom all`。
+
+`/a2a accept <序号|id>`：把 inbox 里某条消息**直接当用户输入交给 AI**（免复制粘贴），
+等价于 `/a2a read` 之后自己手动转发给 agent。
+
 ## 中转（relay）：双网卡节点自动当两侧跳板
 
 默认**开启**。夹在两个网段中间的节点（如一台机器连着 LanA + LanB）会自动转发
@@ -79,6 +98,9 @@ mizar 的 `a2a.ts` 插件（内嵌，默认禁用，用户已在本机启用）�
 ## 踩坑
 
 - **Windows 控制台中文乱码**：命令行发消息时正文用 `\uXXXX` 转义，避免控制台编码（GBK）把 JSON 打坏。
+- **升 secret 后集群不互通**：只有一部分节点配了/配成了不同的 secret，其余节点的包全被
+  丢弃（日志见 `丢弃未通过验签的`）。改 secret 必须**所有节点一起改**，改完重启才生效
+  （`a2a.json` 只在插件启动时读一次）。
 - **`a2a.ts` 默认禁用**：`defaultDisabledPlugins` + 内置 `.disabled.json` 都含它（开 UDP 组播端口，防被安全软件误判）。
   启用方式：`/plugins enable a2a`，或在 profile 的 `.disabled.json` 里 `"enabled": ["a2a.ts"]`。
 - **重载后 peer 表为空**：对方认识你但不会再 hello 过来 → 用 `a2a_discover`（probe:true）让对方回话。
