@@ -152,6 +152,26 @@ func TestTurnStreamBreakStartsNewBubble(t *testing.T) {
 	}
 }
 
+// 分段时上一段的短文本（没到 streamFirstSendAt、还没发过首条）不能丢：
+// 典型场景——用户发纠正后模型先回一句「好的，我改」再去调工具，这句话必须让用户看到。
+func TestTurnStreamBreakFlushesShortText(t *testing.T) {
+	ad := &fakeStreamAdapter{}
+	ts := &turnStream{ad: ad, chat: "oc_1"}
+	ts.Chunk("好的，改成按你说的来") // 短文本：不足 streamFirstSendAt，尚未发出
+	if len(ad.sent) != 0 {
+		t.Fatalf("短文本不该立刻发首条，got %d", len(ad.sent))
+	}
+	ts.Break()
+	if len(ad.sent) != 1 || !strings.Contains(ad.sent[0], "好的，改成按你说的来") {
+		t.Fatalf("Break 应补发未发出的短文本，got %#v", ad.sent)
+	}
+	// 分段后新内容另起气泡，不受影响
+	ts.Chunk(strings.Repeat("段", streamFirstSendAt))
+	if len(ad.sent) != 2 {
+		t.Fatalf("分段后应另开一条消息，实际 %d 条", len(ad.sent))
+	}
+}
+
 func TestTurnStreamEditBudgetRollsOverToNewBubble(t *testing.T) {
 	ad := &fakeStreamAdapter{}
 	ts := &turnStream{ad: ad, chat: "oc_1"}

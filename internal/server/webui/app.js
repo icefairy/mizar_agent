@@ -760,6 +760,16 @@
         t.items.push(mkUserItem(text, undefined, attachments, { steer: true, conv: conv || S.curConv }));
         scrollLog();
       }
+      // 插话成功后「封口」当前回复气泡：之后的流式增量会 ensureReply() 新建一条
+      // 回复项，显示在插话气泡的下一行——而不是继续塞进插话上方那条旧气泡里
+      // （用户反馈：纠正发出去后，AI 响应纠正的文本没立马出现在纠正下面）。
+      function sealLiveReply() {
+        cancelStreamRender();
+        if (liveReply) liveReply.streaming = false;
+        liveReply = null;
+        streamBuf = "";
+        streamStep = -1;
+      }
       function replyHtml(it) {
         let h = it.html || "";
         if (it.stopped) h += '\n\n<span class="stopped">⏹ 任务已停止</span>';
@@ -1726,6 +1736,7 @@
             } else {
               dropQueue(qid);
               addSteerMsg(convId, text, sentAttach);
+              sealLiveReply(); // 之后的 AI 输出另起一条回复，显示在插话下面一行
               flashQuick("已注入当前任务，模型下一步即生效");
             }
           } catch (e) {

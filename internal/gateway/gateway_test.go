@@ -298,6 +298,31 @@ func TestSteerUsesAgentSlot(t *testing.T) {
 	s.mu.Unlock()
 }
 
+// steer 注入的纠正要落盘到会话历史（与 WebUI handleWebSteer 的 appendMsg 对齐）：
+// 否则下一轮回灌 Initial 时历史里只有答复、没有纠正原文。
+func TestSteerPersistsToStore(t *testing.T) {
+	g, _ := newTestGateway(t, nil, func(string) (string, error) { return "x", nil })
+	s := g.sessionFor(dm("S1", "ou_1", "任务"))
+	s.mu.Lock()
+	s.ag = &agent.Agent{}
+	s.busy = true
+	s.mu.Unlock()
+	if !s.steer("换成这样") {
+		t.Fatal("忙时应注入实时纠正")
+	}
+	msgs, err := g.store.Load(s.convID)
+	if err != nil {
+		t.Fatalf("load store: %v", err)
+	}
+	if len(msgs) == 0 {
+		t.Fatal("steer 后会话历史为空")
+	}
+	last := msgs[len(msgs)-1]
+	if last.Role != agent.RoleUser || last.Content != "换成这样" {
+		t.Fatalf("steer 文本应落盘为 user 消息，got %+v", last)
+	}
+}
+
 func TestUnknownSlashGoesToAgent(t *testing.T) {
 	var got string
 	g, ad := newTestGateway(t, nil, func(text string) (string, error) {

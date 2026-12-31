@@ -423,7 +423,10 @@ type chatSession struct {
 	stream    *turnStream // 本轮流式刷新器（nil=不流式）
 	steered   string      // 最近一次注入但可能未被消费的纠正文本
 	lastTask  string      // 本轮正在处理的任务（已落盘，回灌历史时要排除它）
-	worker    bool
+	// skipAppend 下一条作为「新一轮」续跑的文本已在 steer 时落过盘，
+	// turn() 不再重复 append（否则历史里会出现两条一样的纠正）。
+	skipAppend string
+	worker     bool
 }
 
 // sessionFor 取（或建）该入站消息所属会话。
@@ -534,6 +537,10 @@ func (s *chatSession) steer(text string) bool {
 		return false
 	}
 	ag.Steer(text)
+	// 落盘到会话历史：否则这轮结束后的历史里没有这条纠正（下一轮回灌 Initial 时
+	// 只有 AI 的答复、没有纠正原文），用户回看/续聊都会漏掉它。
+	// 与 WebUI handleWebSteer 的 appendMsg 对齐。
+	s.append(agent.Message{Role: agent.RoleUser, Content: text})
 	s.mu.Lock()
 	s.steered = text
 	s.mu.Unlock()
@@ -642,8 +649,14 @@ func (s *chatSession) turn(text string) string {
 	// 放在网关层而不是执行器里，历史归属才不依赖具体执行方式。
 	s.mu.Lock()
 	s.lastTask = text
+	skipAppend := s.skipAppend == text && text != ""
+	if skipAppend {
+		s.skipAppend = ""
+	}
 	s.mu.Unlock()
-	s.append(agent.Message{Role: agent.RoleUser, Content: text})
+	if !skipAppend {
+		s.append(agent.Message{Role: agent.RoleUser, Content: text})
+	}
 
 	// 进度提示：Agent 在 IM 里跑几分钟很正常（读代码、跑测试），
 	// 但没有 TUI 的那行 spinner，用户只会以为机器人死了。
@@ -684,6 +697,8 @@ func (s *chatSession) turn(text string) string {
 	s.steered = ""
 	if left != "" && ag != nil && ag.PendingSteer() {
 		ag.ClearSteer()
+		// 这条纠正 steer 时已经落过盘：续跑成新一轮时别在 turn() 里重复 append。
+		s.skipAppend = left
 		s.mu.Unlock()
 		return left
 	}

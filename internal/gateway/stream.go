@@ -260,6 +260,12 @@ func (ts *turnStream) Break() {
 		if err := ts.ad.(Editor).EditMessage(msgID, full); err != nil {
 			ts.g.logf("分段定稿失败（忽略）: %v", err)
 		}
+	} else if strings.TrimSpace(full) != "" {
+		// 段内文本还没发过（不足 streamFirstSendAt 没触发首条）→ 不能随 Break 清零丢掉：
+		// 典型是用户纠正后模型回一句「好的，我改」再去调工具——这句话必须让用户看到。
+		if _, err := ts.send(closeFences(full)); err != nil {
+			ts.g.logf("分段补发短文本失败（忽略）: %v", err)
+		}
 	}
 	ts.mu.Lock()
 	ts.full.Reset()
