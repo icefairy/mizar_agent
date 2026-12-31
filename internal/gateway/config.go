@@ -68,6 +68,9 @@ type SessionConfig struct {
 	// "whole"（攒完整段一次性发，不刷中间态）。
 	// 运行时可用 /reply 命令切换（会写回本字段）。
 	ReplyMode string `json:"reply_mode,omitempty"`
+	// ToolNotice 是否把每次「工具调用摘要」（🔧 bash · 参数摘录，一行）发到聊天里。
+	// nil=默认开；显式 false 关闭。运行时可用 /toolnotice on|off 切换（写回本字段）。
+	ToolNotice *bool `json:"tool_notice,omitempty"`
 }
 
 // FeishuConfig 飞书/Lark 自建应用配置。
@@ -195,6 +198,15 @@ func (c *Config) groupPerUser() bool {
 		return true
 	}
 	return *c.Session.GroupPerUser
+}
+
+// toolNotice 是否把每次工具调用摘要发到聊天里（默认开：用户看不IM 的过程面板，
+// 需要一行摘要才知道 Agent 在干什么；/toolnotice off 可关）。
+func (c *Config) toolNotice() bool {
+	if c == nil || c.Session.ToolNotice == nil {
+		return true
+	}
+	return *c.Session.ToolNotice
 }
 
 // maxConcurrent 并发上限（默认 4）。

@@ -60,6 +60,8 @@ func (g *Gateway) runCommand(s *chatSession, text string) cmdReply {
 		return g.cmdCompact(s, args)
 	case "reply", "stream", "mode", "回复模式":
 		return g.cmdReplyMode(args)
+	case "toolnotice", "工具摘要":
+		return g.cmdToolNotice(args)
 	case "send", "发文件", "发送文件":
 		return g.cmdSendFile(s, args)
 	case "restart", "重启":
@@ -80,6 +82,7 @@ func (g *Gateway) helpText() string {
 		"/cd <路径> — 切换工作目录（/cd 查看当前；同步状态栏、bash 与项目技能沉淀）\n" +
 		"/compact — 手动压缩上下文（可带摘要指引）\n" +
 		"/reply — 看/切换回复模式（stream 流式编辑实时看进展 / whole 整段一次发）\n" +
+		"/toolnotice — 看/切换工具调用摘要（on 每次工具调用发一行 🔧 摘要 / off 不发）\n" +
 		"/send <路径> — 把服务器上的文件/图片发到这个聊天\n" +
 		"/restart — 重启网关（让原地更新过的二进制生效；/restart force 强制中断任务）\n" +
 		"/id — 看会话 id（回 CLI 用 mizar -session <id> 续接）与 chat id\n" +
@@ -127,6 +130,38 @@ func (g *Gateway) cmdReplyMode(args string) cmdReply {
 			err.Error() + "\n重启网关后会回到原来的模式。"}
 	}
 	return cmdReply{Handled: true, Text: "已切换为" + replyModeLabel(mode) + "（下一轮起生效，已写入 gateway.json）。"}
+}
+
+// cmdToolNotice 开关「工具调用摘要」：每次工具调用发一条单行消息
+// （🔧 bash · 参数摘录；失败时 ✗ 带错误摘要）。默认开。
+func (g *Gateway) cmdToolNotice(args string) cmdReply {
+	arg := strings.ToLower(strings.TrimSpace(args))
+	cur := g.toolNotice()
+	usage := "用法：/toolnotice — 看当前状态；/toolnotice on（发工具调用摘要）；/toolnotice off（不发）"
+	if arg == "" {
+		state := "开（每次工具调用发一行 🔧 摘要）"
+		if !cur {
+			state = "关"
+		}
+		return cmdReply{Handled: true, Text: "工具调用摘要：" + state + "\n" + usage}
+	}
+	var on bool
+	switch arg {
+	case "on", "1", "true", "yes", "开", "开启", "打开":
+		on = true
+	case "off", "0", "false", "no", "关", "关闭":
+		on = false
+	default:
+		return cmdReply{Handled: true, Text: "不认识的参数「" + arg + "」。\n" + usage}
+	}
+	if on == cur {
+		return cmdReply{Handled: true, Text: "工具调用摘要已经是" + map[bool]string{true: "开", false: "关"}[on] + "了。"}
+	}
+	if err := g.setToolNotice(on); err != nil {
+		return cmdReply{Handled: true, Text: "已切换（本次生效），但写回 gateway.json 失败：" + err.Error() +
+			"\n重启网关后会回到原来的设置。"}
+	}
+	return cmdReply{Handled: true, Text: "工具调用摘要已" + map[bool]string{true: "开启", false: "关闭"}[on] + "（下一轮起生效，已写入 gateway.json）。"}
 }
 
 // cmdSendFile /send <本地路径>：把服务器上的文件/图片发到当前聊天。

@@ -97,6 +97,7 @@ IM 专属指令（有会话语义 / 要绕开排队守卫）：
 | `/queue <消息>` | 排队：不打断当前任务，本轮跑完再处理 |
 | `/compact` | 手动压缩本会话上下文（可带摘要指引） |
 | `/reply` | 看/切换回复模式：`/reply stream`（边生成边编辑同一条消息，实时看到进展，默认）/ `/reply whole`（跑完整段一次发）。切换立即生效并写回 `gateway.json` 的 `session.reply_mode` |
+| `/toolnotice` | 看/切换工具调用摘要：`on`（默认，每次工具调用发一行 `🔧 bash · 参数摘录`；失败 `✗ … → 错误摘要`）/ `off`（不发）。写回 `gateway.json` 的 `session.tool_notice` |
 | `/send <路径>` | 把服务器上的一个文件/图片发到这个聊天（图片内联展示，其它显示为文件卡片，上限 30MB） |
 | `/id` | 会话 id（回 CLI 续接用）、chat id（填 home_channel 用）、你的 user id（填白名单用） |
 | `/help` | 帮助（含与 CLI 同名的命令清单） |
@@ -167,6 +168,7 @@ IM 专属指令（有会话语义 / 要绕开排队守卫）：
 | `session.group_per_user` | 群聊按人隔离上下文（默认 true） |
 | `session.ack_after_seconds` | 跑超过 N 秒先发一句「还在处理」（默认 25，0=关闭） |
 | `session.reply_mode` | 回复模式：`stream`（默认，流式编辑同一条消息）/ `whole`（整段一次发）。也可在聊天里用 `/reply` 切换（会写回这个字段） |
+| `session.tool_notice` | 是否把每次工具调用摘要（一行 `🔧 工具 · 参数摘录`，失败 `✗ … → 错误摘要`）发到聊天（默认 true）。聊天里 `/toolnotice on\|off` 切换 |
 | `feishu.domain` | `feishu`（国内）/ `lark`（国际版） |
 | `feishu.home_channel` | 主动推送目标（通知/定时任务）；不配就只回被动问答 |
 | `feishu.base_url` | 专有云/私有化部署时覆盖开放平台域名 |

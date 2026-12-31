@@ -131,6 +131,27 @@ func (g *Gateway) setReplyMode(mode string) error {
 	return SaveConfig(path, &snapshot)
 }
 
+// toolNotice 是否把每次工具调用摘要发到聊天（默认开）。
+func (g *Gateway) toolNotice() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.cfg.toolNotice()
+}
+
+// setToolNotice 开关工具调用摘要（立即生效）并尽量写回 gateway.json。
+func (g *Gateway) setToolNotice(on bool) error {
+	g.mu.Lock()
+	g.cfg.Session.ToolNotice = &on
+	path := g.cfgPath
+	snapshot := *g.cfg
+	snapshot.Session = g.cfg.Session
+	g.mu.Unlock()
+	if path == "" {
+		return nil
+	}
+	return SaveConfig(path, &snapshot)
+}
+
 // Serve 启动全部适配器，阻塞直到 ctx 取消且全部适配器退出。
 func (g *Gateway) Serve(ctx context.Context) error {
 	if len(g.adapters) == 0 {
@@ -766,6 +787,11 @@ func (g *Gateway) runWithAgent(s *chatSession, text string) (string, error) {
 		for _, m := range msgs {
 			s.append(m)
 		}
+		// 工具调用摘要发到聊天（默认开，/toolnotice off 可关）：IM 没有过程面板，
+		// 一行「🔧 bash · <参数>」让用户知道 Agent 在干什么。
+		if g.toolNotice() {
+			s.sendf("%s", toolNoticeText(tool, args, err))
+		}
 	}
 	// 压缩/自愈落盘：跨进程续接时才不会重复压缩。
 	convID, store := s.convID, g.store
@@ -923,6 +949,24 @@ func (s *chatSession) append(m agent.Message) {
 
 func (s *chatSession) sendf(format string, args ...any) {
 	s.g.sendText(s.in.Platform, s.chatID, s.in.ReplyToMessageID, fmt.Sprintf(format, args...))
+}
+
+// toolNoticeText 工具调用摘要（一行）：🔧 bash · <参数前80字>；出错时换成 ✗ 并带错误摘要。
+// 参数/错误里的换行压成空格，保证是一条单行消息（不把聊天刷成多行）。
+func toolNoticeText(tool, args string, err error) string {
+	flat := func(s string) string { return strings.Join(strings.Fields(s), " ") }
+	icon := "🔧"
+	if err != nil {
+		icon = "✗"
+	}
+	line := icon + " " + tool
+	if a := flat(args); a != "" {
+		line += " · " + truncate(a, 80)
+	}
+	if err != nil {
+		line += " → " + truncate(flat(err.Error()), 60)
+	}
+	return line
 }
 
 func (s *chatSession) semAcquire() { s.g.sem <- struct{}{} }
