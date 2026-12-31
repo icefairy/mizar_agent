@@ -125,7 +125,7 @@
     <section id="features">
       <h2>核心特性</h2>
       <div class="grid cols-3">
-        <div class="card"><h3>🚀 单个静态二进制</h3><p>内嵌 Zig 工具链（默认构建不嵌约 71MB，发布版内嵌约 120~170MB），GitHub Release 提供预编译包（base 版已 UPX 压缩，不再套 xz）；无运行时依赖，无需 npm / Python / Docker，拷一个文件到目标机器即可运行。</p></div>
+        <div class="card"><h3>🚀 单个静态二进制</h3><p>base 版内嵌 <strong>TinyCC</strong>（仅 +0.8MB，开箱即能现场编 C），full 版内嵌 Zig 工具链（约 120~170MB）；GitHub Release 提供预编译包（base 版已 UPX 压缩，不再套 xz）；无运行时依赖，无需 npm / Python / Docker，拷一个文件到目标机器即可运行。</p></div>
         <div class="card"><h3>🧩 TS/JS 插件热重载</h3><p>内嵌 esbuild 编译 TS，JS 免编译直跑 goja，修改即生效，无需重启。</p></div>
         <div class="card"><h3>📄 SKILL.md 技能</h3><p>纯文本技能文件，兼容 Anthropic/Hermes 生态；支持分类目录与索引注入，正文按需加载，缓存友好。</p></div>
         <div class="card"><h3>🔌 MCP 协议</h3><p>接入任意语言实现的 MCP 服务器；支持 OAuth 自动授权与原生 <code>mcp_call</code> / <code>mcp_tools</code>，接入一个 server = 改一次 <code>mcp.json</code>。</p></div>
@@ -134,7 +134,7 @@
         <div class="card"><h3>🖥️ Web UI</h3><p>内嵌式浏览器界面：多会话管理、模型/参数设置、流式输出、暗黑主题、完整 Markdown 渲染；<code>ask_user_question</code> 弹窗作答、等待期间消息可见、<code>/stop</code> 一键停止。</p></div>
         <div class="card"><h3>💬 IM 网关（飞书）</h3><p>飞书长连接（WSS），无需公网回调与验签解密；<code>mizar -gw-scan</code> 扫码建应用即用，会话与 CLI 同历史，支持运行中实时纠正。详见 <a href="docs/im-gateway.md">docs/im-gateway.md</a>。</p></div>
         <div class="card"><h3>⚡ v1.0.0 用户现场自演化</h3><p>统一 hook 总线 + TS 策略层：Go 守不变量与执行，TS 出策略与建议；<code>/policy</code> 命令族支持遥测、影子评估、达标 promote 与回滚，强环境相关策略现场改 <code>.ts</code> 即热生效。详见 <a href="docs/ts-branch-capabilities.md">docs/ts-branch-capabilities.md</a>。</p></div>
-        <div class="card"><h3>📦 内置插件与技能</h3><p>常用插件（数据库、浏览器自动化、图片识别、技能市场、时间感知）与技能（交接、记忆、数据库、mizar-config）随二进制发布，首次运行自动释放到 <code>~/.mizar</code>，只补缺不覆盖。</p></div>
+        <div class="card"><h3>📦 内置插件与技能</h3><p>常用插件（数据库、浏览器自动化、图片识别、技能市场、时间感知、**A2A 局域网协作**）与技能（交接、记忆、数据库、mizar-config、a2a）随二进制发布，首次运行自动释放到 <code>~/.mizar</code>，只补缺不覆盖。</p></div>
         <div class="card"><h3>⏱️ 时间感知</h3><p>会话消息自带毫秒时间戳；默认由上游璇玑网关（<code>InjectTimeLine</code>）注入当前时间与隔天续接提示（客户端为保护前缀缓存不再逐轮注入）。另有可选内置插件 <code>time_context.ts</code>（默认禁用，<code>/plugins enable time_context</code> 开启）定期往 volatile 层注入时间。</p></div>
         <div class="card"><h3>🛡️ 上下文压缩与自愈</h3><p>接近窗口上限时自动压缩为结构化摘要并落盘；撞上超限后按模型专属窗口逐级强制压缩 → 硬截断 → 递进裁剪，优先剔除超大工具结果、<code>system</code> 与最新消息永远保留，结果落盘不重撞。</p></div>
         <div class="card"><h3>💬 直连对话 <code>/chat</code></h3><p>不注入任何提示词——系统提示、工具、技能、会话历史全部跳过，只把一句话直接发给当前模型（沿用当前思考等级）。纯旁路不落盘，适合临时问答与对照「无提示词」下的原始回答。</p></div>
@@ -147,6 +147,9 @@
         <div class="card"><h3>🔎 会话全文搜索与导出</h3><p><code>session_search</code> / <code>/search</code> 基于 SQLite FTS5 增量索引跨全部历史会话检索；<code>mizar -export</code> / <code>/export</code> 导出单文件自包含 HTML（内联 CSS、无 CDN、工具折叠、XSS 转义），内网离线可看。</p></div>
         <div class="card"><h3>📚 学习闭环与项目技能沉淀</h3><p><code>/learn graph</code> 技能图谱、<code>/learn reflect</code> 可执行洞察；后台复盘把聊过的项目自动总结成 <code>project-&lt;目录名&gt;</code> 技能，增量更新不覆盖手写内容，下次同项目开工即恢复相关记忆。</p></div>
         <div class="card"><h3>🧵 子任务治理与多实例</h3><p><code>delegate_task</code> 并行委派（角色隔离 / 进度推送 / 落盘回放 / per-subagent 计量）、<code>/plan</code> 计划模式与 <code>/grill</code> 拷问模式、目标与定时提醒；<code>-profile</code> 同构多实例，各自的模型、飞书机器人、技能与记忆互不干扰。</p></div>
+        <div class="card"><h3>🛰️ A2A 局域网协作（让几个 Agent 互相说话）</h3><p>UDP 组播 + 静态 peers 做<strong>无中心</strong> P2P：一个 AI 喊一嗓子，同网段另一个 AI 听见就干。<strong>默认禁用</strong>（要开 UDP 组播口），<code>/plugins enable a2a</code> 开；<code>/a2a discover</code> 扫、<code>/a2a peers</code> 看在线、<code>/a2a send</code> 发、<code>/a2a accept</code> 把消息交给 AI 执行；模型侧直接调 <code>a2a_send/inbox/read/peers/discover/status/relay</code>。安全：<strong>Ed25519 身份签名 + 首次配对人工确认</strong>（<code>/a2a trust accept</code>，四态 trusted/pending/legacy/bad，只有 trusted 才允许 <code>mode=auto</code> 自动投喂）、验签失败降级进 inbox 永不喂 AI、<code>/a2a block</code> 按名字/IP/MAC 黑名单、通知频控 + 收包限速防刷屏。详见 <a href="docs/zhihu-a2a.md">docs/zhihu-a2a.md</a>。</p></div>
+        <div class="card"><h3>🗺️ 仓库地图 <code>repo_map</code>（符号级）</h3><p>不扫全文、不画调用图：<strong>路径 + 行号区间 + 一行签名</strong>，带 query 时按词法 IDF 打分、测试文件 ×0.25 降权、按 <strong>token 预算</strong>截断（默认 1500）——500 token 就能定位到函数。符号索引按 size+mtime 缓存，只重算变更文件；进入新项目自动生成的摘要注入 volatile 层，不动 system 前缀缓存。</p></div>
+        <div class="card"><h3>📐 上下文窗口按模型取值</h3><p>优先级 <strong>模型专属 → 供应商覆盖 → 全局 → 默认 128000</strong>（<code>model_context_windows</code> / <code>providers[].context_window</code> / <code>context_window</code>）；切模型自动重算并按窗口大小双向调参。状态栏「上下文%」悬停可看窗口来源（<code>window_source</code>），供应商窗口与全局打架时保存设置会弹告警。</p></div>
       </div>
     </section>
 

@@ -79,7 +79,7 @@
 其它：大文件有界分段读取、PDF/DOCX/XLSX 解析、图片读取（多模态网关，`image_read`）、原生 OpenAI function calling。
 
 ### 3. 宿主函数（Host Functions）
-通过 Go 暴露给插件使用的内置能力：文件系统（`fs_read_range`）、数据库（`db_query` / `db_exec_batch`，SQLite/MySQL/PostgreSQL）、网络（TCP/FTP/WebSocket）、HTTP（`http_request`）、浏览器（CDP 直连客户机已有的 Chrome/Chromium/Edge/Brave，不下载内核）、中文分词、纯函数（time/uuid/base64/sha256/path/url）、`count_tokens`、`mcp_call`。
+通过 Go 暴露给插件使用的内置能力：文件系统（`fs_read_range`）、数据库（`db_query` / `db_exec_batch`，SQLite/MySQL/PostgreSQL）、网络（TCP/FTP/WebSocket/**UDP 组播 `udp_listen`/`udp_send`**/`lan_scan`/`lan_ips`）、HTTP（`http_request`）、浏览器（CDP 直连客户机已有的 Chrome/Chromium/Edge/Brave，不下载内核）、中文分词、纯函数（time/uuid/base64/sha256/path/url/**Ed25519 `ed25519_keygen`/`ed25519_sign`/`ed25519_verify`**）、`count_tokens`、`mcp_call`、`ai_input`/`ui_say`/`is_busy`/`notify_user`/`status_bar`（前端交互扇出）。
 
 Mizar 也可作为 MCP 服务端：`--serve --token` 后 `POST /mcp` 把工具暴露给 Claude/CodeBuddy/Cursor 等客户端（见 [`docs/mcp-server.md`](docs/mcp-server.md)）。
 
@@ -96,6 +96,7 @@ Mizar 也可作为 MCP 服务端：`--serve --token` 后 `POST /mcp` 把工具�
 | `memory.ts` / `memory_hmem.ts` | `mem_*` | 长期记忆（二选一，见下） |
 | `skill_market.ts` | `market_skill_*` + `/market` | 云技能市场（SkillHub，免鉴权） |
 | `time_context.ts` | — + `/time_context` | 时间感知（默认禁用） |
+| `a2a.ts` | `a2a_send` / `a2a_inbox` / `a2a_read` / `a2a_peers` / `a2a_discover` / `a2a_status` / `a2a_relay` + `/a2a` | 局域网 P2P 智能体协作（**默认禁用**，见 §6.7） |
 
 导出 `prompt_<name>()` 的插件可向 volatile 层注入动态上下文片段（详见 `docs/architecture.md` 10.5）。
 
@@ -166,18 +167,57 @@ mizar -mode serve        # 想用浏览器打开时指定
 - 纯 Go 实现（`github.com/jchv/go-webview2`，内嵌 `WebView2Loader.dll`），**不需要 cgo**，交叉编译链不变
 - **exe 图标 + 清单**：由 `docs/logo.svg` 生成的 `docs/logo.ico` 与 `cmd/mizar/mizar.exe.manifest` 一起编进 `cmd/mizar/rsrc_windows_amd64.syso`（窗口/任务栏/资源管理器都显示 logo，DPI 感知 PerMonitorV2）；换图标跑 `make icon`
 
+### 6.7 A2A 局域网协作（让几个 Agent 互相说话，**默认禁用**）
+
+UDP 组播（`239.255.42.99:7801`）+ 广播 + 静态 peer 单播，做**无中心** P2P：
+一个 AI 喊一嗓子，同网段的另一个 AI 听见了接着干。不用 Redis / 不用中心服务 / 不需要外网。
+每个节点一份状态文件 `~/.mizar/a2a.json`（profile 隔离时在 `profiles/<名>/a2a.json`）。
+
+```bash
+/plugins enable a2a        # 默认禁用：要开 UDP 组播口，先手动打开
+/a2a discover              # 广播一轮 hello，同网段节点会回话
+/a2a peers                 # 谁在线（● 在线 / ○ 离线 + 信任状态）
+/a2a trust                 # 本机公钥 + 已信任伙伴 + 待确认的首次配对
+/a2a trust accept dev      # 人工确认对方公钥（不确认它的消息永远进不了 AI）
+/a2a mode auto             # 收到消息直接喂 AI 输入（需 trusted + autofrom 配合）
+/a2a send dev 接口好了没？ # 也可以直接说人话：「问一下 dev 接口好了没」→ AI 自己调 a2a_send
+/a2a accept 3              # 把 inbox 第 3 条当用户输入交给 AI 执行（免复制粘贴）
+```
+
+**身份与安全**（v1.5.0 → v1.9.0 逐版加固，因为这是**无认证入站面**）：
+
+| 机制 | 作用 |
+|---|---|
+| **Ed25519 签名 + 首次配对人工确认** | 每节点一对密钥（首启自动生成，私钥只留本机、公钥随名片广播）。验签四态 `trusted / pending / legacy / bad`，**只有 `trusted` 才能 `mode=auto` 自动投喂 AI**；未确认只进 `pending_trust` + 通知你确认（杜绝「先到先得」冒名）。IP 变了只记录不撤信任，公钥变了才重新待确认 |
+| **验签失败降级** | 未验签的 `msg` 仍进 inbox 但标 `unverified`，**永不自动投喂 AI**（要 `/a2a accept`）；`hello/beat` 未验签直接丢；未验签一律不转发 |
+| **黑名单** `/a2a block` | 按**名字 / instance id / IP（支持 `192.168.1.*`）/ MAC**（查本机 ARP 表）任一命中即整包丢弃，连 inbox 都不进 |
+| **防刷屏 / 防 DoS** | 通知频控（同人 10 分钟 1 条 · 全局 60s 6 条）、收包每秒 300 包上限、`pending_trust` 30 / `peers` 200 上限、hello 回话限速（防放大）、`saveState` 合并写盘 |
+| **`auto_from` 白名单** | `mode=auto` 时只有名单内的伙伴才自动投喂，其余只进 inbox |
+
+其它：`/a2a relay`（双网卡节点自动当跨网段跳板，默认开，最多 2 跳）、`/a2a peer add <ip:port>`（跨网段静态地址）、
+`/a2a input steer|queue`（插话 / 排队）、`/a2a project`（项目分组，`#项目id` 群发）、`/a2a idleshow on|off`（空闲时用 `ui_say` 直接显示消息全文）。
+
+> 完整操作手册见 [`docs/zhihu-a2a.md`](docs/zhihu-a2a.md)（A2A 专题知乎稿，含下载→配模型→启插件→扫描→配对→一句话驱动→三个落地案例），
+> 配置字段表与配对流程见技能 `mizar-config` §10，模型侧用法见技能 `a2a`。
+
 ### 7. 会话记忆
 - 按工作目录自动恢复/创建会话（path-scoped），JSONL 持久化，每条消息带毫秒时间戳
 - 退出时记账到 `~/.mizar/sessions/last-session.json`，`mizar -c` 续接全局最后一次会话
 - **时间感知**：会话消息自带毫秒时间戳；默认由上游璇玑网关（`InjectTimeLine`）注入当前时间与隔天续接提示（客户端为保护前缀缓存不再逐轮注入）。另有可选内置插件 `time_context.ts`（默认禁用，`/plugins enable time_context` 开启）定期往 volatile 层注入时间
-- **会话压缩与自愈**：接近窗口上限时自动压缩为结构化摘要并落盘（原始对话不丢）；上下文超限时按模型专属窗口逐级强制压缩 → 硬截断 → 递进裁剪，结果落盘
+- **会话压缩与自愈**：接近窗口上限时自动压缩为结构化摘要并落盘（原始对话不丢）；上下文超限时按模型专属窗口逐级强制压缩 → 硬截断 → 递进裁剪，结果落盘。压缩的**开始 / 成功 / 退避**提示以内联系统消息落进对话流（不靠一闪而过的 toast），连续失败三次退避并提示手动 `/compact`
 - **直连对话 `/chat`**：零注入（无 system/工具/技能/历史）直接问模型，纯旁路
 - **本地命令 `!`**：输入以 `!` 开头直接执行 shell 命令，输出只展示、不进对话历史（模型要看命令结果由它自己调 bash 工具）
 - **WebUI 交互**：`/stop` 一键停止并清空残留纠正；等待期间发的消息显示在待处理栏；`ask_user_question` 弹窗作答（无超时、断线恢复）
 - **鼠标与 shell**：TUI 默认开启鼠标上报，`/mouse` 控制；`/shell` 查看/切换执行器并展示能力矩阵
 
 ### 8. 其它能力
-- **LSP**：客户端（gopls/tsserver 等，`lsp_diagnostics` / `lsp_definition` / `lsp_references` / `lsp_completion`）+ 服务器（`--lsp-server`）+ `repo_map`
+- **LSP**：客户端（gopls/tsserver 等，`lsp_diagnostics` / `lsp_definition` / `lsp_references` / `lsp_completion`）+ 服务器（`--lsp-server`）
+- **仓库地图 `repo_map` / `/repomap`**（符号级，可带 query）：
+  - 不带 `query` = 结构视图（一句话简介 + 顶层目录统计 + 清单/入口文件）；带 `query` = **符号级相关度地图**
+    （`路径 + L起-止 + 签名`，词法 IDF 打分、测试文件 ×0.25 降权、按 **token 预算**截断，默认 1500）
+  - 符号抽取：Go 走 stdlib `go/parser`（func/method/type/const/var + 行号区间 + 签名），TS/JS/Python 走逐行正则；**不引 tree-sitter**
+  - 符号缓存 `~/.mizar/cache/repomap/<sha1>.json`，按**文件 size+mtime** 失效，只重算变更文件
+  - 进入新项目 / `/cd` 时自动生成的**仓库地图摘要**（≤800 字符）注入 **volatile 层**（不动 system 前缀，保缓存）
 - **网络层**：TCP 服务端/客户端、FTP 客户端、WebSocket 客户端，带 panic 隔离与超时
 - **循环卫生守卫（Loop Guard）**：重复工具调用渐进提醒，避免死循环
 - **计划模式 `/plan` / 拷问模式 `/grill`**：先出方案再动手 / 动手前把需求问清楚
@@ -191,6 +231,9 @@ mizar -mode serve        # 想用浏览器打开时指定
 - **图片读取（P-7）**：`image_read: true` 时 `read` 遇图片转为视觉附件
 - **学习闭环（H-7）**：`/learn graph` 技能图谱、`/learn reflect` 反思洞察
 - **后台项目技能沉淀**：聊过的项目自动总结为 `project-<目录名>` 技能，增量更新不覆盖手写内容
+- **上下文窗口按模型取值**：优先级 **模型专属 `model_context_windows[model]` → 供应商覆盖 `providers[].context_window` → 全局 `context_window` → 默认 128000**；切换模型（`/model` / `/provider use` / WebUI 设置）时自动重算并 `TuneForWindow`（双向自适应 reserve / keep，大窗口放大保留段养长前缀缓存）。`/web/api/status` 返回 `context.window` / `context.window_source`（状态栏「上下文%」悬停可见），供应商窗口与全局打架时保存设置会弹告警
+- **网关工具调用摘要**：`gateway.json` 的 `session.tool_notice`（**默认开**）——每次工具调用发一行 `🔧 工具 · 参数摘录(80字)`，失败 `✗ 工具 · 参数 → 错误摘要`；`/toolnotice on|off` 随时切
+- **自动更新**：启动时异步查 GitHub + Gitee 的最新 Release，有新版推一条轻提示；`/update` 按平台下载并替换二进制（详见「构建与发布」）
 
 ---
 
@@ -217,6 +260,8 @@ chmod +x mizar
   # !ls -la                         本地 bash 直执行
   # /checkupdate                    检查新版本（只提醒，不自动更新）
   # /zig [init|path|new-mcp]        内嵌 Zig 工具链（full 版；base 版会提示改用内嵌 tcc）
+  # /plugins enable a2a            开启局域网智能体协作（默认禁用；先 /a2a discover 扫、/a2a trust accept 配对）
+  # /repomap [query]               符号级仓库地图（带 query 按相关度给「路径+行号+签名」）
 
 # 也可用命令行 flag 一次性指定（默认 Chat Completions；-api-mode responses 走 Responses API）
 ./mizar -base-url http://127.0.0.1:3002/v1 -api-key sk-xxxx -model deepseek-flash
@@ -386,6 +431,7 @@ make icon       # 重生成 Windows exe 图标 + DPI 清单（docs/logo.svg → 
 | LSP | 内置 | 客户端 + 服务器双模式 |
 | 循环卫生 | — | RepeatGuard（渐进提醒） |
 | 后台任务 / todo / 计划模式 / 目标 / 定时提醒 | 部分 | ✅ 全部支持 |
+| 多智能体局域网协作（A2A） | — | ✅ UDP 无中心 P2P + Ed25519 配对信任（默认禁用，§6.7） |
 
 完整对比见 [docs/pi-comparison.md](docs/pi-comparison.md)。
 
@@ -402,6 +448,7 @@ make icon       # 重生成 Windows exe 图标 + DPI 清单（docs/logo.svg → 
 | 消息平台网关 | ✅ 22 个 | 🟡 内置飞书长连接网关（[IM 网关](docs/im-gateway.md)），其余平台靠 MCP/插件外挂 |
 | 会话全文搜索 / 学习闭环 / 子代理委派 | ✅ | ✅ |
 | 多模态 / 终端后端 | ✅ 全量 | 🟡 图片识别与读取 / 仅本地 shell |
+| 多智能体局域网协作（A2A） | — | ✅ UDP 无中心 P2P + Ed25519 配对信任（默认禁用，§6.7） |
 
 完整逐项对比见 [docs/hermes-comparison.md](docs/hermes-comparison.md)。
 
