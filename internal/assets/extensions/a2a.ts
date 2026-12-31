@@ -1118,6 +1118,16 @@ function onPacket(data: string, fromAddr: string): void {
   try { p = JSON.parse(data); } catch (e) { return; }
   if (!p || typeof p !== "object") return;
   if (p.instance === myInstance) return; // 自己发的包（组播环回）
+  // 同名的「自己另一个进程」：一台机器上同 profile 可能跑多个 mizar 实例
+  // （如 -serve 3005 + -gateway 都用 default 身份）——它们共用 a2a.json 的同一对密钥，
+  // 看到的包 from 与 pub 都等于自己。这类包必须静默忽略：否则会把自己当成
+  // 「陌生伙伴」记进 pending_trust（实测 count 上千，还刷「首次配对待确认」通知）。
+  {
+    const s0 = loadState();
+    const nm = String(p.from || p.name || "");
+    const pk = String(p.pub || "");
+    if (nm && nm === s0.name && pk && pk === s0.pub) return;
+  }
   const t = String(p.t || "");
   const fromIP = ipOf(fromAddr);
   // 黑名单：名字 / instance id / ip / mac 任一命中 → 整包丢弃（连 inbox 都不进）

@@ -730,3 +730,29 @@ func TestA2APluginInboxCapped(t *testing.T) {
 		t.Errorf("inbox 应受 MAX_INBOX 限制，实际 %d 条", res.inboxLen)
 	}
 }
+
+// TestA2APluginIgnoresOwnTwin 同机同 profile 跑多个实例（共用一对密钥）时，
+// 彼此发出的包必须静默忽略 —— 不能把自己记成「陌生伙伴」进 pending_trust
+// （线上实测 count 上千 + 刷「首次配对待确认」通知）。
+func TestA2APluginIgnoresOwnTwin(t *testing.T) {
+	pub, priv := a2aKeypair(t)
+	ts := time.Now().Unix()
+	// 用「自己的名字 + 自己的公钥 + 合法签名」发一条，等价于同 profile 另一个进程发的包
+	res := runA2ASecCase(t, 7918, "", "auto", nil,
+		a2aSignMsg(pub, priv, "msg-twin-1", "tester", "tester", "我自己另一进程发的", ts),
+		map[string]any{"name": "tester", "pub": pub, "priv": priv})
+	if len(res.inbox) != 0 {
+		t.Fatalf("同身份（同名同公钥）的包应被忽略，实际 inbox=%+v", res.inbox)
+	}
+	raw, _ := os.ReadFile(filepath.Join(res.dir, "a2a.json"))
+	var st struct {
+		PendingTrust map[string]any `json:"pending_trust"`
+	}
+	_ = json.Unmarshal(raw, &st)
+	if len(st.PendingTrust) != 0 {
+		t.Fatalf("不该把自己写进 pending_trust，实际 %+v", st.PendingTrust)
+	}
+	if res.cnt.aiCalls != 0 {
+		t.Errorf("同身份的包不该投 AI，实际 %d 次", res.cnt.aiCalls)
+	}
+}
