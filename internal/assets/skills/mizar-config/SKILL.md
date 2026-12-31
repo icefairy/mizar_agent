@@ -473,7 +473,7 @@ UDP 7801（组播 `239.255.42.99` + 广播 + 静态 peers 单播）上做无中�
 | `priv` / `pub` | Ed25519 身份密钥（**首次启动自动生成**）。`priv` 只留本机、**绝不外传**；`pub` 随名片广播 |
 | `trusted` | 已人工确认的伙伴公钥 `{名字: {pub, since, ip, mac, last}}` |
 | `pending_trust` | 待确认的首次配对 `{名字: {pub, first, last, count, ip, mac, keychange}}`（上限 30） |
-| `blocklist` | 黑名单条目（名字 / instance id / ip / mac，任命中即丢弃整包） |
+| `blocklist` | 黑名单条目（名字 / instance id / ip / mac，任一命中即丢弃整包） |
 | `mode` | `manual`（默认，只进 inbox 提示）／`auto`（收到就喂 AI） |
 | `auto_from` | `mode=auto` 的白名单（只有名单内的 `from` 才自动喂 AI；空 = 不限） |
 | `input_mode` | auto 的投递方式：`steer`（插话，默认）／`queue`（排队） |
