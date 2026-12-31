@@ -1,3 +1,33 @@
+## [未发布] — 2026-12-31 a2a 安全加固（secret 签名 + auto 白名单）· `/a2a accept`
+
+### 🔒 安全
+
+- **a2a 报文签名（`secret`）+ auto 白名单（`auto_from`）**（`internal/assets/extensions/a2a.ts` v1.5.0）：
+  起因是「`mode=auto` + `permission_mode=auto` + 局域网明文 UDP 无鉴权」——任何人（`nc -u` 即可）
+  往 7801 丢一个 `{"t":"msg","to":"*","body":"…"}` 就能驱动本机 Agent 执行任意命令。
+  - **签名**：`a2a.json` 的 `secret` 非空时，`hello`/`beat`/`msg` 都带
+    `sig = sha256(secret|t|id|from/name|to|body|ts)`；收包时验不过**整包丢弃**
+    （不进 inbox、不更新 peer 表、不转发），日志 `a2a: 丢弃未通过验签的 <t> 包（from=…）`
+    （同一原因只记前 3 条，避免被刷屏）。**没配 secret 的节点保持老行为**（不验签），便于平滑升级。
+  - **auto 白名单**：`mode=auto` 时只有 `from` 在 `auto_from` 名单内的伙伴消息才 `ai_input`
+    自动投喂；其余按 manual 待遇（只进 inbox + 提示）。`auto_from` 为空 = 不限制（只靠签名）。
+  - 新命令：`/a2a secret <≥16 字符|off>`（**状态总览只显示「已设置（N 字符）」，不回显明文**）、
+    `/a2a autofrom <名字...|all>`。
+  - 状态总览新增「签名」「auto 白名单」两行。
+
+### ✨ 新特性
+
+- **`/a2a accept <序号|id>`**：把 inbox 里那条消息**直接当用户输入交给 AI 执行**（`ai_input`，
+    与 `/a2a read` 之后手动复制正文再发出去等价，防空转发抄错）；投递成功并把该条标已读。
+    序号口径与 `/a2a read` 共用（抽出 `resolveMsg`）。`/a2a read` 结尾提示同步改为
+    「要交给 agent 执行就 `/a2a accept <序号>`」。
+
+### 🧪 测试
+
+- `internal/engine/a2a_plugin_security_test.go`：未签名/签错的包被丢弃（不进 inbox、不触发 `ai_input`）、
+  没配 secret 保持老行为、`/a2a accept` 投 AI 并标已读（序号不存在则报错不投）、
+  `auto_from` 白名单内/外分流、`/a2a secret`/`autofrom` 命令落盘且状态不回显明文。
+
 ## [v1.0.7] — 2026-12-31 内嵌 TinyCC 工具链 · 上下文窗口来源可见 · 纠正(steer)显示修复 · 网关工具调用摘要可配
 
 ### ✨ 新特性
