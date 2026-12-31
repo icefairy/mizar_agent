@@ -150,6 +150,17 @@ ctxJSON 为事件上下文 JSON（含 task/tool/result 等字段），回调返�
 	{Name: "hash_sha256", Brief: "SHA-256 十六进制摘要", Full: `hash_sha256(s) -> string
 SHA-256 哈希，输出 hex 小写。
 示例: hash_sha256("abc")  // "ba7816bf8f01cfea..."`},
+	{Name: "ed25519_keygen", Brief: "生成 Ed25519 密钥对（JSON: pub/priv hex）", Full: `ed25519_keygen() -> JSON
+生成 Ed25519 密钥对，返回 {"pub":"<64 hex>","priv":"<64 hex>"}。
+私钥是 32 字节 seed（务必只留在本机配置里，不要广播）；公钥随名片发给对方。
+示例: const k = json_decode(ed25519_keygen()); fs_write(dir + "/a2a.json", ...)`},
+	{Name: "ed25519_sign", Brief: "Ed25519 签名（hex）", Full: `ed25519_sign(privHex, msg) -> string
+用私钥（32 字节 seed 的 hex）对 msg 签名，返回 128 位 hex 签名。
+私钥非法/为空时返回空串（调用方据此判定「没有密钥」）。
+示例: const sig = ed25519_sign(privHex, "hello|1|alice");`},
+	{Name: "ed25519_verify", Brief: "Ed25519 验签（bool）", Full: `ed25519_verify(pubHex, msg, sigHex) -> bool
+用公钥（32 字节 hex）验证 msg 的签名。**参数非法一律返回 false，不抛错**（验签失败不该让调用方炸掉）。
+示例: if (!ed25519_verify(peer.pub, payload, sig)) drop();`},
 	{Name: "path_join", Brief: "拼接路径", Full: `path_join(...parts) -> string
 POSIX 路径拼接，自动处理分隔符。变参。
 示例: path_join("/a", "b", "c.ts")  // "/a/b/c.ts"`},

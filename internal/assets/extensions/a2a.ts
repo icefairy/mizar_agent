@@ -1,4 +1,4 @@
-// @version 1.6.0
+// @version 1.7.0
 /**
  * A2A —— 局域网 P2P 智能体协作（自发现 + 消息 + 状态栏）
  *
@@ -73,6 +73,7 @@ interface PeerInfo {
   instance: string;
   addr: string;
   seen: number; // unix 秒
+  pub?: string; // 对方名片里的 Ed25519 公钥（可能未确认）
 }
 
 interface Msg {
@@ -89,6 +90,28 @@ interface Msg {
   unverified?: boolean;
   // fromIP 包的来源 IP（黑名单按 ip/mac 匹配要用）。
   fromIP?: string;
+  // trust 身份鉴权状态（pending 首次配对未确认 / legacy 老节点无公钥 / bad 签名无效）。
+  trust?: string;
+}
+
+interface TrustedPeer {
+  pub: string;   // 32B 公钥 hex
+  since: number; // 首次确认时间（unix 秒）
+  ip?: string;   // 最近一次来源 IP（只观察，DHCP 会变，不做硬判据）
+  mac?: string;  // 最近一次来源 MAC（只观察/告警用）
+  last?: number;
+}
+
+interface PendingPeer {
+  pub: string;
+  first: number;
+  last: number;
+  count: number;
+  ip?: string;
+  mac?: string;
+  // keychange=true 表示：这个名字本来已 trusted，但这次来的公钥不一样
+  // （可能换机器/重装，也可能是冒名）→ 必须人确认后才更新
+  keychange?: boolean;
 }
 
 interface A2AState {
@@ -106,6 +129,16 @@ interface A2AState {
   relay?: boolean; // 是否当跳板转发别人的包（默认 true；false = 纯端到端）
   // blocklist 黑名单条目：名字 / ip / mac / instance-id 任一命中即屏蔽（连 inbox 都不进）
   blocklist?: string[];
+  // priv 本机 Ed25519 私钥（32B seed hex）——首次启动自动生成，**不外传**（只用于签自己的包）
+  priv?: string;
+  // pub 本机 Ed25519 公钥（32B hex）——随名片广播，别人用它验我们的签名
+  pub?: string;
+  // trusted 已人工确认的伙伴公钥：{ 名字: { pub, since, ip?, mac?, last? } }
+  // 只有名字在这里、且用它记的公钥验签通过，才算 trusted。
+  trusted?: Record<string, TrustedPeer>;
+  // pending_trust 待确认的首次配对：{ 名字: { pub, first, last, count, ip?, mac? } }
+  // 收到它的包、签名有效，但公钥尚未经用户确认 —— 这时消息一律降级（进 inbox 不投 AI）。
+  pending_trust?: Record<string, PendingPeer>;
   relay_maxhops?: number; // 中转跳数上限（默认 2，范围 1~6）
   projects: Project[];
   current: string;
@@ -162,6 +195,10 @@ function loadState(): A2AState {
     relay_maxhops: Number(o.relay_maxhops) > 0 ? Math.min(6, Math.floor(Number(o.relay_maxhops))) : 2,
     blocklist: (Array.isArray(o.blocklist) ? o.blocklist : []).map(function (x: any) { return String(x || "").trim(); })
       .filter(function (x: string) { return x.length > 0; }),
+    priv: String(o.priv || ""),
+    pub: String(o.pub || ""),
+    trusted: o.trusted && typeof o.trusted === "object" ? o.trusted : {},
+    pending_trust: o.pending_trust && typeof o.pending_trust === "object" ? o.pending_trust : {},
     projects: Array.isArray(o.projects) ? o.projects : [],
     current: String(o.current || ""),
     inbox: Array.isArray(o.inbox) ? o.inbox : [],
@@ -234,7 +271,8 @@ function unreadCount(): number {
 }
 
 function updateStatusBar(): void {
-  const text = "peer " + peerCount() + " msg " + unreadCount();
+  const np = Object.keys(loadState().pending_trust || {}).length;
+  const text = "peer " + peerCount() + " msg " + unreadCount() + (np > 0 ? " ⏳" + np + "待确认" : "");
   try { status_bar("a2a", text); } catch (e) { /* status_bar 不可用时忽略 */ }
 }
 
@@ -252,6 +290,7 @@ function myCard(): any {
     instance: myInstance,
     port: s.port, // 对方据此把自己记成「地址 + 端口」，供单播回连
     projects: projs,
+    pub: ensureKeypair().pub, // Ed25519 公钥：对方用它验我们的签名（首次配对还需人工确认）
     ts: time_unix(),
   };
 }
@@ -263,23 +302,142 @@ function myCard(): any {
 // 约定：a2a.json 配了 secret（各节点同一个随机串）就必须验签，验不过**直接丢弃**，
 // 连 inbox 都不进（免得被当噪音）。
 // 签名字段：t / id / from(或 name) / to / body / ts —— 中转只改 hops/via，不影响签名。
-// 没配 secret 时保持老行为（不校验），便于平滑升级。
-function signPacket(p: any): string {
-  const s = loadState();
-  if (!s.secret) return "";
-  return hash_sha256(s.secret + "|" + String(p.t || "") + "|" + String(p.id || "") + "|" +
-    String(p.from || p.name || "") + "|" + String(p.to || "") + "|" +
-    String(p.body || "") + "|" + String(p.ts || ""));
+// ── 身份鉴权：Ed25519 非对称签名 + 首次配对需人工确认（TOFU）─────
+//
+// 为什么不用共享 secret：secret 全集群一份 → 任何持它的节点都能把 from 伪造成别人。
+// 现在改成：
+//   • 每节点一对 Ed25519 密钥（a2a.json 的 priv/pub），**首次启动自动生成**；
+//     私钥只留本机，公钥随名片（hello/beat 的 pub 字段）广播。
+//   • 出站包签名 sig = ed25519_sign(priv, payload)，payload 里**含 pub 本身**，
+//     所以换公钥必须重新签名（换不了别人的签名）。
+//   • 入站按 from（msg）/ name（hello/beat）查 trusted[name].pub 验签：
+//     - trusted 且验过  → "trusted"（唯一允许 mode=auto 自动投喂 AI 的状态）
+//     - 验签有效但该 pub 未确认 → "pending"：记进 pending_trust，**通知用户确认**
+//     - 名字已 trusted 但 pub 变了 → "pending" 且 keychange=true（可能换机器/重装，也可能冒名）
+//     - 签名无效/缺失 → "bad"
+//     - 老节点（无 pub，只有共享 secret 的 sha256 sig）→ "legacy"
+//   • 非 trusted 一律按「降级」处理：msg 仍进 inbox 但标 unverified，**永不自动投喂 AI**。
+// 确认动作必须是**用户显式执行** `/a2a trust accept <名字>`（杜绝第三方先到先得 TOFU 抢占）。
+
+function payloadOf(p: any): string {
+  const name = String(p.from || p.name || "");
+  return [String(p.t || ""), String(p.id || ""), name, String(p.to || ""),
+    String(p.body || ""), String(p.ts || ""), String(p.pub || "")].join("\x1f");
 }
 
-// verifyPacket 验签：本机配了 secret 就必须带正确的 sig（缺 sig / 不对 → false）。
-// 本机没配 secret 一律放行（老行为，兼容还没升级的节点）。
-function verifyPacket(p: any): boolean {
+// ensureKeypair 保证本机有 Ed25519 密钥对（没有就生成并落盘）。
+function ensureKeypair(): { priv: string; pub: string } {
   const s = loadState();
-  if (!s.secret) return true;
+  if (s.priv && s.pub) return { priv: s.priv, pub: s.pub };
+  const out = String(ed25519_keygen() || "");
+  const k = JSON.parse(out);
+  s.priv = String(k.priv || "");
+  s.pub = String(k.pub || "");
+  saveState();
+  try { log("a2a: 已生成 Ed25519 身份密钥，公钥 " + s.pub.slice(0, 16) + "…（/a2a trust 查看）"); } catch (e) { /* ignore */ }
+  return { priv: s.priv, pub: s.pub };
+}
+
+function signPacket(p: any): string {
+  const s = loadState();
+  if (!s.priv) return "";
+  return String(ed25519_sign(s.priv, payloadOf(p)) || "");
+}
+
+// verifyResult 验签结果：trusted / pending / legacy / bad。
+// 同时把「待确认的首次配对」记进 pending_trust（不改 trusted）。
+function verifyPacket(p: any, fromIP: string): string {
+  const s = loadState();
+  const name = String(p.from || p.name || "");
+  const pub = String(p.pub || "");
   const sig = String(p.sig || "");
-  if (!sig) return false;
-  return sig === signPacket(p);
+  const tp = (s.trusted || {})[name];
+
+  // 有信任记录（或对方报了公钥）：必须用 Ed25519 验
+  if (pub) {
+    const okSig = !!sig && !!ed25519_verify(pub, payloadOf(p), sig);
+    if (tp && tp.pub) {
+      if (pub === tp.pub) {
+        if (!okSig) return "bad";
+        touchTrusted(name, fromIP);
+        return "trusted";
+      }
+      // 名字已 trusted 但公钥变了 → 待确认（keychange）
+      notePending(name, pub, fromIP, true);
+      return okSig ? "pending" : "bad";
+    }
+    if (tp && !tp.pub) {
+      // 老记录没存 pub（不该出现，容错）
+      notePending(name, pub, fromIP, false);
+      return okSig ? "pending" : "bad";
+    }
+    if (okSig) {
+      notePending(name, pub, fromIP, false);
+      return "pending";
+    }
+    return "bad";
+  }
+
+  // 对方没报公钥（老版本节点）：退回共享 secret 的 sha256 签名，标 legacy（仍不投 AI）
+  if (!s.secret) return "legacy";
+  const want = hash_sha256(s.secret + "|" + String(p.t || "") + "|" + String(p.id || "") + "|" +
+    name + "|" + String(p.to || "") + "|" + String(p.body || "") + "|" + String(p.ts || ""));
+  if (sig && sig === want) return "legacy";
+  return "bad";
+}
+
+// touchTrusted 已信任伙伴的「最近来源 IP/MAC」只做观察更新。
+// 为什么不做硬判据：家用/办公网 DHCP 会换 IP，MAC 一般不变但换网卡/虚拟网卡也会变。
+// 所以 IP/MAC 变了只更新记录 + 记一条日志，**不撤销信任**（撤销由用户手动 /a2a trust remove）。
+function touchTrusted(name: string, fromIP: string): void {
+  const s = loadState();
+  const t = (s.trusted || {})[name];
+  if (!t) return;
+  const now = time_unix();
+  let changed = "";
+  if (fromIP && t.ip !== fromIP) {
+    if (t.ip) changed = "ip " + t.ip + " → " + fromIP;
+    t.ip = fromIP;
+  }
+  if (fromIP) {
+    const mac = macOfIP(fromIP);
+    if (mac && t.mac !== mac) {
+      if (t.mac) changed += (changed ? "，" : "") + "mac " + t.mac + " → " + mac;
+      t.mac = mac;
+    }
+  }
+  t.last = now;
+  saveState();
+  if (changed) {
+    try { log("a2a: 伙伴 " + name + " 来源变化（" + changed + "）——已信任不变，仅记录"); } catch (e) { /* ignore */ }
+  }
+}
+
+// notePending 记一笔「待确认的首次配对」（同一 pub 只累加次数，不改 first）。
+function notePending(name: string, pub: string, fromIP: string, keychange: boolean): void {
+  const s = loadState();
+  if (!s.pending_trust) s.pending_trust = {};
+  const cur = s.pending_trust[name];
+  const now = time_unix();
+  const mac = fromIP ? macOfIP(fromIP) : "";
+  if (cur && cur.pub === pub) {
+    cur.last = now;
+    cur.count = (cur.count || 0) + 1;
+    if (fromIP) cur.ip = fromIP;
+    if (mac) cur.mac = mac;
+    saveState();
+    return;
+  }
+  s.pending_trust[name] = {
+    pub: pub, first: now, last: now, count: 1, ip: fromIP, mac: mac, keychange: keychange,
+  };
+  saveState();
+  // 只提醒一次（每次新出现的 pub 提醒一条）
+  try {
+    notify_user((keychange ? "⚠ A2A 公钥变更待确认：" : "🆕 A2A 首次配对待确认：") + name +
+      "  公钥 " + pub.slice(0, 16) + "…" + (fromIP ? "  来自 " + fromIP : "") +
+      "\n   → /a2a trust 查看 ｜ /a2a trust accept " + name + " 确认（确认后才会自动接收/自动投喂）");
+  } catch (e) { /* ignore */ }
 }
 
 // ── 黑名单（名字 / id / ip / mac 任意命中即屏蔽）──────
@@ -382,8 +540,8 @@ function rejectBadSig(t: string, from: string): void {
   badSigLogged++;
   if (badSigLogged > 3) return; // 只记前 3 条，避免被刷屏
   try {
-    log("a2a: 丢弃未通过验签的 " + t + " 包（from=" + (from || "?") + "）——本机配了 secret，" +
-      "对方要么没配同一个 secret，要么是伪造包");
+    log("a2a: 身份校验失败 " + t + " 包（from=" + (from || "?") + "）——公钥未确认/签名无效/" +
+      "或对方是老节点而本机配了 secret；msg 会降级进 inbox，hello/beat 直接丢弃");
   } catch (e) { /* ignore */ }
 }
 
@@ -617,6 +775,7 @@ function handleHello(p: any, fromAddr?: string): void {
     instance: String(p.instance || ""),
     addr: addrFrom(p, fromAddr || ""),
     seen: time_unix(),
+    pub: String(p.pub || ""),
   };
   if (isNew) {
     try { log("a2a: 新 peer " + name + " (" + peers[name].role + ")"); } catch (e) { /* ignore */ }
@@ -679,9 +838,10 @@ function hostUISay(text: string): boolean {
 function msgCard(m: Msg, seq: number): string {
   const from = m.from + (m.fromRole ? "（" + m.fromRole + "）" : "");
   const proj = m.project ? " · 项目 " + m.project : "";
-  return "📨 A2A 消息 #" + seq + " 来自 " + from + proj + "（" + ago(m.ts) + "）\n" +
-    m.body + "\n" +
-    "→ /a2a read " + seq + " 标记已读 ｜ /a2a inbox 看收件箱";
+  const warn = m.unverified ? "⚠ 身份未确认（仅供参考，不会自动交给 AI）· " : "";
+  return "📨 A2A 消息 #" + seq + " 来自 " + from + proj + "（" + ago(m.ts) + "）\n" + warn +
+    "\n" + m.body + "\n" +
+    "→ /a2a read " + seq + " 标记已读 ｜ /a2a accept " + seq + " 交给 AI ｜ /a2a inbox 看收件箱";
 }
 
 // autoPrompt 把一条 A2A 消息拼成喂给 AI 的 prompt。
@@ -698,7 +858,7 @@ function autoPrompt(m: Msg): string {
     "你是 " + s.name + (s.role ? "（" + s.role + "）" : "") + "）";
 }
 
-function handleMsg(p: any, unverified?: boolean, fromIP?: string): void {
+function handleMsg(p: any, trust?: string, fromIP?: string): void {
   const id = String(p.id || "");
   if (!id) return;
   if (seenId(id)) return;
@@ -715,7 +875,11 @@ function handleMsg(p: any, unverified?: boolean, fromIP?: string): void {
     ts: Number(p.ts) || time_unix(),
     read: false,
   };
-  if (unverified) m.unverified = true;
+  // 只有 "trusted" 算已确认身份；其余（pending / legacy / bad）都标 unverified 降级。
+  if (trust && trust !== "trusted") {
+    m.unverified = true;
+    m.trust = trust;
+  }
   if (fromIP) m.fromIP = fromIP;
   s.inbox.push(m);
   while (s.inbox.length > MAX_INBOX) s.inbox.shift();
@@ -742,11 +906,17 @@ function handleMsg(p: any, unverified?: boolean, fromIP?: string): void {
   try {
     const brief = m.body.length > 40 ? m.body.slice(0, 40) + "…" : m.body;
     if (m.unverified) {
-      // 未通过验签：降级提示（明确告知不可信，要人确认才交给 AI）
-      notify_user("⚠ A2A 消息 #" + s.inbox.length + " 来自 " + m.from +
-        (m.fromIP ? "（" + m.fromIP + "）" : "") +
-        " 未通过验签，已降级为「仅供参考」：" + brief.replace(/\n/g, " ") +
-        "  → /a2a read " + s.inbox.length + " 看全文，/a2a accept " + s.inbox.length + " 才交给 AI");
+      // 身份未确认（pending 首次配对 / legacy 老节点 / bad 签名无效）：一律降级、不投 AI。
+      // pending 的提示已在 verifyPacket→notePending 里发过「待确认」提醒，这里不重复刷。
+      if (m.trust !== "pending") {
+        const why = m.trust === "legacy" ? "对方是老版本节点（无公钥，只能用共享 secret 验签）"
+          : (m.trust === "bad" ? "签名无效" : "未通过验签");
+        notify_user("⚠ A2A 消息 #" + s.inbox.length + " 来自 " + m.from +
+          (m.fromIP ? "（" + m.fromIP + "）" : "") + " " + why +
+          "，已降级为「仅供参考」" + (shownIdle ? "（已显示在对话中）" : "") +
+          "：" + brief.replace(/\n/g, " ") +
+          "  → /a2a read " + s.inbox.length + " 看全文，/a2a accept " + s.inbox.length + " 才交给 AI");
+      }
     } else if (shownIdle) {
       // 已在对话区显示全文，toast 再补一条轻提示即可（用户可能正看着别处）
       notify_user("📨 A2A 消息 #" + s.inbox.length + " 来自 " + m.from + "（已显示在对话中）");
@@ -769,7 +939,8 @@ function handleMsg(p: any, unverified?: boolean, fromIP?: string): void {
   } catch (e) { /* notify_user 不可用时静默 */ }
   try {
     log("a2a: 收到消息 " + id.slice(0, 8) + " 来自 " + m.from + " → " + to +
-      (m.unverified ? "（未通过验签·已降级）" : "") + (autoFed ? "（自动交给 AI）" : ""));
+      (m.unverified ? "（身份未确认:" + (m.trust || "?") + "·已降级）" : "（trusted）") +
+      (autoFed ? "（自动交给 AI）" : ""));
   } catch (e) { /* ignore */ }
 }
 
@@ -786,15 +957,16 @@ function onPacket(data: string, fromAddr: string): void {
     logBlocked(blocked, String(p.from || p.name || ""), fromIP);
     return;
   }
-  if (!verifyPacket(p)) {
-    // 验签不过 → **降级**（不再整包丢弃）：msg 仍进 inbox 但标 unverified，
-    // 永不自动投喂 AI（要人 /a2a accept）；hello/beat 直接丢（不进 peer 表，免得被冒名）；
-    // 也不转发（未验签的内容不该经我们扩散）。
+  // 身份鉴权：trusted（已确认公钥）| pending（首次配对/公钥变更待确认）| legacy（老节点无公钥）| bad
+  const vs = verifyPacket(p, fromIP);
+  if (vs === "bad") {
+    // 签名无效：msg **降级**进 inbox（人还能看到并判断），但**永不自动投喂 AI**；
+    // hello/beat 直接丢；**不转发**（伪造内容不该经我们扩散）。
     rejectBadSig(t, String(p.from || p.name || ""));
     if (t === "msg") {
       const to = String(p.to || "");
       const s = loadState();
-      if (toMatches(to, s)) handleMsg(p, true, fromIP);
+      if (toMatches(to, s)) handleMsg(p, "bad", fromIP);
     }
     return;
   }
@@ -803,7 +975,8 @@ function onPacket(data: string, fromAddr: string): void {
   if (t === "msg") {
     const to = String(p.to || "");
     const s = loadState();
-    if (toMatches(to, s)) handleMsg(p);
+    // 只有 trusted 才能自动投喂 AI（handleMsg 内部按 vs 决定是否标 unverified）
+    if (toMatches(to, s)) handleMsg(p, vs, fromIP);
     // 不是「只发给我」的才转发：to=* / #项目（自己命中就本地处理 + 也转发）/
     // 别人的名字（纯中转）。to === 我的名字 = 唯一的收件人就是我，不转发。
     if (to !== s.name) relayForward(p, fromAddr);
@@ -848,6 +1021,13 @@ function startHeartbeat(): void {
 
 export function plugin_init(): void {
   const s = loadState();
+  ensureKeypair(); // 首次启动生成 Ed25519 身份（私钥只留本机，公钥随名片广播）
+  const pend = Object.keys(s.pending_trust || {}).length;
+  if (pend > 0) {
+    try {
+      notify_user("⏳ A2A 有 " + pend + " 个待确认的首次配对 → /a2a trust 查看 / /a2a trust accept <名字>");
+    } catch (e) { /* ignore */ }
+  }
   myInstance = uuid();
   try {
     udpSock = udp_listen(s.group + ":" + s.port, onPacket);
@@ -914,6 +1094,10 @@ function cmdHelp(): string {
     "  /a2a secret [值|off]          报文签名密钥（设置后收发都验签，验不过的包直接丢弃）",
     "  /a2a autofrom <名字...|all>   auto 模式白名单（只有这些伙伴的消息才自动喂 AI）",
     "  /a2a block [add|del|clear] <名字|ip|mac>   黑名单（任一命中即丢弃，不进 inbox）",
+    "  /a2a trust                  身份/信任总览（本机公钥 + 已信任伙伴 + 待确认首次配对）",
+    "  /a2a trust accept <名字|all> 确认这个伙伴的公钥（首次配对必须人工确认，否则消息只降级不收 AI）",
+    "  /a2a trust remove <名字>    撤销信任（打回待确认）",
+    "  /a2a trust show <名字>      看该伙伴的公钥/确认时间/最近来源 IP+MAC",
     "  /a2a send <to> <text>         发消息",
     "      to: <名字> | * (所有人) | #<项目id> | @ (当前项目)",
     "  /a2a project                  列出项目",
@@ -970,6 +1154,11 @@ function cmdStatus(s: A2AState): string {
   lines.push("  签名: " + (s.secret ? "已设置（" + s.secret.length + " 字符，收发都验签）"
     : "未设置 ⚠ 不验签（任何人发的包都收）— /a2a secret <值> 设置") +
     "   （/a2a secret）");
+  const tk = Object.keys(s.trusted || {}).length;
+  const pk = Object.keys(s.pending_trust || {}).length;
+  lines.push("  身份: 公钥 " + (s.pub ? String(s.pub).slice(0, 16) + "…" : "（未生成）") +
+    "  已信任 " + tk + " · 待确认 " + pk +
+    (pk > 0 ? "  ⚠ /a2a trust 查看并 accept" : "") + "   （/a2a trust）");
   const blNow = s.blocklist || [];
   lines.push("  黑名单: " + (blNow.length ? blNow.join("  ") : "（空）") +
     "   （/a2a block add <名字|ip|mac>）");
@@ -997,8 +1186,9 @@ function cmdPeers(s: A2AState): string {
   for (let i = 0; i < keys.length; i++) {
     const p = peers[keys[i]];
     const on = now - p.seen <= ttl;
+    const tk = (s.trusted || {})[p.name] ? "✔已信任" : (p.pub ? "⏳待确认" : "⚠老节点无公钥");
     lines.push("  " + (on ? "●" : "○") + " " + p.name +
-      (p.role ? " (" + p.role + ")" : "") +
+      (p.role ? " (" + p.role + ")" : "") + " [" + tk + "]" +
       "  [" + projLabel(p.projects) + "]" +
       (p.addr ? "  " + p.addr : "") +
       "  " + (on ? ago(p.seen) : "离线 " + ago(p.seen)));
@@ -1018,7 +1208,8 @@ function cmdInbox(s: A2AState, rest: string): string {
     shown++;
     const body = m.body.length > 60 ? m.body.slice(0, 60) + "…" : m.body;
     rows.push("  " + (i + 1) + ". " + m.id.slice(0, 8) + "  " + m.from + " → " + m.to +
-      (m.read ? "  [已读]" : "  [未读]") + (m.unverified ? "  [未验签]" : "") +
+      (m.read ? "  [已读]" : "  [未读]") +
+      (m.unverified ? (m.trust === "pending" ? "  [待确认配对]" : (m.trust === "legacy" ? "  [老节点]" : "  [签名无效]")) : "") +
       "  " + ago(m.ts) + "\n      " + body.replace(/\n/g, " "));
   }
   lines.push("inbox: " + unreadCount() + " 未读 / " + s.inbox.length + " 条" +
@@ -1133,6 +1324,7 @@ function cmdSend(s: A2AState, rest: string): string {
     to: to,
     project: project,
     body: text,
+    pub: ensureKeypair().pub,
     ts: time_unix(),
   };
   pkt.sig = signPacket(pkt);
@@ -1404,6 +1596,143 @@ function cmdIdleShow(s: A2AState, rest: string): string {
 
 // cmdSecret 设置/清除共享密钥（报文签名 + 验签）。
 // 不打印明文：只报「已设置（长度 N）」；查看请去 a2a.json 或 /a2a secret 看状态。
+// cmdTrust 身份信任管理：确认/撤销伙伴公钥（首次配对必须人工确认，防第三方冒名）。
+//
+// 为什么必须人工确认：公钥是随名片广播来的，任何人第一次都能自称「dev」并附上自己的公钥。
+// 若自动信任（纯 TOFU），先到先得 —— 冒名者先发一包就把「dev」这个名字占了。
+// 所以：未知公钥只记进 pending_trust 并提示用户，**只有用户 /a2a trust accept 才入 trusted**。
+function cmdTrust(s: A2AState, rest: string): string {
+  const f = rest.split(/\s+/).filter((x: string) => x.length > 0);
+  const trusted = s.trusted || {};
+  const pend = s.pending_trust || {};
+  const tNames = Object.keys(trusted).sort();
+  const pNames = Object.keys(pend).sort();
+  if (f.length === 0) {
+    const lines: string[] = [];
+    lines.push("身份（Ed25519）：本机公钥 " + (s.pub ? s.pub.slice(0, 24) + "…" : "（未生成）") +
+      "   私钥 " + (s.priv ? "已保存（不外传）" : "缺失") );
+    lines.push("已信任伙伴（" + tNames.length + "）:");
+    if (tNames.length === 0) {
+      lines.push("  （无）— 收到陌生节点消息后先 /a2a trust 看，再 /a2a trust accept <名字>");
+    }
+    for (let i = 0; i < tNames.length; i++) {
+      const t = trusted[tNames[i]];
+      lines.push("  ✔ " + tNames[i] + "  " + String(t.pub || "").slice(0, 16) + "…" +
+        (t.since ? "  确认于 " + ago(t.since) : "") +
+        (t.ip ? "  最近 " + t.ip : "") + (t.mac ? " / " + t.mac : ""));
+    }
+    lines.push("待确认（" + pNames.length + "）:");
+    if (pNames.length === 0) {
+      lines.push("  （无）");
+    }
+    for (let i = 0; i < pNames.length; i++) {
+      const q = pend[pNames[i]];
+      lines.push("  ⏳ " + pNames[i] + "  " + String(q.pub || "").slice(0, 16) + "…" +
+        (q.keychange ? "  ⚠ 公钥与原记录不同（换机器/重装？还是冒名？）" : "") +
+        "  首次 " + ago(q.first) + " / 收到 " + (q.count || 1) + " 次" +
+        (q.ip ? " / 来自 " + q.ip : "") + (q.mac ? " / " + q.mac : ""));
+    }
+    lines.push("");
+    lines.push("  用法: /a2a trust accept <名字>   确认该公钥（以后它发的消息才算可信、才能自动投喂 AI）");
+    lines.push("        /a2a trust remove <名字>   撤销信任（之后又是陌生节点）");
+    lines.push("        /a2a trust show <名字>     看某个伙伴的公钥/确认时间/IP/MAC");
+    lines.push("        /a2a trust reset           清空全部信任与待确认（谨慎）");
+    lines.push("  说明: 未确认的名字，消息一律降级（进 inbox 但永不自动投喂 AI），需 /a2a accept 手动给。");
+    return lines.join("\n");
+  }
+  const sub = f[0].toLowerCase();
+  if (sub === "accept" || sub === "ok" || sub === "yes" || sub === "确认") {
+    const name = (f[1] || "").trim();
+    if (!name) return "用法: /a2a trust accept <名字>（先 /a2a trust 看有哪些待确认）";
+    if (name === "all" || name === "*") {
+      // 批量确认（首次铺开集群时省事）：仍然要用户显式敲这句，且把名字+公钥全列出来。
+      if (pNames.length === 0) return "没有待确认的配对";
+      if (!s.trusted) s.trusted = {};
+      const now2 = time_unix();
+      const accepted: string[] = [];
+      for (let i = 0; i < pNames.length; i++) {
+        const n = pNames[i];
+        const q = pend[n];
+        s.trusted[n] = { pub: q.pub, since: now2, ip: q.ip, mac: q.mac, last: now2 };
+        accepted.push(n + "(" + String(q.pub || "").slice(0, 12) + "…" + (q.keychange ? "·公钥变更" : "") + ")");
+        delete pend[n];
+      }
+      s.pending_trust = pend;
+      saveState();
+      return "✅ 已批量信任 " + accepted.length + " 个：" + accepted.join("  ") +
+        "\n⚠ 请确认上面每个公钥都对应你认识的伙伴（陌生名字请先 /a2a trust remove 撤掉）。";
+    }
+    const q = pend[name];
+    const old = trusted[name];
+    if (!q) {
+      if (old) return "「" + name + "」已在信任列表里（" + String(old.pub || "").slice(0, 16) + "…）";
+      return "没有待确认的「" + name + "」——先让 TA 发一条消息（或 /a2a discover 探测），再用 /a2a trust 看";
+    }
+    if (!s.trusted) s.trusted = {};
+    const now = time_unix();
+    s.trusted[name] = { pub: q.pub, since: now, ip: q.ip, mac: q.mac, last: now };
+    delete pend[name];
+    s.pending_trust = pend;
+    saveState();
+    return "✅ 已信任「" + name + "」 公钥 " + String(q.pub || "").slice(0, 16) + "…" +
+      (q.keychange ? "（公钥已更新）" : "") +
+      "\n之后它发来的消息才按「身份已确认」处理（才能 mode=auto 自动投喂 AI）。" +
+      "\n⚠ 确认前请核对：对方确实是你认识的伙伴（可让对方 /a2a status 报公钥对照）；" +
+      "以后公钥若再变化会重新进入待确认。";
+  }
+  if (sub === "remove" || sub === "del" || sub === "rm" || sub === "revoke" || sub === "撤销") {
+    const name = (f[1] || "").trim();
+    if (!name) return "用法: /a2a trust remove <名字>";
+    if (!trusted[name]) return "信任列表里没有「" + name + "」";
+    const cur = Object.assign({}, trusted[name]);
+    delete trusted[name];
+    s.trusted = trusted;
+    // 撤销后把它放回待确认，免得再收到消息时重新提示一遍却看不到历史
+    if (!s.pending_trust) s.pending_trust = {};
+    s.pending_trust[name] = {
+      pub: cur.pub, first: time_unix(), last: time_unix(), count: 1, ip: cur.ip, mac: cur.mac, keychange: false,
+    };
+    saveState();
+    updateStatusBar();
+    return "✅ 已撤销对「" + name + "」的信任（它的消息重新降级；要恢复就 /a2a trust accept " + name + "）";
+  }
+  if (sub === "show" || sub === "info") {
+    const name = (f[1] || "").trim();
+    if (!name) return "用法: /a2a trust show <名字>";
+    const t = trusted[name];
+    if (!t) {
+      const q = pend[name];
+      if (q) return "「" + name + "」是**待确认**（未信任）\n  公钥 " + q.pub + "\n  首次 " + ago(q.first) +
+        " / 收到 " + (q.count || 1) + " 次" + (q.ip ? " / 来自 " + q.ip : "") + (q.mac ? " / " + q.mac : "");
+      return "没有「" + name + "」的记录（没收到过它的包）";
+    }
+    const ar = Object.keys(peers);
+    let online = "";
+    for (let i = 0; i < ar.length; i++) {
+      if (ar[i] === name) {
+        const pp = peers[ar[i]];
+        online = "\n  在线: " + (time_unix() - pp.seen <= peerTTL() ? "是" : "否") +
+          (pp.addr ? "  地址 " + pp.addr : "");
+      }
+    }
+    return "「" + name + "」已信任\n  公钥 " + t.pub + "\n  确认于 " + ago(t.since) +
+      (t.ip ? "\n  最近来源 IP " + t.ip : "") + (t.mac ? "\n  最近来源 MAC " + t.mac : "") + online;
+  }
+  if (sub === "reset" || sub === "clear") {
+    const n = tNames.length, m = pNames.length;
+    if (f[1] !== "yes" && f[1] !== "确认") {
+      return "⚠ 会清空全部 " + n + " 个已信任伙伴和 " + m + " 个待确认（要重新逐个确认）。\n" +
+        "  确认执行: /a2a trust reset yes";
+    }
+    s.trusted = {};
+    s.pending_trust = {};
+    saveState();
+    updateStatusBar();
+    return "✅ 已清空信任列表（" + n + " 个已信任 / " + m + " 个待确认）";
+  }
+  return "未知子命令: " + sub + "（accept | remove | show | reset）";
+}
+
 // cmdBlock 黑名单管理：名字 / ip / mac / instance id 任一命中即屏蔽（连 inbox 都不进）。
 function cmdBlock(s: A2AState, rest: string): string {
   const f = rest.split(/\s+/).filter((x: string) => x.length > 0);
@@ -1539,7 +1868,7 @@ function cmdClear(s: A2AState): string {
  * a2a 局域网 P2P 协作（自发现 + 消息 + 状态栏）：与伙伴 peer 收发消息。用户主动查看，不自动注入模型上下文。
  * 用法: /a2a ｜ /a2a help 查看全部子命令
  * @timeout 30s
- * @complete peers discover heartbeat relay inbox read accept send project peer name role mode input idleshow secret autofrom block clear help
+ * @complete peers discover heartbeat relay inbox read accept send project peer name role mode input idleshow secret autofrom block trust clear help
  * @complete project: add use del
  * @complete peer: add del
  * @complete heartbeat: off
@@ -1548,6 +1877,7 @@ function cmdClear(s: A2AState): string {
  * @complete secret: off
  * @complete autofrom: all
  * @complete block: add del clear
+ * @complete trust: accept remove show reset
  * @complete input: steer queue
  * @complete idleshow: on off
  */
@@ -1577,6 +1907,7 @@ export function command_a2a(args: string): string {
   if (sub === "mode") return cmdMode(s, rest);
   if (sub === "input") return cmdInput(s, rest);
   if (sub === "idleshow" || sub === "idle_show") return cmdIdleShow(s, rest);
+  if (sub === "trust" || sub === "信任") return cmdTrust(s, rest);
   if (sub === "block" || sub === "黑名单") return cmdBlock(s, rest);
   if (sub === "secret" || sub === "密钥") return cmdSecret(s, rest);
   if (sub === "autofrom" || sub === "auto_from" || sub === "whitelist") return cmdAutoFrom(s, rest);

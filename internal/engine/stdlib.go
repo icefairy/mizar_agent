@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
@@ -9,6 +10,7 @@ import (
 	"fmt"
 	"net/url"
 	"path"
+	"strings"
 	"time"
 )
 
@@ -65,6 +67,51 @@ func registerStdlib(reg func(name string, fn any)) {
 	reg("hash_sha256", func(s string) string {
 		sum := sha256.Sum256([]byte(s))
 		return hex.EncodeToString(sum[:])
+	})
+
+	// Ed25519 非对称签名/验签（纯 stdlib，无外部依赖）。
+	//
+	// 为什么插件需要：a2a 这类 P2P 插件要证明「这个包确实是 from 这个名字的人发的」。
+	// 共享 secret 做不到（谁都能拿 secret 伪造成别人）——必须非对称：私钥不出本机，
+	// 公钥随名片广播，别人用公钥验签。
+	//   ed25519_keygen()                    -> JSON {"pub":"<32B hex>","priv":"<32B seed hex>"}
+	//   ed25519_sign(privHex, msg)          -> 128 位 hex 签名（空/非法私钥返回 ""）
+	//   ed25519_verify(pubHex, msg, sigHex) -> bool（参数非法一律 false，不抛错）
+	// 私钥用 32 字节 seed 表示（ed25519.NewKeyFromSeed），公钥 32 字节。
+	reg("ed25519_keygen", func() (string, error) {
+		seed := make([]byte, ed25519.SeedSize)
+		if _, err := rand.Read(seed); err != nil {
+			return "", fmt.Errorf("ed25519_keygen: %w", err)
+		}
+		priv := ed25519.NewKeyFromSeed(seed)
+		pub := priv.Public().(ed25519.PublicKey)
+		b, err := json.Marshal(map[string]string{
+			"pub":  hex.EncodeToString(pub),
+			"priv": hex.EncodeToString(seed),
+		})
+		if err != nil {
+			return "", err
+		}
+		return string(b), nil
+	})
+	reg("ed25519_sign", func(privHex, msg string) string {
+		seed, err := hex.DecodeString(strings.TrimSpace(privHex))
+		if err != nil || len(seed) != ed25519.SeedSize {
+			return ""
+		}
+		priv := ed25519.NewKeyFromSeed(seed)
+		return hex.EncodeToString(ed25519.Sign(priv, []byte(msg)))
+	})
+	reg("ed25519_verify", func(pubHex, msg, sigHex string) bool {
+		pub, err := hex.DecodeString(strings.TrimSpace(pubHex))
+		if err != nil || len(pub) != ed25519.PublicKeySize {
+			return false
+		}
+		sig, err := hex.DecodeString(strings.TrimSpace(sigHex))
+		if err != nil || len(sig) != ed25519.SignatureSize {
+			return false
+		}
+		return ed25519.Verify(ed25519.PublicKey(pub), []byte(msg), sig)
 	})
 
 	// 路径（POSIX 语义，插件运行环境一致）

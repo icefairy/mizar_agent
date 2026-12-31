@@ -11,10 +11,14 @@ package engine
 // 用自建端口 + 假组播组，避免碰到真实在跑的 a2a 集群。
 
 import (
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -36,6 +40,7 @@ type a2aSecResult struct {
 		From       string `json:"from"`
 		Read       bool   `json:"read"`
 		Unverified bool   `json:"unverified"`
+		Trust      string `json:"trust"`
 		FromIP     string `json:"fromIP"`
 	}
 	notices []string
@@ -132,6 +137,7 @@ func runA2ASecCase(t *testing.T, port int, secret, mode string, autoFrom []strin
 			From       string `json:"from"`
 			Read       bool   `json:"read"`
 			Unverified bool   `json:"unverified"`
+			Trust      string `json:"trust"`
 			FromIP     string `json:"fromIP"`
 		} `json:"inbox"`
 		Peers map[string]any `json:"-"`
@@ -173,8 +179,12 @@ func TestA2APluginDowngradesUnverifiedMsg(t *testing.T) {
 	if res.aiCalls != 0 {
 		t.Fatalf("未验签的消息即使 mode=auto 也不能自动投喂 AI，实际 %d 次", res.aiCalls)
 	}
-	if !strings.Contains(strings.Join(res.notices, ""), "未通过验签") {
-		t.Errorf("应提示用户这条未通过验签，实际 %v", res.notices)
+	if !strings.Contains(strings.Join(res.notices, ""), "已降级为") {
+		t.Errorf("应提示用户这条已降级（身份未确认），实际 %v", res.notices)
+	}
+	// 无公钥 + 本机有 secret → 归为 bad（老节点签名也匹配不上），trust 状态应记下来
+	if res.inbox[0].Trust == "" || res.inbox[0].Trust == "trusted" {
+		t.Errorf("应记录非 trusted 的 trust 状态，实际 %q", res.inbox[0].Trust)
 	}
 	// 签名错误的包同理：降级进 inbox + 不投 AI
 	res2 := runA2ASecCase(t, 7897, "s3cr3t-shared-key-0123456789", "auto", nil,
@@ -264,22 +274,169 @@ func TestA2APluginAcceptFeedsAI(t *testing.T) {
 	}
 }
 
-// TestA2APluginAutoFromWhitelist auto_from 白名单：名单内的自动投喂，名单外的不投（等 accept）。
+// TestA2APluginAutoFromWhitelist auto_from 白名单：**已信任**且在白名单内才自动投喂。
+// （v1.7.0 起还有一道身份闸：公钥未确认的伙伴一律不投 AI，即使名字在 auto_from 里。）
 func TestA2APluginAutoFromWhitelist(t *testing.T) {
-	// 白名单只有 dev：alice 不在名单内 → 不自动投喂
+	devPub, devPriv := a2aKeypair(t)
+	alicePub, alicePriv := a2aKeypair(t)
+	ts := time.Now().Unix()
+	// 两边都被确认为 trusted，但 auto_from 只列 dev → alice 不该投 AI
 	res := runA2ASecCase(t, 7900, "", "auto", []string{"dev"},
-		msgPkt("msg-wl-1", "alice", "tester", "不在白名单", ""))
+		a2aSignMsg(alicePub, alicePriv, "msg-wl-1", "alice", "tester", "不在白名单", ts),
+		map[string]any{"trusted": a2aTrustedState(alicePub, "alice")})
 	if res.aiCalls != 0 {
 		t.Fatalf("不在 auto_from 白名单的 from 不该自动投喂 AI，实际 %d 次", res.aiCalls)
 	}
 	if len(res.inbox) != 1 {
 		t.Fatalf("仍应进 inbox，实际 %d", len(res.inbox))
 	}
-	// 白名单里的 dev → 自动投喂
+	// 白名单里的 dev（且已 trusted）→ 自动投喂
 	res2 := runA2ASecCase(t, 7901, "", "auto", []string{"dev"},
-		msgPkt("msg-wl-2", "dev", "tester", "在白名单里", ""))
+		a2aSignMsg(devPub, devPriv, "msg-wl-2", "dev", "tester", "在白名单里", ts),
+		map[string]any{"trusted": a2aTrustedState(devPub, "dev")})
 	if res2.aiCalls != 1 {
 		t.Fatalf("auto_from 白名单内的 from 应自动投喂 AI，实际 %d 次", res2.aiCalls)
+	}
+}
+
+// TestA2APluginPendingTrustNotAutoFed 首次配对的公钥未经确认时**不投 AI**（哪怕 mode=auto + 白名单命中）。
+func TestA2APluginPendingTrustNotAutoFed(t *testing.T) {
+	pub, priv := a2aKeypair(t)
+	ts := time.Now().Unix()
+	res := runA2ASecCase(t, 7912, "", "auto", []string{"dev"},
+		a2aSignMsg(pub, priv, "msg-pend-1", "dev", "tester", "第一次见面", ts))
+	if res.aiCalls != 0 {
+		t.Fatalf("公钥未确认（首次配对）不该自动投喂 AI，实际 %d 次", res.aiCalls)
+	}
+	if len(res.inbox) != 1 || !res.inbox[0].Unverified || res.inbox[0].Trust != "pending" {
+		t.Fatalf("应降级进 inbox 且 trust=pending，实际 %+v", res.inbox)
+	}
+	// pending_trust 里应记下这个公钥，且 trusted 仍为空
+	raw, _ := os.ReadFile(filepath.Join(res.dir, "a2a.json"))
+	var st struct {
+		Trusted      map[string]any `json:"trusted"`
+		PendingTrust map[string]struct {
+			Pub string `json:"pub"`
+		} `json:"pending_trust"`
+	}
+	_ = json.Unmarshal(raw, &st)
+	if len(st.Trusted) != 0 {
+		t.Errorf("未确认前不该写进 trusted，实际 %+v", st.Trusted)
+	}
+	if st.PendingTrust["dev"].Pub != pub {
+		t.Errorf("pending_trust 应记录待确认公钥，实际 %+v", st.PendingTrust)
+	}
+	// 用户 /a2a trust accept dev 之后，再发一条就 trusted 且自动投喂
+	rawOut, err := res.e.Call("command_a2a", "trust accept dev")
+	if err != nil {
+		t.Fatalf("trust accept: %v", err)
+	}
+	if !strings.Contains(rawOut.(string), "已信任") {
+		t.Fatalf("accept 应报已信任，实际 %v", rawOut)
+	}
+	ts2 := ts + 1
+	conn, err := net.Dial("udp", "127.0.0.1:7912")
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer conn.Close()
+	b, _ := json.Marshal(a2aSignMsg(pub, priv, "msg-pend-2", "dev", "tester", "确认后再说", ts2))
+	if _, err := conn.Write(b); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for res.cnt.aiCalls == 0 && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if res.cnt.aiCalls != 1 {
+		t.Fatalf("trust accept 之后应自动投喂 AI，实际 %d 次", res.cnt.aiCalls)
+	}
+}
+
+// TestA2APluginKeyChangeNeedsReconfirm 已信任伙伴换了公钥 → 重新进待确认，不投 AI。
+func TestA2APluginKeyChangeNeedsReconfirm(t *testing.T) {
+	oldPub, _ := a2aKeypair(t)
+	newPub, newPriv := a2aKeypair(t)
+	ts := time.Now().Unix()
+	res := runA2ASecCase(t, 7913, "", "auto", []string{"dev"},
+		a2aSignMsg(newPub, newPriv, "msg-kc-1", "dev", "tester", "我换机器了", ts),
+		map[string]any{"trusted": a2aTrustedState(oldPub, "dev")})
+	if res.aiCalls != 0 {
+		t.Fatalf("公钥变更未确认时不该自动投喂 AI，实际 %d 次", res.aiCalls)
+	}
+	if len(res.inbox) != 1 || res.inbox[0].Trust != "pending" {
+		t.Fatalf("公钥变更应降级为 pending，实际 %+v", res.inbox)
+	}
+	raw, _ := os.ReadFile(filepath.Join(res.dir, "a2a.json"))
+	var st struct {
+		PendingTrust map[string]struct {
+			KeyChange bool `json:"keychange"`
+		} `json:"pending_trust"`
+	}
+	_ = json.Unmarshal(raw, &st)
+	if !st.PendingTrust["dev"].KeyChange {
+		t.Errorf("pending_trust 应标 keychange=true，实际 %+v", st.PendingTrust)
+	}
+	// 老公钥仍留在 trusted（确认前不自动替换）
+	raw2, _ := os.ReadFile(filepath.Join(res.dir, "a2a.json"))
+	var st2 struct {
+		Trusted map[string]struct {
+			Pub string `json:"pub"`
+		} `json:"trusted"`
+	}
+	_ = json.Unmarshal(raw2, &st2)
+	if st2.Trusted["dev"].Pub != oldPub {
+		t.Errorf("未确认前 trusted 里的公钥不该被替换，实际 %+v", st2.Trusted)
+	}
+}
+
+// TestA2APluginTrustCommands /a2a trust / accept / show / remove / reset 命令行为。
+func TestA2APluginTrustCommands(t *testing.T) {
+	pub, priv := a2aKeypair(t)
+	ts := time.Now().Unix()
+	res := runA2ASecCase(t, 7914, "", "manual", nil,
+		a2aSignMsg(pub, priv, "msg-tc-1", "bob", "tester", "hi", ts))
+	// 初始：待确认 1、已信任 0
+	rawO, _ := res.e.Call("command_a2a", "trust")
+	o := rawO.(string)
+	if !strings.Contains(o, "待确认（1）") || !strings.Contains(o, "已信任伙伴（0）") {
+		t.Fatalf("trust 总览应显示 0 已信任 / 1 待确认，实际:\n%s", o)
+	}
+	if !strings.Contains(o, "bob") {
+		t.Errorf("总览应列出待确认的 bob，实际:\n%s", o)
+	}
+	// accept
+	rawO, _ = res.e.Call("command_a2a", "trust accept bob")
+	if !strings.Contains(rawO.(string), "已信任") {
+		t.Errorf("accept 应报已信任，实际 %v", rawO)
+	}
+	// show
+	rawO, _ = res.e.Call("command_a2a", "trust show bob")
+	if !strings.Contains(rawO.(string), pub) {
+		t.Errorf("show 应显示公钥，实际 %v", rawO)
+	}
+	// remove → 回到待确认
+	rawO, _ = res.e.Call("command_a2a", "trust remove bob")
+	if !strings.Contains(rawO.(string), "已撤销") {
+		t.Errorf("remove 应报已撤销，实际 %v", rawO)
+	}
+	rawO, _ = res.e.Call("command_a2a", "trust")
+	if !strings.Contains(rawO.(string), "已信任伙伴（0）") {
+		t.Errorf("remove 后应为 0 已信任，实际:\n%s", rawO.(string))
+	}
+	// reset 需要确认词
+	rawO, _ = res.e.Call("command_a2a", "trust reset")
+	if !strings.Contains(rawO.(string), "确认执行") {
+		t.Errorf("reset 不带 yes 应要求确认，实际 %v", rawO)
+	}
+	rawO, _ = res.e.Call("command_a2a", "trust reset yes")
+	if !strings.Contains(rawO.(string), "已清空信任列表") {
+		t.Errorf("reset yes 应清空，实际 %v", rawO)
+	}
+	// 状态总览带「身份」行
+	rawO, _ = res.e.Call("command_a2a", "")
+	if !strings.Contains(rawO.(string), "身份:") {
+		t.Errorf("状态总览应有身份行，实际:\n%s", rawO.(string))
 	}
 }
 
@@ -417,4 +574,43 @@ func TestA2APluginBlockCommand(t *testing.T) {
 	if rawO, _ := res.e.Call("command_a2a", ""); !strings.Contains(rawO.(string), "黑名单:") {
 		t.Errorf("状态总览应有黑名单行，实际 %v", rawO)
 	}
+}
+
+// ── 测试辅助：Ed25519 签名报文（与 a2a.ts 的 payloadOf 口径一致） ──
+
+// a2aKeypair 生成一对 Ed25519 密钥（hex），用于构造「可信伙伴」的签名报文。
+func a2aKeypair(t *testing.T) (pubHex, privHex string) {
+	t.Helper()
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	return hex.EncodeToString(pub), hex.EncodeToString(priv.Seed())
+}
+
+// a2aPayload 与插件里的 payloadOf 完全一致（字段用 \x1f 分隔）。
+func a2aPayload(t, id, name, to, body string, ts int64, pub string) string {
+	return strings.Join([]string{t, id, name, to, body, strconv.FormatInt(ts, 10), pub}, "\x1f")
+}
+
+// a2aSignMsg 造一条**签名有效**的 msg 包（带 pub + sig）。
+func a2aSignMsg(pub, priv, id, from, to, body string, ts int64) map[string]any {
+	seed, _ := hex.DecodeString(priv)
+	key := ed25519.NewKeyFromSeed(seed)
+	payload := a2aPayload("msg", id, from, to, body, ts, pub)
+	return map[string]any{
+		"t": "msg", "id": id, "from": from, "role": "dev",
+		"instance": "other-instance", "to": to, "project": "",
+		"body": body, "pub": pub, "sig": hex.EncodeToString(ed25519.Sign(key, []byte(payload))),
+		"ts": ts,
+	}
+}
+
+// a2aTrustedState 构造 state 里的 trusted 记录（把 pub 提前确认为可信）。
+func a2aTrustedState(pub string, names ...string) map[string]any {
+	m := map[string]any{}
+	for _, n := range names {
+		m[n] = map[string]any{"pub": pub, "since": 1700000000, "ip": "127.0.0.1"}
+	}
+	return m
 }

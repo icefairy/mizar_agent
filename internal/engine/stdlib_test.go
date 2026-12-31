@@ -210,3 +210,64 @@ func TestStdlibVisibleInPlugin(t *testing.T) {
 		t.Fatalf("hash 长度应为 64: %v", m["h"])
 	}
 }
+
+// TestStdlibEd25519 Ed25519 宿主函数：密钥对生成 → 签名 → 验签（含各类非法输入）。
+func TestStdlibEd25519(t *testing.T) {
+	e, err := New(mockHost())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+
+	raw := callStr(t, e, "ed25519_keygen")
+	var k struct {
+		Pub  string `json:"pub"`
+		Priv string `json:"priv"`
+	}
+	if err := json.Unmarshal([]byte(raw), &k); err != nil {
+		t.Fatalf("ed25519_keygen 返回非法 JSON: %q", raw)
+	}
+	if len(k.Pub) != 64 || len(k.Priv) != 64 {
+		t.Fatalf("pub/priv 应为 64 位 hex（32 字节），实际 pub=%d priv=%d", len(k.Pub), len(k.Priv))
+	}
+	// 两次生成必须不同（真随机，不是固定种子）
+	raw2 := callStr(t, e, "ed25519_keygen")
+	var k2 struct {
+		Pub  string `json:"pub"`
+		Priv string `json:"priv"`
+	}
+	_ = json.Unmarshal([]byte(raw2), &k2)
+	if k2.Pub == k.Pub {
+		t.Fatal("两次 ed25519_keygen 不应产生相同密钥")
+	}
+
+	msg := "hello|1|alice|to=bob"
+	sig := callStr(t, e, "ed25519_sign", k.Priv, msg)
+	if len(sig) != 128 {
+		t.Fatalf("签名应为 128 位 hex，实际 %d: %q", len(sig), sig)
+	}
+	if got := callStr(t, e, "ed25519_verify", k.Pub, msg, sig); got != "true" {
+		t.Fatalf("正确签名应验过，实际 %q", got)
+	}
+	// 改内容 → 验不过
+	if got := callStr(t, e, "ed25519_verify", k.Pub, msg+"x", sig); got != "false" {
+		t.Fatalf("内容被改后应验不过，实际 %q", got)
+	}
+	// 换公钥 → 验不过
+	if got := callStr(t, e, "ed25519_verify", k2.Pub, msg, sig); got != "false" {
+		t.Fatalf("换公钥应验不过，实际 %q", got)
+	}
+	// 非法入参：一律 false / 空串，不抛错
+	if got := callStr(t, e, "ed25519_verify", "zz", msg, sig); got != "false" {
+		t.Errorf("非法公钥应返回 false，实际 %q", got)
+	}
+	if got := callStr(t, e, "ed25519_verify", k.Pub, msg, "nothex"); got != "false" {
+		t.Errorf("非法签名应返回 false，实际 %q", got)
+	}
+	if got := callStr(t, e, "ed25519_sign", "short", msg); got != "" {
+		t.Errorf("非法私钥应返回空串，实际 %q", got)
+	}
+	if got := callStr(t, e, "ed25519_sign", "", msg); got != "" {
+		t.Errorf("空私钥应返回空串，实际 %q", got)
+	}
+}

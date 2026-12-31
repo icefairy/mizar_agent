@@ -8,10 +8,14 @@ package engine
 // 用自建端口 + 假组播组，避免碰到真实在跑的 a2a 集群。没有 a2a.ts 的环境直接跳过。
 
 import (
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -30,10 +34,20 @@ func runA2AAutoCase(t *testing.T, mode, inputMode string, port int) (aiText, aiM
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
+	// v1.7.0 起：auto 模式只对「已确认公钥（trusted）」的伙伴自动投喂，
+	// 所以这里预置 alice 的公钥为 trusted，并用它的私钥签名报文。
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	pubHex := hex.EncodeToString(pub)
 	state := map[string]any{
 		"name": "tester", "port": port, "group": "239.255.42.250",
 		"mode": mode, "input_mode": inputMode, "heartbeat_sec": 0,
 		"inbox": []any{},
+		"trusted": map[string]any{
+			"alice": map[string]any{"pub": pubHex, "since": time.Now().Unix()},
+		},
 	}
 	b, _ := json.Marshal(state)
 	if err := os.WriteFile(filepath.Join(dir, "a2a.json"), b, 0o644); err != nil {
@@ -48,7 +62,7 @@ func runA2AAutoCase(t *testing.T, mode, inputMode string, port int) (aiText, aiM
 			b, err := os.ReadFile(p)
 			return string(b), err
 		},
-		FSWrite: func(p, content string) error { return os.WriteFile(p, []byte(content), 0o644) },
+		FSWrite:     func(p, content string) error { return os.WriteFile(p, []byte(content), 0o644) },
 		Env:         os.Getenv,
 		UISetStatus: func(string, string) bool { return false },
 		UINotify:    func(text string) { notices = append(notices, text) },
@@ -76,11 +90,16 @@ func runA2AAutoCase(t *testing.T, mode, inputMode string, port int) (aiText, aiM
 	}
 	defer func() { _, _ = e.Call("plugin_cleanup") }()
 
-	// 模拟伙伴 alice 发来一条消息（instance 要不同，否则会被当成自己的环回包丢掉）
+	// 模拟已确认的伙伴 alice 发来一条**签名有效**的消息
+	//（instance 要不同，否则会被当成自己的环回包丢掉）
+	ts := time.Now().Unix()
+	body := "帮我看看 PR"
 	pkt, _ := json.Marshal(map[string]any{
 		"t": "msg", "id": "msg-auto-1", "from": "alice", "role": "dev",
 		"instance": "other-instance", "to": "tester", "project": "",
-		"body": "帮我看看 PR", "ts": time.Now().Unix(),
+		"body": body, "pub": pubHex, "ts": ts,
+		"sig": hex.EncodeToString(ed25519.Sign(priv,
+			[]byte(strings.Join([]string{"msg", "msg-auto-1", "alice", "tester", body, strconv.FormatInt(ts, 10), pubHex}, "\x1f")))),
 	})
 	conn, err := net.Dial("udp", "127.0.0.1:"+itoaTest(port))
 	if err != nil {

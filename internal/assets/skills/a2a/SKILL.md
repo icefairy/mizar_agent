@@ -1,5 +1,5 @@
 ---
-version: 1.3.0
+version: 1.4.0
 name: a2a
 description: 用 A2A 局域网 P2P 通道与其他 mizar 节点 / 伙伴（peer，如 dev/jragent/jtt/novel）收发消息——提到 a2a、伙伴、peer 都能匹配；优先用 a2a_* 工具（a2a_send / a2a_inbox / a2a_read / a2a_peers / a2a_discover / a2a_status），而不是临时拼 UDP 包或手敲 /a2a 斜杠命令。
 triggers: [a2a, 局域网消息, 给 dev 发消息, 给 jragent 发消息, 节点, peer, 伙伴, 收到消息, 收件箱, 协作消息]
@@ -31,7 +31,7 @@ mizar 的 `a2a.ts` 插件（内嵌，默认禁用，用户已在本机启用）�
 
 ## 用户侧：斜杠命令（同义）
 
-`/a2a` 状态 ｜ `/a2a peers` ｜ `/a2a inbox [all]` ｜ `/a2a read <序号|id>` ｜ `/a2a accept <序号|id>` ｜ `/a2a block [add|del|clear] <条目>` ｜
+`/a2a` 状态 ｜ `/a2a peers` ｜ `/a2a inbox [all]` ｜ `/a2a read <序号|id>` ｜ `/a2a accept <序号|id>` ｜ `/a2a trust [accept|remove|show|reset] <名字>` ｜ `/a2a block [add|del|clear] <条目>` ｜
 `/a2a send <to> <text>` ｜ `/a2a discover` ｜ `/a2a peer add <ip[:port]>`（跨网段）｜
 `/a2a clear` ｜ `/a2a name <n>` ｜ `/a2a role <r>` ｜ `/a2a heartbeat <秒|off>` ｜
 `/a2a project add <id> <name> [branch]` / `use` / `del` ｜ `/a2a help`。
@@ -56,35 +56,49 @@ mizar 的 `a2a.ts` 插件（内嵌，默认禁用，用户已在本机启用）�
   - 名字必须是对方的 `name`（见 a2a.json 的 name 字段 / 对方名片），不是 profile 目录名。
   - 发 `hello`/`beat` 要带名片字段 `name`、`role`、`instance`、`port`、`projects`。
 
-## 安全：secret 签名 + auto 白名单（2026-12-31 加固，插件 v1.5.0）
+## 安全与身份（2026-12-31 加固，插件 v1.7.0）
 
-a2a 是局域网**明文 UDP**，`nc -u` 就能往 7801 丢包。`mode=auto` 下收到 msg 会直接进
-AI 输入 → 等于外部可驱动本机 Agent 执行任意命令（配合 `permission_mode=auto` 更危险）。
-现在两道闸：
+a2a 是局域网**明文 UDP**，`nc -u` 就能往 7801 丢包。现在有三道闸：
 
-1. **报文签名（secret）**：`a2a.json` 的 `secret` 非空时，`hello`/`beat`/`msg` 都带
-   `sig = sha256(secret|t|id|from/name|to|body|ts)`；验不过的处理（v1.6.0 起**降级**不再整包丢）：
-   - `msg` → **进 inbox 并标 `unverified` + 记 `fromIP`**，**永不自动投喂 AI**（即使 mode=auto、
-     即使在 `auto_from` 白名单里）；要人 `/a2a accept <序号>` 才交给 AI。`/a2a inbox` 显示
-     `[未验签]`，`/a2a read` 首部有 ⚠ 警示。
-   - `hello`/`beat` → 直接丢（不进 peer 表，防冒名）；未验签的包**也不转发**。
-   - 设/改：`/a2a secret <至少16字符>`（集群各节点必须同一个值）；`/a2a secret off` 取消。
-   - 没配 secret 的节点保持老行为（不验签），便于平滑升级。
-   - 状态总览只显示「已设置（N 字符）」，**不回显明文**。
-2. **auto 白名单（auto_from）**：`mode=auto` 时只有 `from` 在白名单里的伙伴消息才会
-   `ai_input` 自动投喂；其余只进 inbox + 提示（用 `/a2a accept <序号>` 手动交给 AI）。
-   - 设：`/a2a autofrom dev jragent …`；清空（= 不限制，只靠签名）：`/a2a autofrom all`。
+### 1. 身份：Ed25519 签名 + 首次配对人工确认（**v1.7.0 主机制**）
 
-`/a2a accept <序号|id>`：把 inbox 里某条消息**直接当用户输入交给 AI**（免复制粘贴），
-等价于 `/a2a read` 之后自己手动转发给 agent。
+- 每节点一对 Ed25519 密钥（`a2a.json` 的 `priv` / `pub`），**首次启动自动生成**；
+  私钥只留本机，公钥随名片（`hello`/`beat`/`msg` 的 `pub` 字段）广播。
+- 出站签名：`sig = ed25519_sign(priv, t \x1f id \x1f from \x1f to \x1f body \x1f ts \x1f pub)`
+  （payload 里**含 pub**，换公钥必须重签，伪造不了别人的）。
+- 入站结果只有四种，**只有 `trusted` 才允许 `mode=auto` 自动投喂 AI**：
+  | 状态 | 含义 | 处理 |
+  |---|---|---|
+  | `trusted` | 公钥已由用户确认 | 正常收，可自动投喂 |
+  | `pending` | 验签有效但公钥未确认（首次配对 / 公钥变了） | 进 inbox 标 unverified，**不投 AI**，发通知 |
+  | `legacy` | 老节点（无 pub，退回共享 secret 的 sha256） | 同上，不投 AI |
+  | `bad` | 签名无效 / 公钥对不上 | 同上，不投 AI |
+- **首次配对必须用户显式确认**：未知公钥只记进 `pending_trust` + 通知，用户敲
+  `/a2a trust accept <名字>`（或 `accept all`）才写进 `trusted`。
+  为什么不能自动信任：公钥是随名片广播来的，纯 TOFU 是「先到先得」——冒名者先发一包就占了名字。
+- 命令：`/a2a trust`（总览：本机公钥 + 已信任 + 待确认）｜`/a2a trust accept <名字|all>`｜
+  `/a2a trust remove <名字>`｜`/a2a trust show <名字>`｜`/a2a trust reset yes`。
+- **IP/MAC 只作观察，不作硬判据**：DHCP 会换 IP、换网卡/虚拟网卡会换 MAC，所以 `trusted` 记录里
+  的 `ip/mac` 变了只更新 + 记一行日志（`伙伴 X 来源变化 ip old → new`），**不撤销信任**；
+  要撤销得人工 `/a2a trust remove`。公钥变了才重新进 `pending`（`keychange=true`）。
+- 状态栏形如 `peer 3 msg 0 ⏳2待确认`；`/a2a peers` 每个 peer 标 `✔已信任` / `⏳待确认` / `⚠老节点无公钥`。
 
-3. **黑名单（blocklist）**：`/a2a block add <条目...>`，匹配规则按条目形态自动分类：
-   - `aa:bb:cc:dd:ee:ff` / `aa:bb:*` → MAC（查本机 ARP 表 `ip neigh show <ip>` 现查，查不到就只有 IP 能匹配）
-   - `192.168.1.9` / `192.168.1.*` → 来源 IP
-   - 其它 → 名字（`from`）或 instance id（任一命中即可）
-   命中 → **整包丢弃**（连 inbox 都不进、不更新 peer 表、不转发），日志 `a2a: 黑名单命中「…」→ 丢弃 …`。
-   `/a2a block` 列清单 ｜ `/a2a block del <条目>` ｜ `/a2a block clear` ｜ 简写 `/a2a block <条目>` = add。
-   状态总览有「黑名单」一行。用于挡扫段脚本 / 误开的节点 / 反复发垃圾的机器。
+### 2. 共享 secret（v1.5.0，兼容保留）
+
+`a2a.json` 的 `secret`：只在**对方是老节点（没有 pub）**时作为降级验签手段。
+新节点之间一律走 Ed25519；建议全集群升级后把 secret 清空（`/a2a secret off`）——
+共享 secret 是「谁都能签成别人」的根因。
+
+### 3. 黑名单（`blocklist`）
+
+`/a2a block add|del|clear <条目...>`（简写 `/a2a block <条目>` = add）。按条目形态自动分类：
+`aa:bb:cc:dd:ee:ff` / `aa:bb:*` → MAC（查本机 `ip neigh show` 兜底 `arp -a`）；`192.168.1.*` → IP；
+其它 → 名字或 instance id。**命中即整包丢弃**（连 inbox 都不进）。跨网段只看到网关 MAC，按 MAC 会误伤。
+
+### 4. `/a2a accept <序号|id>`
+
+把 inbox 里那条消息**直接当用户输入交给 AI**（`ai_input`）。未确认身份（unverified）的消息也可 accept
+——那等于你人工确认「这条可以给 AI 看」。
 
 ## 中转（relay）：双网卡节点自动当两侧跳板
 
@@ -109,6 +123,8 @@ AI 输入 → 等于外部可驱动本机 Agent 执行任意命令（配合 `per
 ## 踩坑
 
 - **Windows 控制台中文乱码**：命令行发消息时正文用 `\uXXXX` 转义，避免控制台编码（GBK）把 JSON 打坏。
+- **同网段别的机器发来的「陌生名字」别急着 accept**：先 `/a2a trust show <名字>` 看公钥，
+  和对方 `/a2a status` 报的公钥核对一致再确认。
 - **升 secret 后集群不互通**：只有一部分节点配了/配成了不同的 secret，其余节点的 msg
   会被**降级**（进 inbox 标 `unverified`、不自动投喂，要 `/a2a accept`），hello/beat 直接丢
   （`/a2a peers` 看不到它）。改 secret 必须**所有节点一起改**，改完重启才生效

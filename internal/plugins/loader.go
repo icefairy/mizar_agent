@@ -481,7 +481,10 @@ func pluginFuncComment(src, funcName string) []string {
 		// 头插保证顺序与源码一致。
 		var block []string
 		skippedBlank := false
-		for j := i - 1; j >= 0 && j >= i-12; j-- {
+		// 回溯上限 40 行：注释块本身可能很长 —— a2a 的 command_a2a 注释有 16 行
+		// （@timeout + 十几条 @complete），原先 i-12 的窗口会把**最上面几行截掉**，
+		// 表现是「第一层子命令没有 Tab 补全候选」（子命令级候选在靠下几行，反而能读到）。
+		for j := i - 1; j >= 0 && j >= i-40; j-- {
 			t := strings.TrimSpace(lines[j])
 			if t == "" {
 				if len(block) > 0 || skippedBlank {
