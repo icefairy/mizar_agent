@@ -1,4 +1,4 @@
-## [未发布] — 2026-12-31 a2a 安全加固（secret 签名 + auto 白名单）· `/a2a accept`
+## [v1.0.8] — 2026-12-31 a2a 安全加固（secret 签名 + auto 白名单）· `/a2a accept` 交给 AI 执行
 
 ### 🔒 安全
 
