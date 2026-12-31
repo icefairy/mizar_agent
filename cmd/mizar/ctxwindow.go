@@ -44,20 +44,12 @@ func applyEffectiveWindow(cfg *config.Config, model string, ctxWindow *int, a *a
 }
 
 // windowSource 说明当前生效窗口的来源（给用户看，排障时最省时间）。
+// 实现挪到 config.ContextWindowSource（WebUI 状态栏共用同一口径）。
 func windowSource(cfg *config.Config, model string) string {
 	if cfg == nil {
 		return "默认值"
 	}
-	if _, ok := cfg.ModelContextWindowOf(model); ok {
-		return "模型专属（model_context_windows）"
-	}
-	if pw := cfg.ActiveProviderWindow(); pw > 0 {
-		return "供应商覆盖（providers[].context_window）"
-	}
-	if cfg.ContextWindow > 0 {
-		return "全局（context_window）"
-	}
-	return "默认值"
+	return cfg.ContextWindowSource(model, cfg.ActiveProviderWindow())
 }
 
 // renderModelWindows 渲染 model_context_windows 的当前内容（/config 显示用）。

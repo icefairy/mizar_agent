@@ -332,6 +332,46 @@ func (c *Config) EffectiveContextWindow(model string, providerWindow int) int {
 	return DefaultContextWindow
 }
 
+// ContextWindowSource 说明「当前生效窗口」的来源（排障时最省时间）。
+// 口径与 EffectiveContextWindow 完全一致：模型专属 → 供应商覆盖 → 全局 → 默认。
+// 2026-12-31：从 cmd/mizar 的 windowSource 挪来，WebUI 状态栏也要用同一份。
+func (c *Config) ContextWindowSource(model string, providerWindow int) string {
+	if c == nil {
+		return "默认值"
+	}
+	if _, ok := c.ModelContextWindowOf(model); ok {
+		return "模型专属（model_context_windows）"
+	}
+	if providerWindow > 0 {
+		return "供应商覆盖（providers[].context_window）"
+	}
+	if c.ContextWindow > 0 {
+		return "全局（context_window）"
+	}
+	return "默认值"
+}
+
+// ContextWindowConflictWarning 检查「供应商覆盖窗口」是否与全局 context_window 打架。
+//
+// 典型坑（2026-12-31 线上）：用户把全局 context_window 设成 1M、还把新模型加进了
+// model_context_windows，但 providers 条目里那条老模型留下的 context_window=128000
+// 优先级更高 → 实际按 128000 算压缩触发线，11 万就压缩了。
+// 纯提示：返回空串表示无冲突。
+func (c *Config) ContextWindowConflictWarning(model string) string {
+	if c == nil {
+		return ""
+	}
+	if _, ok := c.ModelContextWindowOf(model); ok {
+		return "" // 模型专属最优先，不会打架
+	}
+	pw := c.ActiveProviderWindow()
+	if pw <= 0 || c.ContextWindow <= 0 || pw == c.ContextWindow {
+		return ""
+	}
+	return fmt.Sprintf("当前生效窗口 %d 来自供应商覆盖（providers[%s].context_window），与全局 context_window %d 不一致；若要以全局为准，请把该供应商的上下文窗口清空（设为 0）或在 model_context_windows 里给 %s 配专属窗口",
+		pw, c.ActiveProvider, c.ContextWindow, model)
+}
+
 // SkillEvolutionEnabled 技能自动沉淀默认开启（nil 或 true 均开启，显式 false 关闭）。
 func (c *Config) SkillEvolutionEnabled() bool {
 	if c.SkillEvolution == nil {

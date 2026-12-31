@@ -54,11 +54,11 @@ func (s *Server) handleWebProviders(w http.ResponseWriter, r *http.Request) {
 		writeProviderList(w, s, cfg)
 	case http.MethodPost:
 		var body struct {
-			Action    string `json:"action"`
-			Name      string `json:"name"`
-			BaseURL   string `json:"base_url"`
-			APIKey    string `json:"api_key"`
-			Model     string `json:"model"`
+			Action  string `json:"action"`
+			Name    string `json:"name"`
+			BaseURL string `json:"base_url"`
+			APIKey  string `json:"api_key"`
+			Model   string `json:"model"`
 			// ContextWindow 该 provider 的上下文窗口（0=不设，走全局/模型专属）
 			ContextWindow int  `json:"context_window"`
 			ReloadCfg     bool `json:"reload"` // action=use 时可指定从磁盘重载
@@ -183,6 +183,30 @@ func (s *Server) applyProviderConfig(p config.Provider) {
 	s.stats.resetModel()
 }
 
+// contextWindowSource 返回当前生效上下文窗口的来源说明（与 TuneForWindow 同一口径）。
+// 读不到配置时返回空串（前端不显示来源）。
+func (s *Server) contextWindowSource() string {
+	cfg, err := config.Load(config.DefaultPath())
+	if err != nil || cfg == nil {
+		return ""
+	}
+	return cfg.ContextWindowSource(s.agent.Model(), cfg.ActiveProviderWindow())
+}
+
+// contextWindowWarnings 上下文窗口配置冲突提示（供应商覆盖 vs 全局）。
+// 2026-12-31：用户全局设了 1M 却被供应商条目的旧 context_window=128000 压住，
+// 11 万就触发压缩。这里在保存设置时顺带提示，避免再踩。
+func (s *Server) contextWindowWarnings() []string {
+	cfg, err := config.Load(config.DefaultPath())
+	if err != nil || cfg == nil {
+		return nil
+	}
+	if msg := cfg.ContextWindowConflictWarning(s.agent.Model()); msg != "" {
+		return []string{msg}
+	}
+	return nil
+}
+
 // handleWebStatus GET /web/api/status[?id=会话id]
 // 返回 Web UI 状态栏所需数据（对齐 TUI 状态栏：tokens / 上下文 / 缓存 / tok-s / 模型 / 思考）。
 func (s *Server) handleWebStatus(w http.ResponseWriter, r *http.Request) {
@@ -202,9 +226,15 @@ func (s *Server) handleWebStatus(w http.ResponseWriter, r *http.Request) {
 	ctxPct := 0.0
 	ctxEst := 0
 	ctxLimit := 0
+	ctxWindow := 0
 	if s.agent.Compactor != nil {
-		ctxLimit = s.agent.Compactor.ContextWindow - s.agent.Compactor.ReserveTokens
+		ctxWindow = s.agent.Compactor.ContextWindow
+		ctxLimit = ctxWindow - s.agent.Compactor.ReserveTokens
 	}
+	// 窗口来源（模型专属/供应商覆盖/全局/默认）：2026-12-31 用户反馈「明明设了
+	// 1M 却在 11 万就压缩」——根因是供应商条目的旧 context_window=128000 压住了
+	// 全局 context_window。状态栏把来源亮出来，下次一眼看出是谁卡住了。
+	ctxWindowSource := s.contextWindowSource()
 	if id := r.URL.Query().Get("id"); id != "" && ctxLimit > 0 {
 		if c := s.web.store.get(id); c != nil {
 			ctxEst = agent.EstimateMessages(conversationInitial(c))
@@ -244,7 +274,10 @@ func (s *Server) handleWebStatus(w http.ResponseWriter, r *http.Request) {
 			"cache_hit":  cacheHit,
 			"have_cache": haveCache,
 		},
-		"context":  map[string]any{"est": ctxEst, "limit": ctxLimit, "pct": ctxPct},
+		"context": map[string]any{
+			"est": ctxEst, "limit": ctxLimit, "pct": ctxPct,
+			"window": ctxWindow, "window_source": ctxWindowSource,
+		},
 		"speed":    snap.ModelTokPerSec,
 		"model":    s.agent.Model(),
 		"thinking": thinking,

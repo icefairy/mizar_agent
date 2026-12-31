@@ -210,7 +210,7 @@ func TestContextWindowForModel(t *testing.T) {
 	c := &Config{
 		ContextWindow: 1024000,
 		ModelContextWindows: map[string]int{
-			"gpt-4o":       128000,
+			"gpt-4o":         128000,
 			"deepseek-flash": 1000000,
 		},
 	}
@@ -305,5 +305,51 @@ func TestEffectiveContextWindow(t *testing.T) {
 	}
 	if got := (&Config{}).ActiveProviderWindow(); got != 0 {
 		t.Errorf("无 active provider 应返回 0，got %d", got)
+	}
+}
+
+// TestContextWindowSource 来源说明必须与 EffectiveContextWindow 同一套优先级口径。
+func TestContextWindowSource(t *testing.T) {
+	c := &Config{
+		ContextWindow:       1024000,
+		ModelContextWindows: map[string]int{"gpt-4o": 128000},
+	}
+	if got := c.ContextWindowSource("gpt-4o", 200000); !strings.Contains(got, "模型专属") {
+		t.Errorf("模型专属应最先，got %q", got)
+	}
+	if got := c.ContextWindowSource("other", 200000); !strings.Contains(got, "供应商覆盖") {
+		t.Errorf("其次provider覆盖，got %q", got)
+	}
+	if got := c.ContextWindowSource("other", 0); !strings.Contains(got, "全局") {
+		t.Errorf("再次全局，got %q", got)
+	}
+	if got := (&Config{}).ContextWindowSource("x", 0); !strings.Contains(got, "默认") {
+		t.Errorf("都没设应回退默认，got %q", got)
+	}
+	if got := (*Config)(nil).ContextWindowSource("x", 0); got == "" {
+		t.Error("nil 配置也应返回非空说明")
+	}
+}
+
+// TestContextWindowConflictWarning 供应商覆盖窗口与全局不一致时给提示（2026-12-31 线上坑）。
+func TestContextWindowConflictWarning(t *testing.T) {
+	c := &Config{
+		ContextWindow:  1024000,
+		Providers:      []Provider{{Name: "p1", ContextWindow: 128000}},
+		ActiveProvider: "p1",
+	}
+	if got := c.ContextWindowConflictWarning("hy4-flash"); !strings.Contains(got, "供应商覆盖") ||
+		!strings.Contains(got, "128000") {
+		t.Errorf("应提示冲突，got %q", got)
+	}
+	// 模型专属窗口存在 → 不告警（专属优先，不会打架）
+	c.ModelContextWindows = map[string]int{"hy4-flash": 1024000}
+	if got := c.ContextWindowConflictWarning("hy4-flash"); got != "" {
+		t.Errorf("模型专属存在时不应告警，got %q", got)
+	}
+	// 两者一致 → 不告警
+	c2 := &Config{ContextWindow: 128000, Providers: []Provider{{Name: "p1", ContextWindow: 128000}}, ActiveProvider: "p1"}
+	if got := c2.ContextWindowConflictWarning("x"); got != "" {
+		t.Errorf("窗口一致时不应告警，got %q", got)
 	}
 }

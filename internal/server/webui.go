@@ -1526,7 +1526,12 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 		s.setCacheMissEnabled(v.ShowCacheMiss)
 		// 回吐「合并后」的完整设置（含未提交的字段），否则前端 curSettings 会被
 		// 这次局部提交覆盖成只剩 model，下次保存就把温度/托底等参数悄悄清空。
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "settings": s.settingsView(), "model": s.agent.Model()})
+		resp := map[string]any{"ok": true, "settings": s.settingsView(), "model": s.agent.Model()}
+		// 窗口配置冲突提示（供应商覆盖 vs 全局）：保存设置时顺带给前端一条 warning。
+		if ws := s.contextWindowWarnings(); len(ws) > 0 {
+			resp["warnings"] = ws
+		}
+		writeJSON(w, http.StatusOK, resp)
 	default:
 		errJSON(w, http.StatusMethodNotAllowed, "method not allowed")
 	}

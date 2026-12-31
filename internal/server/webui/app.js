@@ -1144,7 +1144,13 @@
         if (ctx.limit > 0) {
           const pct = ctx.pct || 0;
           const cls = pct > 80 ? "red" : pct > 60 ? "yellow" : "green";
-          let ctxSeg = '<span class="k">上下文: </span><span class="v ' + cls + '">' + pct.toFixed(0) + '%</span>';
+          // 悬停明细：估算 / 上限 / 窗口 / 窗口来源。窗口被供应商条目的旧值压住时
+          // （2026-12-31：明明设了 1M 却在 11 万就压缩），来源一眼可见。
+          let ctxTitle = '估算 ' + (ctx.est || 0) + ' / 上限 ' + ctx.limit + ' tokens';
+          if (ctx.window) ctxTitle += '（窗口 ' + ctx.window;
+          if (ctx.window_source) ctxTitle += '，来源：' + ctx.window_source;
+          if (ctx.window) ctxTitle += '）';
+          let ctxSeg = '<span class="k">上下文: </span><span class="v ' + cls + '" title="' + esc(ctxTitle) + '">' + pct.toFixed(0) + '%</span>';
           if (pct >= 100) {
             ctxSeg += '<span class="v red" title="自动压缩未生效时可手动执行 /compact"> ⚠可/compact</span>';
           }
@@ -2259,6 +2265,10 @@
         });
         curSettings = j.settings || curSettings;
         setModelTag(j.model);
+        // 上下文窗口配置冲突提示（供应商覆盖 vs 全局）——服务端随保存响应下发。
+        if (j && Array.isArray(j.warnings) && j.warnings.length) {
+          showToast("⚠ " + j.warnings.join("；"));
+        }
         return j;
       }
       async function saveSettingsForm() {
