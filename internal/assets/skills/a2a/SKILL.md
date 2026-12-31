@@ -1,5 +1,5 @@
 ---
-version: 1.4.0
+version: 1.5.0
 name: a2a
 description: 用 A2A 局域网 P2P 通道与其他 mizar 节点 / 伙伴（peer，如 dev/jragent/jtt/novel）收发消息——提到 a2a、伙伴、peer 都能匹配；优先用 a2a_* 工具（a2a_send / a2a_inbox / a2a_read / a2a_peers / a2a_discover / a2a_status），而不是临时拼 UDP 包或手敲 /a2a 斜杠命令。
 triggers: [a2a, 局域网消息, 给 dev 发消息, 给 jragent 发消息, 节点, peer, 伙伴, 收到消息, 收件箱, 协作消息]
@@ -95,7 +95,23 @@ a2a 是局域网**明文 UDP**，`nc -u` 就能往 7801 丢包。现在有三道
 `aa:bb:cc:dd:ee:ff` / `aa:bb:*` → MAC（查本机 `ip neigh show` 兜底 `arp -a`）；`192.168.1.*` → IP；
 其它 → 名字或 instance id。**命中即整包丢弃**（连 inbox 都不进）。跨网段只看到网关 MAC，按 MAC 会误伤。
 
-### 4. `/a2a accept <序号|id>`
+### 4. 防滥用 / 防 DoS（v1.8.0）
+
+a2a 是**无认证的入站面**：任何人都能往 7801 发包。所以所有「外部触发」的动作都限了速：
+
+| 闸门 | 限额 | 作用 |
+|---|---|---|
+| 通知频控 `notifyThrottled` | 同 key（同 from/同公钥）**10 分钟 1 条**；全局 **60 秒 6 条**，超出丢弃并计数 | 一条 UDP ≠ 一条 IM/飞书消息（否则扫描脚本就能刷屏） |
+| `pending_trust` 表 | 最多 **30** 条（按 last 淘汰旧的） | 陌生人换名字刷表撑爆 `a2a.json` |
+| 收包预算 | 每秒最多 **300** 包，超出丢弃 | 泛洪时不让 JSON.parse/验签吃满 CPU |
+| hello 回话 | **10 秒 3 条**、同 IP **5 秒 1 条** | hello(probe) 会触发广播 → 不限速就是放大攻击器 |
+| `peers` 表 | 最多 **200**（淘汰最久没见到的） | 刷表挤爆内存；真伙伴持续心跳不会被挤掉 |
+| `saveStateSoon` | 同秒最多 **3 次**立即写盘，超出合并到定时器 | 泛洪时「一条包 = 一次整份 a2a.json 重写」的 IO DoS |
+| `inbox` | MAX_INBOX 200 条 | 老机制，超出丢最旧 |
+
+用户命令的输出不受频控（`/a2a trust` 能看到全部待确认 + 「有 N 条通知被频控节流」）。
+
+### 5. `/a2a accept <序号|id>`
 
 把 inbox 里那条消息**直接当用户输入交给 AI**（`ai_input`）。未确认身份（unverified）的消息也可 accept
 ——那等于你人工确认「这条可以给 AI 看」。

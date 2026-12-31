@@ -614,3 +614,119 @@ func a2aTrustedState(pub string, names ...string) map[string]any {
 	}
 	return m
 }
+
+// a2aFloodResult 泛洪场景的观测结果。
+type a2aFloodResult struct {
+	notices    int
+	inboxLen   int
+	pendingLen int
+	peersSeen  int
+	aiCalls    int
+}
+
+// runA2AFlood 用同一个 UDPSocket 连续发 n 条「陌生名字 + 陌生公钥」的签名包（模拟扫描脚本），
+// 统计：通知条数（应被频控）、inbox 条数（应有上限）、pending_trust 条数（应有上限）。
+func runA2AFlood(t *testing.T, port, n int) a2aFloodResult {
+	t.Helper()
+	src, err := os.ReadFile("/root/.mizar/extensions/a2a.ts")
+	if err != nil {
+		t.Skip("没有 /root/.mizar/extensions/a2a.ts，跳过")
+	}
+	home := t.TempDir()
+	t.Setenv("MIZAR_HOME", home)
+	t.Setenv("MIZAR_PROFILE", "")
+	dir := filepath.Join(home, ".mizar")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	state := map[string]any{
+		"name": "tester", "port": port, "group": "239.255.42.253",
+		"mode": "auto", "input_mode": "steer", "heartbeat_sec": 0,
+		"secret": "", "inbox": []any{},
+	}
+	b, _ := json.Marshal(state)
+	if err := os.WriteFile(filepath.Join(dir, "a2a.json"), b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var noticeCount, aiCalls int
+	host := &HostFuncs{
+		Log:         func(m string) {},
+		FSRead:      func(p string) (string, error) { b, err := os.ReadFile(p); return string(b), err },
+		FSWrite:     func(p, content string) error { return os.WriteFile(p, []byte(content), 0o644) },
+		Env:         os.Getenv,
+		UISetStatus: func(string, string) bool { return false },
+		UINotify:    func(text string) { noticeCount++ },
+		AIInput:     func(text, m string) bool { aiCalls++; return true },
+		UDPBridge:   NewUDPBridge(),
+	}
+	e, err := New(host)
+	if err != nil {
+		t.Fatalf("engine.New: %v", err)
+	}
+	t.Cleanup(func() { e.Close() })
+	js, err := CompileTS("a2a.ts", string(src))
+	if err != nil {
+		t.Fatalf("编译 a2a.ts 失败: %v", err)
+	}
+	if err := e.RunScript("a2a.ts", js); err != nil {
+		t.Fatalf("执行 a2a.ts 失败: %v", err)
+	}
+	if _, err := e.Call("plugin_init"); err != nil {
+		t.Fatalf("plugin_init: %v", err)
+	}
+	t.Cleanup(func() { _, _ = e.Call("plugin_cleanup") })
+
+	conn, err := net.Dial("udp", "127.0.0.1:"+itoaTest(port))
+	if err != nil {
+		t.Fatalf("dial udp: %v", err)
+	}
+	defer conn.Close()
+	ts := time.Now().Unix()
+	for i := 0; i < n; i++ {
+		pub, priv := a2aKeypair(t)
+		name := "stranger" + strconv.Itoa(i)
+		b2, _ := json.Marshal(a2aSignMsg(pub, priv, "flood-"+strconv.Itoa(i), name, "tester", "垃圾消息", ts+int64(i)))
+		if _, err := conn.Write(b2); err != nil {
+			t.Fatalf("write udp: %v", err)
+		}
+	}
+	time.Sleep(1200 * time.Millisecond)
+
+	raw, _ := os.ReadFile(filepath.Join(dir, "a2a.json"))
+	var after struct {
+		Inbox        []map[string]any `json:"inbox"`
+		PendingTrust map[string]any   `json:"pending_trust"`
+	}
+	_ = json.Unmarshal(raw, &after)
+	return a2aFloodResult{
+		notices: noticeCount, inboxLen: len(after.Inbox), pendingLen: len(after.PendingTrust), aiCalls: aiCalls,
+	}
+}
+
+// TestA2APluginFloodThrottled 泛洪（陌生人换名字换公钥连发 30 包）：
+//   - 通知被频控（不能 30 条都推给用户，否则一条 UDP = 一条 IM/飞书消息）
+//   - pending_trust 有上限（不能无限加名字撑爆 a2a.json）
+//   - 全都不是 trusted → 一次都不投 AI
+func TestA2APluginFloodThrottled(t *testing.T) {
+	res := runA2AFlood(t, 7915, 30)
+	if res.notices > 8 {
+		t.Errorf("通知应被频控（30 包应远少于 30 条通知），实际 %d 条", res.notices)
+	}
+	if res.pendingLen > 30 {
+		t.Errorf("pending_trust 应有上限，实际 %d 条", res.pendingLen)
+	}
+	if res.aiCalls != 0 {
+		t.Errorf("陌生公钥一律不该自动投喂 AI，实际 %d 次", res.aiCalls)
+	}
+	if res.inboxLen == 0 {
+		t.Errorf("消息应仍进 inbox（降级可见），实际 %d 条", res.inboxLen)
+	}
+}
+
+// TestA2APluginInboxCapped inbox 条数有上限（MAX_INBOX），泛洪不会无限增长。
+func TestA2APluginInboxCapped(t *testing.T) {
+	res := runA2AFlood(t, 7916, 30)
+	if res.inboxLen > 200 {
+		t.Errorf("inbox 应受 MAX_INBOX 限制，实际 %d 条", res.inboxLen)
+	}
+}

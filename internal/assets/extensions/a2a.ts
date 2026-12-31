@@ -1,4 +1,4 @@
-// @version 1.7.0
+// @version 1.8.0
 /**
  * A2A —— 局域网 P2P 智能体协作（自发现 + 消息 + 状态栏）
  *
@@ -59,6 +59,23 @@ const DEFAULT_HEARTBEAT_SEC = 15; // 心跳间隔（秒）；0 = 关闭心跳
 const PEER_FORGET_SEC = 180; // 超过这个时间没再见到 hello/beat → 从表里删掉
 const MAX_INBOX = 200;
 const MAX_SEEN = 500;
+// pending_trust 上限：未确认的首次配对只留最新的这么多个（防「陌生人换名字刷表」撑爆 a2a.json）
+const MAX_PENDING = 30;
+// 通知频控（防 DoS：不能无限给用户推「🆕 首次配对待确认」，否则一条 udp 包 = 一条 IM 消息）
+const NOTIFY_PER_KEY_SEC = 600;  // 同一 key（如 pending:dev:abcd1234）10 分钟最多 1 条
+const NOTIFY_WIN_SEC = 60;       // 全局窗口
+const NOTIFY_WIN_MAX = 6;        // 窗口内最多 6 条，超出丢弃（并累计一个 suppressed 计数）
+// 落盘合并：UDP 泛洪时每条消息 / 每个陌生公钥都会 saveState（整份 a2a.json 重写）。
+// 不限速就是「一条包一次全量写盘」的 IO DoS → 1 秒最多写一次，其余攒到下次。
+const SAVE_MIN_INTERVAL = 1;
+const MAX_PEERS = 200;           // peer 表上限（陌生人换名字刷表时先淘汰最久没见到的）
+// hello 回话限速（防放大攻击）：一条 hello(probe) 会让我们广播一次；不限速就是放大器。
+const HELLO_REPLY_WIN_SEC = 10;
+const HELLO_REPLY_WIN_MAX = 3;
+const HELLO_REPLY_PER_IP_SEC = 5;
+// 收包总预算：超过就是泛洪，直接丢弃（防 CPU 被 JSON.parse / 验签占满）
+const PKT_WIN_SEC = 1;
+const PKT_WIN_MAX = 300;
 
 interface Project {
   id: string;
@@ -206,12 +223,55 @@ function loadState(): A2AState {
   return st;
 }
 
-function saveState(): void {
-  if (!st) return;
+let saveDirty = false;
+let saveTimer = "";
+let lastSaveAt = 0;
+
+// flushState 立刻把内存状态写盘（合并写入的实际落盘点）。
+function flushState(): void {
+  if (!st || !saveDirty) return;
+  saveDirty = false;
+  lastSaveAt = time_unix();
   try {
     fs_write(statePath(), JSON.stringify(st, null, 2) + "\n");
   } catch (e) {
     try { log("a2a saveState: " + e); } catch (e2) { /* ignore */ }
+  }
+}
+
+// saveState 立刻写盘（用户命令、信任变更这类低频路径用，改动必须马上可见）。
+function saveState(): void {
+  if (!st) return;
+  saveDirty = true;
+  flushState();
+}
+
+// saveStateSoon 折中限速（**收包热路径**用）：
+//   正常情况（每秒 <= SAVE_BURST 次写入）→ 立刻写盘，行为与以前一样（命令结果马上可见）；
+//   一旦超过突发额度（泛洪）→ 降为每 SAVE_MIN_INTERVAL 秒最多一次，其余攒进定时器合并写。
+// 为什么要它：UDP 泛洪时每条 msg / 每个陌生公钥都触发整份 a2a.json 重写 → 磁盘与 CPU 被打满。
+const SAVE_BURST = 3; // 同一个 1 秒窗口内允许的「立即写」次数
+let saveWinStart = 0;
+let saveWinCount = 0;
+
+function saveStateSoon(): void {
+  if (!st) return;
+  saveDirty = true;
+  const now = time_unix();
+  if (now - saveWinStart >= 1) {
+    saveWinStart = now;
+    saveWinCount = 0;
+  }
+  if (saveWinCount < SAVE_BURST && now - lastSaveAt >= 0) {
+    saveWinCount++;
+    flushState();
+    return;
+  }
+  if (!saveTimer) {
+    saveTimer = every(SAVE_MIN_INTERVAL * 1000, function () {
+      saveTimer = "";
+      flushState();
+    });
   }
 }
 
@@ -407,10 +467,59 @@ function touchTrusted(name: string, fromIP: string): void {
     }
   }
   t.last = now;
-  saveState();
+  saveStateSoon();
   if (changed) {
     try { log("a2a: 伙伴 " + name + " 来源变化（" + changed + "）——已信任不变，仅记录"); } catch (e) { /* ignore */ }
   }
+}
+
+// ── 通知频控（防 DoS）────────────────────────────
+//
+// 威胁：UDP 7801 是**无认证的入站面**——任何人每秒发 100 个带新名字/新公钥的包，
+// 就会触发 100 条 notify_user（在飞书里就是 100 条消息）。这既是骚扰也是实打实的
+// 消息轰炸/成本放大。所以所有「外部触发」的 notify 都要过闸：
+//   1) 同 key（同一个人/公钥/ip）NOTIFY_PER_KEY_SEC 内只发 1 条；
+//   2) 全局每 NOTIFY_WIN_SEC 最多 NOTIFY_WIN_MAX 条，超出直接丢（记 suppressed）。
+// 关键通知（如 trust 变更结果）不走这里，走 notifyImportant。
+
+let ntfWinStart = 0;
+let ntfWinCount = 0;
+let ntfSuppressed = 0;
+const ntfLastAt: Record<string, number> = {};
+const ntfOrder: string[] = [];
+
+function notifyThrottled(key: string, text: string): boolean {
+  const now = time_unix();
+  const last = ntfLastAt[key] || 0;
+  if (last && now - last < NOTIFY_PER_KEY_SEC) {
+    ntfSuppressed++;
+    return false;
+  }
+  if (now - ntfWinStart >= NOTIFY_WIN_SEC) {
+    ntfWinStart = now;
+    ntfWinCount = 0;
+  }
+  if (ntfWinCount >= NOTIFY_WIN_MAX) {
+    ntfSuppressed++;
+    return false;
+  }
+  ntfLastAt[key] = now;
+  ntfOrder.push(key);
+  while (ntfOrder.length > 500) {
+    const oldKey = ntfOrder.shift();
+    if (oldKey) delete ntfLastAt[oldKey];
+  }
+  ntfWinCount++;
+  try { notify_user(text); } catch (e) { return false; }
+  return true;
+}
+
+// suppressedNote 给命令输出用：告诉用户被频控压掉了多少条（说明「不是没提醒，是节流了」）。
+function suppressedNote(): string {
+  if (ntfSuppressed <= 0) return "";
+  const n = ntfSuppressed;
+  ntfSuppressed = 0;
+  return "\n（期间有 " + n + " 条通知被频控节流，/a2a trust 可看全部）";
 }
 
 // notePending 记一笔「待确认的首次配对」（同一 pub 只累加次数，不改 first）。
@@ -425,19 +534,28 @@ function notePending(name: string, pub: string, fromIP: string, keychange: boole
     cur.count = (cur.count || 0) + 1;
     if (fromIP) cur.ip = fromIP;
     if (mac) cur.mac = mac;
-    saveState();
+    saveStateSoon();
     return;
   }
   s.pending_trust[name] = {
     pub: pub, first: now, last: now, count: 1, ip: fromIP, mac: mac, keychange: keychange,
   };
-  saveState();
-  // 只提醒一次（每次新出现的 pub 提醒一条）
-  try {
-    notify_user((keychange ? "⚠ A2A 公钥变更待确认：" : "🆕 A2A 首次配对待确认：") + name +
-      "  公钥 " + pub.slice(0, 16) + "…" + (fromIP ? "  来自 " + fromIP : "") +
-      "\n   → /a2a trust 查看 ｜ /a2a trust accept " + name + " 确认（确认后才会自动接收/自动投喂）");
-  } catch (e) { /* ignore */ }
+  // 表限长：陌生人换名字刷表时只留最新 MAX_PENDING 个（按 last 倒序淘汰）
+  const pn = Object.keys(s.pending_trust);
+  if (pn.length > MAX_PENDING) {
+    pn.sort(function (a: string, b: string) {
+      return (s.pending_trust![a].last || 0) - (s.pending_trust![b].last || 0);
+    });
+    const drop = pn.length - MAX_PENDING;
+    for (let i = 0; i < drop; i++) delete s.pending_trust![pn[i]];
+  }
+  saveStateSoon();
+  // 提醒**走频控**：同一个 (名字+公钥前缀) 10 分钟最多 1 条，全局 60s 最多 6 条。
+  // 否则一个每秒 100 包的扫描脚本就能把飞书刷爆（既是骚扰也是成本放大）。
+  notifyThrottled("pending:" + name + ":" + pub.slice(0, 8),
+    (keychange ? "⚠ A2A 公钥变更待确认：" : "🆕 A2A 首次配对待确认：") + name +
+    "  公钥 " + pub.slice(0, 16) + "…" + (fromIP ? "  来自 " + fromIP : "") +
+    "\n   → /a2a trust 查看 ｜ /a2a trust accept " + name + " 确认（确认后才会自动接收/自动投喂）");
 }
 
 // ── 黑名单（名字 / id / ip / mac 任意命中即屏蔽）──────
@@ -756,6 +874,26 @@ function toMatches(to: string, s: A2AState): boolean {
   return false;
 }
 
+// helloReplyOk 是否允许为这条 probe 回一次 hello（限速，防放大）。
+let hrWinStart = 0;
+let hrWinCount = 0;
+const hrPerIP: Record<string, number> = {};
+
+function helloReplyOk(fromIP: string): boolean {
+  const now = time_unix();
+  if (now - hrWinStart >= HELLO_REPLY_WIN_SEC) {
+    hrWinStart = now;
+    hrWinCount = 0;
+  }
+  if (hrWinCount >= HELLO_REPLY_WIN_MAX) return false;
+  const k = fromIP || "?";
+  const last = hrPerIP[k] || 0;
+  if (last && now - last < HELLO_REPLY_PER_IP_SEC) return false;
+  hrPerIP[k] = now;
+  hrWinCount++;
+  return true;
+}
+
 function handleHello(p: any, fromAddr?: string): void {
   const name = String(p.name || "");
   const s = loadState();
@@ -777,6 +915,13 @@ function handleHello(p: any, fromAddr?: string): void {
     seen: time_unix(),
     pub: String(p.pub || ""),
   };
+  if (isNew && Object.keys(peers).length > MAX_PEERS) {
+    // 表满：先踢最久没见到的（陌生人换名字刷表时，不会把真伙伴挤掉——真伙伴会持续心跳）
+    const ks = Object.keys(peers);
+    ks.sort(function (a: string, b: string) { return peers[a].seen - peers[b].seen; });
+    const drop = ks.length - MAX_PEERS;
+    for (let i = 0; i < drop; i++) delete peers[ks[i]];
+  }
   if (isNew) {
     try { log("a2a: 新 peer " + name + " (" + peers[name].role + ")"); } catch (e) { /* ignore */ }
     // 新 peer 第一次见 → 立刻广播一次自己的 hello，让对方也马上知道我们（只回一次，收敛）
@@ -784,7 +929,8 @@ function handleHello(p: any, fromAddr?: string): void {
   }
   // 对方在探测（启动 / /a2a discover）→ 回一条 hello，让对方也拿到我们的名片。
   // 不设这个「回话」，重载后 peer 表为空时对方已经认识我们、不会再 hello 过来。
-  if (p.probe === true) {
+  // ⚠ 必须限速：一条 hello(probe) 换我们一次广播，不限制就是现成的**放大攻击**器。
+  if (p.probe === true && helloReplyOk(fromIP)) {
     broadcastHello(false);
   }
   updateStatusBar();
@@ -892,7 +1038,7 @@ function handleMsg(p: any, trust?: string, fromIP?: string): void {
     autoFed = hostAIInput(autoPrompt(m), s.input_mode || "steer");
     if (autoFed) m.read = true;
   }
-  saveState();
+  saveStateSoon();
   updateStatusBar();
   // 主动提示用户（TUI toast / WebUI notice / IM 网关主渠道都会收到）。
   // manual 模式只提示「有新消息 + 怎么查看」，绝不把消息正文塞进模型上下文 ——
@@ -903,39 +1049,42 @@ function handleMsg(p: any, trust?: string, fromIP?: string): void {
   if (!autoFed && s.mode !== "auto" && s.idle_show !== false && !hostIsBusy()) {
     shownIdle = hostUISay(msgCard(m, s.inbox.length));
   }
+  // 外部触发的通知一律走频控（防「一条 UDP = 一条 IM 消息」刷屏/DoS）：
+  // 同一个 from 在 NOTIFY_PER_KEY_SEC 内最多一条；全局窗口最多 NOTIFY_WIN_MAX 条。
+  const nkey = "msg:" + m.from + ":" + (m.trust || "trusted");
   try {
     const brief = m.body.length > 40 ? m.body.slice(0, 40) + "…" : m.body;
-    if (m.unverified) {
-      // 身份未确认（pending 首次配对 / legacy 老节点 / bad 签名无效）：一律降级、不投 AI。
-      // pending 的提示已在 verifyPacket→notePending 里发过「待确认」提醒，这里不重复刷。
-      if (m.trust !== "pending") {
-        const why = m.trust === "legacy" ? "对方是老版本节点（无公钥，只能用共享 secret 验签）"
-          : (m.trust === "bad" ? "签名无效" : "未通过验签");
-        notify_user("⚠ A2A 消息 #" + s.inbox.length + " 来自 " + m.from +
-          (m.fromIP ? "（" + m.fromIP + "）" : "") + " " + why +
-          "，已降级为「仅供参考」" + (shownIdle ? "（已显示在对话中）" : "") +
-          "：" + brief.replace(/\n/g, " ") +
-          "  → /a2a read " + s.inbox.length + " 看全文，/a2a accept " + s.inbox.length + " 才交给 AI");
-      }
-    } else if (shownIdle) {
-      // 已在对话区显示全文，toast 再补一条轻提示即可（用户可能正看着别处）
-      notify_user("📨 A2A 消息 #" + s.inbox.length + " 来自 " + m.from + "（已显示在对话中）");
-    } else if (autoFed) {
-      notify_user("📨 A2A 消息 #" + s.inbox.length + " 来自 " + m.from +
-        " 已按自动模式交给 AI（" + (s.input_mode === "queue" ? "queue 排队" : "steer 插话") +
-        "）：" + brief.replace(/\n/g, " "));
-    } else if (s.mode === "auto" && !autoAllowed(m.from)) {
-      notify_user("📨 A2A 消息 #" + s.inbox.length + " 来自 " + m.from +
-        " 不在 auto 白名单（收到不自动执行）：" + brief.replace(/\n/g, " ") +
-        "  → /a2a read " + s.inbox.length + " 看全文，/a2a accept " + s.inbox.length + " 交给 AI");
-    } else if (s.mode === "auto") {
-      notify_user("⚠ A2A 消息 #" + s.inbox.length + " 来自 " + m.from +
-        "：自动模式投递失败（当前模式没有 AI 输入可投？）→ /a2a read " + s.inbox.length);
-    } else {
-      notify_user("📨 A2A 消息 #" + s.inbox.length + " 来自 " + m.from +
-        "（" + ago(m.ts) + "）：" + brief.replace(/\n/g, " ") +
-        "  → /a2a read " + s.inbox.length);
+  if (m.unverified) {
+    // 身份未确认（pending 首次配对 / legacy 老节点 / bad 签名无效）：一律降级、不投 AI。
+    // pending 的提示已在 verifyPacket→notePending 里发过「待确认」提醒，这里不重复刷。
+    if (m.trust !== "pending") {
+      const why = m.trust === "legacy" ? "对方是老版本节点（无公钥，只能用共享 secret 验签）"
+        : (m.trust === "bad" ? "签名无效" : "未通过验签");
+      notifyThrottled(nkey, "⚠ A2A 消息 #" + s.inbox.length + " 来自 " + m.from +
+        (m.fromIP ? "（" + m.fromIP + "）" : "") + " " + why +
+        "，已降级为「仅供参考」" + (shownIdle ? "（已显示在对话中）" : "") +
+        "：" + brief.replace(/\n/g, " ") +
+        "  → /a2a read " + s.inbox.length + " 看全文，/a2a accept " + s.inbox.length + " 才交给 AI");
     }
+  } else if (shownIdle) {
+    // 已在对话区显示全文，toast 再补一条轻提示即可（用户可能正看着别处）
+    notifyThrottled(nkey, "📨 A2A 消息 #" + s.inbox.length + " 来自 " + m.from + "（已显示在对话中）");
+  } else if (autoFed) {
+    notifyThrottled(nkey, "📨 A2A 消息 #" + s.inbox.length + " 来自 " + m.from +
+      " 已按自动模式交给 AI（" + (s.input_mode === "queue" ? "queue 排队" : "steer 插话") +
+      "）：" + brief.replace(/\n/g, " "));
+  } else if (s.mode === "auto" && !autoAllowed(m.from)) {
+    notifyThrottled(nkey, "📨 A2A 消息 #" + s.inbox.length + " 来自 " + m.from +
+      " 不在 auto 白名单（收到不自动执行）：" + brief.replace(/\n/g, " ") +
+      "  → /a2a read " + s.inbox.length + " 看全文，/a2a accept " + s.inbox.length + " 交给 AI");
+  } else if (s.mode === "auto") {
+    notifyThrottled(nkey, "⚠ A2A 消息 #" + s.inbox.length + " 来自 " + m.from +
+      "：自动模式投递失败（当前模式没有 AI 输入可投？）→ /a2a read " + s.inbox.length);
+  } else {
+    notifyThrottled(nkey, "📨 A2A 消息 #" + s.inbox.length + " 来自 " + m.from +
+      "（" + ago(m.ts) + "）：" + brief.replace(/\n/g, " ") +
+      "  → /a2a read " + s.inbox.length);
+  }
   } catch (e) { /* notify_user 不可用时静默 */ }
   try {
     log("a2a: 收到消息 " + id.slice(0, 8) + " 来自 " + m.from + " → " + to +
@@ -944,7 +1093,27 @@ function handleMsg(p: any, trust?: string, fromIP?: string): void {
   } catch (e) { /* ignore */ }
 }
 
+// 收包限速状态（每秒窗口）。泛洪时直接丢，别让 JSON.parse/验签吃满 CPU。
+let pktWinStart = 0;
+let pktWinCount = 0;
+let pktDropped = 0;
+
+function pktBudgetOk(): boolean {
+  const now = time_unix();
+  if (now - pktWinStart >= PKT_WIN_SEC) {
+    pktWinStart = now;
+    pktWinCount = 0;
+  }
+  if (pktWinCount >= PKT_WIN_MAX) {
+    pktDropped++;
+    return false;
+  }
+  pktWinCount++;
+  return true;
+}
+
 function onPacket(data: string, fromAddr: string): void {
+  if (!pktBudgetOk()) return; // 每秒超过 PKT_WIN_MAX 个包 → 视为泛洪，丢弃
   let p: any;
   try { p = JSON.parse(data); } catch (e) { return; }
   if (!p || typeof p !== "object") return;
@@ -1043,6 +1212,11 @@ export function plugin_init(): void {
 }
 
 export function plugin_cleanup(): void {
+  if (saveTimer) {
+    try { clear_every(saveTimer); } catch (e) { /* ignore */ }
+    saveTimer = "";
+  }
+  flushState(); // 攒着的脏数据落盘，别丢
   if (heartbeatTimer) {
     try { clear_every(heartbeatTimer); } catch (e) { /* ignore */ }
     heartbeatTimer = "";
