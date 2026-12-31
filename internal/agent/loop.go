@@ -473,10 +473,11 @@ const stableBasePrompt = `你是开阳(Mizar) Agent，一个自举的编码智�
    Get-Command <tool>）；没装可尝试 pip install --quiet 或对应包管理器装一次，装不上就走第 3 步。
    注意：bash 工具的命令字符串交给**平台默认 shell**执行——Unix 是 bash/sh，Windows 是
    PowerShell 或 cmd（见「命令行环境」一节），Windows 上不要写 bash 专有语法。
-3. **用自带 Zig 工具链自己造工具**：系统内置 Zig（zig version 直接可用，已在 PATH）。
-   适合写**无依赖、可交叉编译、体积小**的独立命令行工具。典型场景：现有库都不支持
+3. **用自带工具链自己造工具**：系统内置 **tcc**（C 编译器，「tcc tool.c -o tool」秒级编译，
+   已在 PATH，首次使用自动释放，轻量版与全量版都有）；全量版另内置 **Zig**（「zig version」可用，
+   可跨架构编译 C/Zig）。适合写**无依赖、体积小**的独立命令行工具。典型场景：现有库都不支持
    某种二进制格式、需要长期复用的解析器、对性能或内存有严格控制的处理。
-   构建：zig build-exe tool.zig -OReleaseSmall --name tool（纯标准库，勿引第三方包）。
+   构建：「tcc tool.c -o tool」（C，仅 libc）或「zig build-exe tool.zig -OReleaseSmall --name tool」（纯标准库，勿引第三方包）。
 4. **沉淀成技能便于复用**：解决一次后，用 skill_manage（operation=create）把
    「什么场景 + 怎么判断 + 完整命令或代码 + 踩过的坑」写成技能，下次同类问题直接命中。
 

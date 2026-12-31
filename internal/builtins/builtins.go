@@ -25,6 +25,7 @@ import (
 
 	"mizar/internal/plugins"
 	"mizar/internal/shell"
+	"mizar/internal/tccboot"
 	"mizar/internal/zigboot"
 )
 
@@ -86,6 +87,9 @@ func toolBash() plugins.Tool {
 		// 内嵌 Zig 工具链：已释放时把其目录前置到子进程 PATH，
 		// 让 `zig build-exe ...` 直接可用，不必每次写绝对路径。
 		cmd.Env = zigboot.Env(os.Environ())
+		// 内嵌 TinyCC：首次使用自动释放到 ~/.cache/mizar/tcc/<平台>/ 并前置 PATH，
+		// 子进程里直接 `tcc foo.c -o foo` 即可（不依赖系统装 tcc）。
+		cmd.Env = tccboot.Env(cmd.Env)
 		// 设置进程组：超时 kill 时杀掉整个进程树（含子进程），防孤儿化（平台抽象）
 		setupProcessGroup(cmd)
 		// 增量输出：边跑边回调给 UI（对齐 pi 0.73.0）；回调为 nil 时退化为纯累计

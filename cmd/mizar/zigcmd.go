@@ -19,9 +19,10 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-			"time"
+	"time"
 
 	"mizar/internal/agent"
+	"mizar/internal/tccboot"
 	"mizar/internal/zigboot"
 )
 
@@ -43,7 +44,7 @@ func newZigCommand() agent.Command {
 
 			switch sub {
 			case "":
-				return zigboot.Status(), nil
+				return zigboot.Status() + tccHint(), nil
 
 			case "init":
 				force := false
@@ -115,6 +116,21 @@ func newZigCommand() agent.Command {
 			}
 		},
 	}
+}
+
+// tccHint 在 Zig 未内嵌（轻量版）时补一句提示：轻量版现场编译请用内嵌 tcc。
+// 轻量版把 tcc 放在原来 Zig 的位置——tcc 随二进制内嵌、随 bash 自动释放，
+// 体积只有几百 KB，专门覆盖「内网现场编译 C」这个场景。
+func tccHint() string {
+	if zigboot.Available() {
+		return ""
+	}
+	p := tccboot.Binary()
+	if st, err := os.Stat(p); err != nil || st.IsDir() {
+		// 尚未释放：下次 bash 调用会自动释放；这里只提示路径。
+		return fmt.Sprintf("\n轻量版编译器: 内嵌 tcc（首次使用 bash 时自动释放到 %s）\n  用法: tcc foo.c -o foo", p)
+	}
+	return fmt.Sprintf("\n轻量版编译器: 内嵌 tcc 已就绪 → %s\n  用法: tcc foo.c -o foo（已在 bash 的 PATH 里）", p)
 }
 
 // newProjectArg 解析 new-mcp 的目录参数与 --force 开关。
