@@ -110,7 +110,7 @@
 <body>
   <div class="container">
     <header>
-      <div class="badge">AGPL v3</div><div class="badge">v1.0.8</div>
+      <div class="badge">AGPL v3</div><div class="badge">v1.0.9</div>
       <h1>开阳 <span>Mizar</span></h1>
       <div class="tagline">北斗第六星 · 双星系统 —— 主星与辅星，互为陪伴，缺一不可。</div>
       <div class="stars">⭐ 极简 · 零依赖 · 单文件 · 可自举 AI Agent 框架</div>
@@ -154,8 +154,8 @@
       <h2>最新动态</h2>
       <div class="grid cols-2">
         <div class="card">
-          <h3>v1.0.8 · a2a 安全加固（secret 签名 + auto 白名单）· <code>/a2a accept</code> 把消息交给 AI</h3>
-          <p>局域网 a2a 通道此前是明文 UDP 无鉴权：<code>mode=auto</code> 时任何人往 7801 丢一个包就能驱动本机 AI 执行指令。本版加两道闸——<code>a2a.json</code> 的 <code>secret</code> 非空则 <code>hello/beat/msg</code> 全部验签（<code>sig=sha256(secret|t|id|from|to|body|ts)</code>），验不过整包丢弃（不进 inbox/不更新 peer/不转发）；<code>auto_from</code> 白名单让 <code>mode=auto</code> 只对名单内伙伴自动投喂，其余仍按 manual 处理。新命令 <code>/a2a secret &lt;值|off&gt;</code>（状态不回显明文）、<code>/a2a autofrom &lt;名字...|all&gt;</code>。另新增 <code>/a2a accept &lt;序号|id&gt;</code>：把 inbox 里那条消息直接当用户输入交给 AI 执行（免复制粘贴），序号口径与 <code>/a2a read</code> 一致。详见 <a href="docs/changelog.md">docs/changelog.md</a>。</p>
+          <h3>v1.0.9 · a2a 身份改 Ed25519 配对信任 · 通知频控防刷屏 · 发布资产去掉 xz</h3>
+          <p>共享 secret 全集群一份，等于谁都能「签名成 dev」——本版把 a2a 身份换成 <b>Ed25519 非对称签名</b>：每节点一对密钥（首启自动生成，私钥只留本机、公钥随名片广播），验签四态 <code>trusted / pending / legacy / bad</code>，<b>只有 trusted 才允许 <code>mode=auto</code> 自动投喂 AI</b>。首次配对必须你亲手 <code>/a2a trust accept &lt;名字|all&gt;</code>（杜绝先到先得的冒名）；IP 变了只记录不撤信任，公钥变了才重新待确认。另加 <b>验签失败降级</b>（进 inbox 标 <code>unverified</code>，永不自动投喂）、<b>黑名单</b> <code>/a2a block</code>（名字 / IP / MAC 任一命中即丢）、<b>防刷屏</b>（通知频控同人 10 分钟 1 条 · 全局 60s 6 条、收包每秒 300 包上限、pending 30 / peers 200 上限、写盘合并）。新宿主函数 <code>ed25519_keygen/sign/verify</code>。发布资产<b>不再叠加 xz</b>（UPX 后即裸二进制上传，<code>/update</code> 兼容新老命名）。详见 <a href="docs/changelog.md">docs/changelog.md</a>。</p>
         </div>
         <div class="card">
           <h3>更早的版本</h3>
@@ -167,9 +167,8 @@
     <section id="quickstart">
       <h2>快速开始</h2>
       <div class="code">
-<span class="cm"># 从 GitHub Release 下载预编译包（选对应平台；v1.0.8 及更早的资产仍是 .xz 压缩包，新版为裸二进制）</span>
-curl -LO https://github.com/icefairy/mizar_agent/releases/download/v1.0.8/mizar-linux-amd64-upx.xz
-xz -d mizar-linux-amd64-upx.xz
+<span class="cm"># 从 GitHub Release 下载预编译包（选对应平台；v1.0.9 起资产是 UPX 裸二进制，不再叠 .xz）</span>
+curl -LO https://github.com/icefairy/mizar_agent/releases/download/v1.0.9/mizar-linux-amd64-upx
 chmod +x mizar-linux-amd64-upx
 ./mizar-linux-amd64-upx
 

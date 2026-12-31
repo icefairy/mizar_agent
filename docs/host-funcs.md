@@ -30,6 +30,9 @@
 - base64_encode(s) — Base64 编码
 - base64_decode(s) — Base64 解码
 - hash_sha256(s) — SHA-256 十六进制摘要
+- ed25519_keygen() — 生成 Ed25519 密钥对（JSON: pub/priv hex）
+- ed25519_sign(privHex, msg) — Ed25519 签名（hex）
+- ed25519_verify(pubHex, msg, sigHex) — Ed25519 验签（bool）
 - path_join(...parts) — 拼接路径
 - path_base(p) — 取文件名
 - path_dir(p) — 取目录名
@@ -37,9 +40,9 @@
 - count_tokens(text) — 估算文本 token 数
 - ws_emit(event, dataJSON) — 向 WS 客户端推送事件
 - notify_user(text) — 主动给用户推一条提示（toast/网关）
-- ai_input(text, mode) — 把文本喂进 AI 输入（mode: steer 插话[默认] | queue 排队）
-- is_busy() — 当前是否有任务在跑（TUI loading / Server 有会话在跑 / 网关有会话忙）
-- ui_say(text) — 把文本作为系统提示行直接显示给用户（只显示、不进模型上下文）
+- ai_input(text, mode) — 把一段文本喂进 AI 输入（等于用户自己发这句话）
+- is_busy() — 当前是否有任务在跑（mizar 是否忙）
+- ui_say(text) — 把文本直接显示给用户（系统提示行，不进模型上下文）
 - status_bar(key, text) — 写状态栏命名段（如 peer 3 msg 2）
 - lsp_register_diagnostic(name, fn) — 注册 LSP 诊断提供者
 - lsp_register_completion(name, fn) — 注册 LSP 补全提供者

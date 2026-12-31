@@ -1,4 +1,59 @@
-## [未发布] — 2026-12-31 a2a 验签失败降级（不投 AI）· 黑名单（名字/id/ip/mac）
+## [v1.0.9] — 2026-12-31 Ed25519 身份配对 · 验签降级与黑名单 · 通知频控 · 发布资产去掉 xz
+
+### ✨ 新特性
+
+- **a2a 身份鉴权改用 Ed25519 非对称签名 + 首次配对必须人工确认**（`internal/assets/extensions/a2a.ts` v1.7.0）：
+  共享 secret 全集群一份 → 任何持它的节点都能把 `from` 伪造成别人（`auto_from` 白名单形同虚设）。
+  - 每节点一对 Ed25519 密钥（`a2a.json` 的 `priv` / `pub`），**首次启动自动生成**；私钥只留本机，
+    公钥随名片广播。签名 `sig = ed25519_sign(priv, 以 \x1f 连接的 t/id/from/to/body/ts/pub)`
+    —— **payload 里含 pub**，换公钥必须重签。
+  - 验签四态 **trusted / pending / legacy / bad**，**只有 trusted 才允许 `mode=auto` 自动投喂 AI**：
+    `pending`（首次配对或公钥变更）落后待确认表并通知用户；`legacy`（对方老节点无 pub，退回共享 secret
+    的 sha256 验签）；`bad`（签名无效）。非 trusted 的 `msg` 一律降级进 inbox 标 `unverified` +
+    记 `trust`/`fromIP`，永不自动投喂，要 `/a2a accept` 才交给 AI。
+  - **首次配对必须用户显式 `/a2a trust accept <名字|all>`** —— 公钥是随名片广播的，纯 TOFU 就是
+    「先到先得」，冒名者抢先发一包就把名字占了。未确认前只进 `pending_trust` + 通知。
+  - **IP/MAC 只作观察、不作硬判据**：DHCP 换 IP / 换网卡只更新记录 + 打一行日志（`伙伴 X 来源变化`），
+    不撤信任；**公钥变了才重新进 pending**（`keychange=true`）。
+  - 新命令：`/a2a trust`（总览：本机公钥 + 已信任 + 待确认）｜`/a2a trust accept <名字|all>`｜
+    `/a2a trust remove <名字>`｜`/a2a trust show <名字>`｜`/a2a trust reset yes`。
+  - 状态栏 `peer 3 msg 0 ⏳2待确认`；`/a2a peers` 每个 peer 标 `✔已信任` / `⏳待确认` /
+    `⚠老节点无公钥`；`/a2a` 总览加「身份」「黑名单」行。
+- **新宿主函数 `ed25519_keygen()` / `ed25519_sign(privHex,msg)` / `ed25519_verify(pubHex,msg,sigHex)`**
+  （`internal/engine/stdlib.go`，纯 `crypto/ed25519` 无外部依赖；参数非法一律 `false`/空串不抛错）。
+  hostdoc 三条 + `TestStdlibEd25519`；`docs/host-funcs.md` 同步。
+
+### 🔒 安全
+
+- **a2a 通知频控 / 表上限 / 收包限速 / 写盘合并**（v1.8.0）—— 一条 UDP 包 = 一条 IM 消息，会被用来刷屏：
+  - `notifyThrottled`：同 key（from/公钥）**10 分钟 1 条**、全局 **60 秒 6 条**，超出丢弃并计数
+    （`/a2a trust` 输出会报「有 N 条通知被频控节流」）；
+  - `pending_trust` 上限 **30**（按 last 淘汰）、`peers` 上限 **200**（淘汰最久没见到的）；
+  - 收包预算 **每秒 300 包**（超出直接丢，不让 JSON.parse/验签吃满 CPU）；
+  - hello 回话限速 **10s 3 条 / 同 IP 5s 1 条**（`hello(probe)` 会触发广播 → 原本是放大攻击器）；
+  - `saveStateSoon`：同秒最多 3 次立即写盘，超出合并到定时器（泛洪时「一包一次整份 a2a.json 重写」
+    的 IO DoS）；用户命令仍走 `saveState()` 立即落盘。
+- **同 profile 多实例（同名 + 同公钥）的包显式忽略**：一台机器上同 profile 跑 `-serve` 与 `-gateway`
+  共用一份 `a2a.json` 的同一对密钥，彼此的包会被当成陌生伙伴（线上实测 `pending_trust` 里出现自己、
+  count 上千 + 持续刷「首次配对待确认」通知）。现在 `onPacket` 里 `from==自己 name && pub==自己 pub`
+  直接 return。
+
+### 📄 文档 / 技能
+
+- **`mizar-config` 技能新增 §10「A2A（局域网 P2P 伙伴通道）配置与配对」**（v1.1.0）：
+  `a2a.json` 字段表、**首次配对 5 步**（discover → pending → `/a2a trust` 核对公钥 → accept →
+  双向各自确认）、为什么不自动信任、常用命令、改动何时生效（a2a.json 要重启）、
+  同机多 profile 两个坑（端口必须分开 / 同 profile 多进程共用 a2a.json）、安全要点。
+  配置文件地图补 `a2a.json` 一行。
+- **`a2a` 技能**（v1.5.0）：补安全与身份整节（Ed25519 四态表、黑名单规则、防滥用限额表，
+  以及 `/a2a accept`）+ 两条踩坑；description/triggers 补 `配对/信任/trust/公钥/黑名单/待确认`，
+  并入 `mizar-config` 的 description。
+- **新增 `docs/zhihu-a2a.md`**（A2A 专题知乎文章，含下载 → provider → 启插件 → 扫描 → 配对 →
+  一句话驱动 → 三个案例（研发/售前售后文档/医院内网）→ 坑清单）+ 封面
+  `docs/zhihu-a2a-cover.png` + 生成脚本 `scripts/gen_zhihu_cover_a2a.py`。
+
+
+### 2026-12-31 a2a 验签失败降级（不投 AI）· 黑名单（名字/id/ip/mac）
 
 ### 🔒 安全
 
@@ -29,7 +84,7 @@
 - 技能 `internal/assets/skills/a2a/SKILL.md` v1.3.0 同步降级语义、黑名单规则，并补两条踩坑
   （升 secret 后未同步的节点会降级而不是「消失」；MAC 查的是本机 ARP 表，跨网段只会看到网关 mac）。
 
-## [未发布] — 2026-12-31 发布资产不再叠加 xz（UPX 后已够小）· `/update` 双后缀兼容
+### 2026-12-31 发布资产不再叠加 xz（UPX 后已够小）· `/update` 双后缀兼容
 
 ### 🔧 改进
 
