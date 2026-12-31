@@ -1,26 +1,38 @@
-## [v1.0.6] — 2026-12-30 WebUI 体验大修 · repo_map 符号级地图 · a2a 中转/空闲显示 · 内置资产按版本号同步
+## [v1.0.7] — 2026-12-31 内嵌 TinyCC 工具链 · 上下文窗口来源可见 · 纠正(steer)显示修复 · 网关工具调用摘要可配
 
 ### ✨ 新特性
-- **a2a 插件 `idle_show`（默认开）**：manual 模式下收到伙伴消息时，若 mizar 空闲（`is_busy()` 为假）
-  就用 `ui_say` 把**消息全文**作为系统提示行直接显示在对话区（只显示、**不进模型上下文**），
-  再补一条 toast 轻提示；忙时只发 toast 摘要不打扰。新命令 `/a2a idleshow on|off`。
-- **新宿主函数 `is_busy()`**：当前是否有任务在跑（TUI `loading` / Server `anyRunLive` / 网关 `busyCount>0`），
-  扇出注册表 `uiBusySinks`（任一接收端为真即忙；无接收端 = 空闲）。
-- **新宿主函数 `ui_say(text)`**：把文本作为系统提示行直接显示给用户（与 `ai_input` 相反，**不进模型上下文**），
-  扇出注册表 `uiSaySinks`：TUI 聊天区 `system` 行 / WebUI 最近会话时间线 `Kind=notice`（无会话时退化全局 toast）/
-  IM 网关主渠道。
-- 各接收端：`tuiModel.isBusy`（`loadingFlag` 原子镜像，任意 goroutine 可读）/ `tuiModel.sayLine`、
-  `Server.IsBusy` / `Server.SayNotice`、`Gateway.IsBusy` / `Gateway.SayHome`。
-- a2a 工具描述补充「伙伴 / peer」关键词（`a2a_send` 等 6 个工具 + `command_a2a` + a2a 技能 description/triggers），
-  让「伙伴」「peer」「a2a」都能匹配到。
 
-### 🧪 测试
-- `internal/engine/a2a_plugin_idleshow_test.go`：真 `a2a.ts` 端到端——空闲+默认 → 调 `ui_say` 且不调 `ai_input`；
-  忙 → 不调 `ui_say` 只 toast；`idle_show=false` → 不调 `ui_say`。
-- `cmd/mizar/ui_busy_say_test.go`（两个扇出表）、`internal/server/ai_input_test.go`（`SayNotice`/`IsBusy`）、
-  `internal/gateway/ai_input_test.go`（`IsBusy`/`SayHome`）。
+- **上下文窗口来源可见**：`/web/api/status` 的 `context` 段新增 `window` / `window_source`；
+  WebUI 状态栏「上下文: xx%」悬停显示「估算/上限（窗口 N，来源：模型专属 / 供应商覆盖 / 全局 / 默认）」。
+  新增 `config.ContextWindowSource(model, providerWindow)` 共用（CLI 的 `windowSource` 委托它）。
+- **窗口配置冲突告警**：`Config.ContextWindowConflictWarning(model)` —— 当前模型没有模型专属窗口、
+  而 `providers[].context_window` 与全局 `context_window` 不一致时，`/web/api/settings` POST
+  响应里带 `warnings`（前端 toast）。起因：全局设了 1M 却被供应商条目遗留的 128000 压住，
+  11 万就触发压缩（`est=111647≈128000−16384`）。
+- **网关工具调用摘要可配**（`session.tool_notice`，默认开）：每次工具调用发一行
+  `🔧 工具 · 参数摘录(80字)`，失败 `✗ 工具 · 参数 → 错误摘要(60字)`；`/toolnotice on|off` 切换并写回
+  `gateway.json`（`/help` 与 `docs/im-gateway.md` 同步）。
 
-### [未发布] — 2026-12-30 内嵌 TinyCC 工具链：轻量版（base）也有现场编译器
+### 🐞 修复
+
+- **WebUI 纠正（steer）后 AI 的响应不立即显示**：插话成功后 `sealLiveReply()` 封口当前回复气泡
+  （清 `liveReply`/`streamBuf`/`streamStep`），之后的流式增量 `ensureReply()` 新建回复条目，
+  显示在插话气泡**下一行**（此前继续塞进插话上方那条旧气泡里）。
+- **网关 steer 的短文本被丢**：`turnStream.Break()` 在 `msgID==""`（未达首条阈值 24 字）时把累计文本
+  直接清零 —— 典型「纠正后模型回一句『好的我改』就去调工具」这句丢失；现在 Break 时补发。
+- **网关 steer 文本不落盘**：`chatSession.steer()` 现在把纠正文本 append 到会话历史（对齐 WebUI
+  `handleWebSteer` 的 `appendMsg`），并用 `skipAppend` 防 `turn()` 续跑时重复 append。
+- **技能按名定位支持分类目录**（`internal/builtins/skillpath.go` 的 `resolveSkillPath`）：顶层
+  `<name>/SKILL.md` 优先、其次 `<category>/<name>/SKILL.md`（支持 `cat/name` 写法）；
+  `skill` 工具、`skill_manage`（list 分组 / patch / edit / delete / inspect）、后台复盘跨分类读写。
+  此前技能分类后一律 `not found`；`validSkillName` 允许 `<category>/<name>`，删空分类目录顺手清理。
+
+### 📄 文档
+
+- 新增 `docs/zhihu-repomap.md`（repo_map 专题知乎文章 + 封面 `docs/zhihu-repomap-cover.png`，
+  生成脚本 `scripts/gen_zhihu_cover_repomap.py`）。
+
+### 2026-12-30 内嵌 TinyCC 工具链：轻量版（base）也有现场编译器
 
 ### ✨ 新特性
 
@@ -43,7 +55,7 @@
   `Env` 自动释放并前置 PATH、四平台归档齐全且解压后关键文件（tcc.exe / libtcc1.a / include）都在。
   arm64/armhf 归档已用 qemu-user-static + cross libc 实测「编译→链接→运行」通过。
 
-### [未发布] — 2026-12-30 内部命令输出不进上下文 · 仓库地图精简（简介 + 顶层目录统计）· a2a 中转日志降噪
+### 2026-12-30 内部命令输出不进上下文 · 仓库地图精简（简介 + 顶层目录统计）· a2a 中转日志降噪
 
 ### 🐞 修复
 
@@ -78,7 +90,7 @@
   `cmd/*/main.go`、`main.*`、`src/main.*` 入口）」，末尾提示用带 query 的地图看单文件/符号。
   `maxFiles` 语义随之改为「顶层目录列出上限」（`/repomap` 与 `repo_map` 默认 20）。
 
-### [未发布] — 2026-12-30 repo_map 符号级地图：query 相关度 + token 预算 + 符号缓存
+### 2026-12-30 repo_map 符号级地图：query 相关度 + token 预算 + 符号缓存
 
 ### ✨ 新特性
 
@@ -98,7 +110,7 @@
 - **技能随内置资产发布**：`internal/assets/skills/repo-map/SKILL.md`（v1.0.0），
   老机器启动即按版本号自动覆盖更新。
 
-### [未发布] — 2026-12-30 a2a 自动中转（relay）· /repomap 与仓库地图摘要
+### 2026-12-30 a2a 自动中转（relay）· /repomap 与仓库地图摘要
 
 ### ✨ 新特性
 
@@ -127,7 +139,7 @@
 - `cmd/mizar/repomapcmd_test.go`、`internal/repo/repo_map_test.go`（Summary / 跳过依赖
   目录）、`internal/agent/repo_mapprompt_test.go`（摘要生成 / 非项目不注入 / volatile 注入）。
 
-### [未发布] — 2026-12-30 内置资产同步改为「只看版本号」
+### 2026-12-30 内置资产同步改为「只看版本号」
 
 ### 🔄 变更
 
@@ -150,6 +162,28 @@
 - `internal/assets/assets_test.go`：版本号解析（TS 注释 / frontmatter / 正文不算）、
   旧版被覆盖并备份、现场版本更高保留、无版本号视为 0.0.0、旧清单被清理、内置资产
   必须声明版本号。
+
+## [v1.0.6] — 2026-12-30 WebUI 体验大修 · repo_map 符号级地图 · a2a 中转/空闲显示 · 内置资产按版本号同步
+
+### ✨ 新特性
+- **a2a 插件 `idle_show`（默认开）**：manual 模式下收到伙伴消息时，若 mizar 空闲（`is_busy()` 为假）
+  就用 `ui_say` 把**消息全文**作为系统提示行直接显示在对话区（只显示、**不进模型上下文**），
+  再补一条 toast 轻提示；忙时只发 toast 摘要不打扰。新命令 `/a2a idleshow on|off`。
+- **新宿主函数 `is_busy()`**：当前是否有任务在跑（TUI `loading` / Server `anyRunLive` / 网关 `busyCount>0`），
+  扇出注册表 `uiBusySinks`（任一接收端为真即忙；无接收端 = 空闲）。
+- **新宿主函数 `ui_say(text)`**：把文本作为系统提示行直接显示给用户（与 `ai_input` 相反，**不进模型上下文**），
+  扇出注册表 `uiSaySinks`：TUI 聊天区 `system` 行 / WebUI 最近会话时间线 `Kind=notice`（无会话时退化全局 toast）/
+  IM 网关主渠道。
+- 各接收端：`tuiModel.isBusy`（`loadingFlag` 原子镜像，任意 goroutine 可读）/ `tuiModel.sayLine`、
+  `Server.IsBusy` / `Server.SayNotice`、`Gateway.IsBusy` / `Gateway.SayHome`。
+- a2a 工具描述补充「伙伴 / peer」关键词（`a2a_send` 等 6 个工具 + `command_a2a` + a2a 技能 description/triggers），
+  让「伙伴」「peer」「a2a」都能匹配到。
+
+### 🧪 测试
+- `internal/engine/a2a_plugin_idleshow_test.go`：真 `a2a.ts` 端到端——空闲+默认 → 调 `ui_say` 且不调 `ai_input`；
+  忙 → 不调 `ui_say` 只 toast；`idle_show=false` → 不调 `ui_say`。
+- `cmd/mizar/ui_busy_say_test.go`（两个扇出表）、`internal/server/ai_input_test.go`（`SayNotice`/`IsBusy`）、
+  `internal/gateway/ai_input_test.go`（`IsBusy`/`SayHome`）。
 
 ### WebUI 体验大修：斜杠命令补全 · 资产面板 · 稳定性修复
 

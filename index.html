@@ -110,7 +110,7 @@
 <body>
   <div class="container">
     <header>
-      <div class="badge">AGPL v3</div><div class="badge">v1.0.6</div>
+      <div class="badge">AGPL v3</div><div class="badge">v1.0.7</div>
       <h1>开阳 <span>Mizar</span></h1>
       <div class="tagline">北斗第六星 · 双星系统 —— 主星与辅星，互为陪伴，缺一不可。</div>
       <div class="stars">⭐ 极简 · 零依赖 · 单文件 · 可自举 AI Agent 框架</div>
@@ -154,8 +154,8 @@
       <h2>最新动态</h2>
       <div class="grid cols-2">
         <div class="card">
-          <h3>v1.0.6 · WebUI 体验大修（命令补全/资产面板）· repo_map 符号级地图 · a2a 中转与空闲显示</h3>
-          <p>WebUI 输入框输入 <code>/</code> 出命令候选与 Tab 补全；新增「🧩 技能/插件/A2A」资产面板（技能启停、插件启停/重载、A2A 名片与模式切换、技能市场搜索安装）；<code>ask_user_question</code> 支持选项外自由作答；会话重命名入口；一批稳定性修复（WS 自死锁、IME 回车误发、运行中禁删、Agent 池 LRU 上限、git status 硬超时、内存只涨不落）。<code>repo_map</code> 升级符号级地图（query 相关度打分 + token 预算 + 符号缓存），<code>/repomap</code> 命令 + 仓库地图摘要自动注入。a2a 新增自动中转 relay 与空闲时用 <code>ui_say</code> 直接展示伙伴消息（<code>idle_show</code>）；内置资产释放改为只看版本号（@version）。同时修 timeout 上限跟随工具自身参数、MCP 错误原样带出与自动重连、session_search 转义与排序、compact 图片 token 估算。详见 <a href="docs/changelog.md">docs/changelog.md</a>。</p>
+          <h3>v1.0.7 · 内嵌 TinyCC 工具链 · 上下文窗口来源可见 · 纠正(steer)显示修复 · 网关工具调用摘要可配</h3>
+          <p>轻量版（base）内嵌 TinyCC 工具链（<code>tcc</code> 0.9.27，四平台归档共约 800KB，bash 首次使用自动释放进 PATH），没有 Zig 也能现场编 C；技能按名定位支持分类目录（skill 工具 / skill_manage / 后台复盘跨分类查找）；新增 <code>docs/zhihu-repomap.md</code> 专题文章。WebUI 状态栏「上下文%」悬停可见窗口与来源（模型专属/供应商覆盖/全局/默认），保存设置时若供应商窗口与全局 <code>context_window</code> 打架会 toast 告警（曾导致 1M 窗口被 128000 压住、11 万就压缩）。纠正（steer）修复：WebUI 插话后 AI 的响应另起一行及时显示；网关 steer 的短文本不再丢、纠正文本落盘。网关新增工具调用摘要（<code>session.tool_notice</code> 默认开，<code>/toolnotice on|off</code>）。详见 <a href="docs/changelog.md">docs/changelog.md</a>。</p>
         </div>
         <div class="card">
           <h3>更早的版本</h3>
@@ -168,7 +168,7 @@
       <h2>快速开始</h2>
       <div class="code">
 <span class="cm"># 从 GitHub Release 下载 xz 预编译包（选对应平台）</span>
-curl -LO https://github.com/icefairy/mizar_agent/releases/download/v1.0.6/mizar-linux-amd64-upx.xz
+curl -LO https://github.com/icefairy/mizar_agent/releases/download/v1.0.7/mizar-linux-amd64-upx.xz
 xz -d mizar-linux-amd64-upx.xz
 chmod +x mizar-linux-amd64-upx
 ./mizar-linux-amd64-upx
