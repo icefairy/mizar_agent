@@ -1,8 +1,8 @@
 ---
 version: 1.5.0
 name: a2a
-description: 用 A2A 局域网 P2P 通道与其他 mizar 节点 / 伙伴（peer，如 dev/jragent/jtt/novel）收发消息——提到 a2a、伙伴、peer 都能匹配；优先用 a2a_* 工具（a2a_send / a2a_inbox / a2a_read / a2a_peers / a2a_discover / a2a_status），而不是临时拼 UDP 包或手敲 /a2a 斜杠命令。
-triggers: [a2a, 局域网消息, 给 dev 发消息, 给 jragent 发消息, 节点, peer, 伙伴, 收到消息, 收件箱, 协作消息]
+description: 用 A2A 局域网 P2P 通道与其他 mizar 节点 / 伙伴（peer，如 dev/jragent/jtt/novel）收发消息、配对信任（Ed25519 公钥确认 /a2a trust）、黑名单与去重——提到 a2a、伙伴、peer 都能匹配；优先用 a2a_* 工具（a2a_send / a2a_inbox / a2a_read / a2a_peers / a2a_discover / a2a_status），而不是临时拼 UDP 包或手敲 /a2a 斜杠命令。
+triggers: [a2a, 局域网消息, 给 dev 发消息, 给 jragent 发消息, 节点, peer, 伙伴, 收到消息, 收件箱, 协作消息, 配对, 信任, trust, 公钥, 黑名单, 待确认]
 ---
 
 # A2A 局域网 P2P 协作（收发消息）

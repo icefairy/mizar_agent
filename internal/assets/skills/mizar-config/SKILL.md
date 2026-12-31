@@ -1,7 +1,7 @@
 ---
-version: 1.0.0
+version: 1.1.0
 name: mizar-config
-description: Use when 要查看/修改 Mizar 自身的配置（~/.mizar/ 下的 config.json、gateway.json、mcp.json、hooks、任务书、提示词），或用户提到「配置 mizar」「接飞书网关」「改设置项」「从别的工具迁移配置过来」时——Mizar 自身配置字段表、命令行开关、斜杠命令、环境变量与配方。
+description: Use when 要查看/修改 Mizar 自身的配置（~/.mizar/ 下的 config.json、gateway.json、mcp.json、a2a.json、hooks、任务书、提示词），或用户提到「配置 mizar」「接飞书网关」「改设置项」「a2a 配对/信任」「从别的工具迁移配置过来」时——Mizar 自身配置字段表、命令行开关、斜杠命令、环境变量与配方。
 ---
 
 # Mizar 自身配置（不看源码也能配）
@@ -48,6 +48,7 @@ cat ~/.mizar/mcp.json        # MCP server
 | `gateway-sessions.json` | 网关会话索引（IM 会话 id ↔ 本机会话 id） |
 | `webui.json` | WebUI 的会话与设置（-serve 模式） |
 | `project_trust.json` | 受信任项目白名单（项目级 prompts/AGENTS.md 只在受信任时加载） |
+| `a2a.json` | A2A 局域网协作的状态（名字/端口/密钥/信任/黑名单/inbox）；**profile 隔离时在 `profiles/<名>/a2a.json`**（见 §10） |
 
 ---
 
@@ -454,3 +455,80 @@ hook_on("LLMRequest", (ctxJSON: string): string => {
 | `/policy path` | 打印策略目录 |
 
 闭环：改 TS → `/policy eval` 回放（命中率跌幅 ≤1%、volatile 无剧烈抖动）→ `/policy promote` 达标生效 → 异常 `/policy rollback`。遥测落盘 `~/.mizar/logs/policy-telemetry.jsonl`，策略状态持久化到 `~/.mizar/policies/state.json`。
+
+---
+
+## 10. A2A（局域网 P2P 伙伴通道）配置与配对
+
+内置插件 `extensions/a2a.ts`（**默认禁用**，需 `/plugins enable a2a` 或首次写入时启用）：
+UDP 7801（组播 `239.255.42.99` + 广播 + 静态 peers 单播）上做无中心 P2P，按 `name` 收发消息。
+
+### 配置文件：`a2a.json`（每个 profile 一份）
+
+| 字段 | 说明 |
+|---|---|
+| `name` | 本机在集群里的名字（**默认 = profile 名**：default/dev/jragent/jtt/novel） |
+| `role` | 角色说明（dev / jragent …，只作文档用） |
+| `port` / `group` | 默认 `7801` / `239.255.42.99`。**同机多 profile 必须改不同 port**，否则单播回包打不准 |
+| `priv` / `pub` | Ed25519 身份密钥（**首次启动自动生成**）。`priv` 只留本机、**绝不外传**；`pub` 随名片广播 |
+| `trusted` | 已人工确认的伙伴公钥 `{名字: {pub, since, ip, mac, last}}` |
+| `pending_trust` | 待确认的首次配对 `{名字: {pub, first, last, count, ip, mac, keychange}}`（上限 30） |
+| `blocklist` | 黑名单条目（名字 / instance id / ip / mac，任命中即丢弃整包） |
+| `mode` | `manual`（默认，只进 inbox 提示）／`auto`（收到就喂 AI） |
+| `auto_from` | `mode=auto` 的白名单（只有名单内的 `from` 才自动喂 AI；空 = 不限） |
+| `input_mode` | auto 的投递方式：`steer`（插话，默认）／`queue`（排队） |
+| `idle_show` | manual + 空闲时用 `ui_say` 直接显示消息全文（默认 on） |
+| `peers` | 静态对端地址（跨网段必需，组播出不去），如 `10.1.11.194:7801` |
+| `relay` / `relay_maxhops` | 是否当跳板转发别人的包（默认 on，2 跳） |
+| `secret` | **老式共享密钥**，只在对方是「无 pub 的老节点」时降级用；建议全集群升级后 `/a2a secret off` |
+| `inbox` | 收到的消息（最多 200 条，含 `read` / `unverified` / `trust` / `fromIP`） |
+
+### 首次配对流程（**这一步不做，消息只会降级、永不自动执行**）
+
+1. **两边都配好**：各机 `a2a.json` 有 `name` + 已启用插件（首次启动会自动生成 `priv`/`pub`）。
+2. **互发一包**：任一方 `/a2a discover`（或正常发一条 `a2a_send`）→ 对端收到后
+   在 `pending_trust` 里记下「名字 + 公钥 + 来源 IP」，并推一条「🆕 A2A 首次配对待确认」。
+3. **人工确认**：在对端执行 `/a2a trust`（看清单：本机公钥 / 已信任 / 待确认）
+   → 核对名字与公钥（可让对方 `/a2a status` 报自己的公钥）→ `/a2a trust accept <名字>`
+   （批量：`/a2a trust accept all`）。
+4. **双向都要确认**：A 信任 B ≠ B 信任 A，两边各自做一次。
+5. 之后 `mode=auto` 才会真正自动投喂 AI；未确认前**一定**只降级到 inbox。
+
+> ⚠ 为什么不自动信任（纯 TOFU）：公钥随名片广播，谁都能自称「dev」并带上自己的公钥 ——
+> 自动信任就是「先到先得」，冒名者抢先发一包就把名字占了。所以确认动作必须由人来做。
+
+### 常用命令
+
+`/a2a`（状态）｜`/a2a peers`（带 `✔已信任` / `⏳待确认` 标记）｜`/a2a trust [accept <名字|all>|remove <名字>|show <名字>|reset yes]`｜
+`/a2a inbox [all]`｜`/a2a read <序号|id>`｜`/a2a accept <序号|id>`（把 inbox 那条当用户输入交给 AI）｜
+`/a2a block add|del|clear <条目>`｜`/a2a mode manual|auto`｜`/a2a input steer|queue`｜
+`/a2a autofrom <名字...|all>`｜`/a2a secret <值|off>`｜`/a2a discover`｜`/a2a peer add <ip:port>`｜
+`/a2a idleshow on|off`｜`/a2a heartbeat <秒|off>`｜`/a2a relay on|off`｜`/a2a clear`。
+
+### 改完什么时候生效
+
+| 改动 | 生效方式 |
+|---|---|
+| `a2a.json` 里的 name/port/mode/trusted/blocklist… | **重启 mizar**（插件启动时读一次，之后走内存缓存） |
+| `extensions/a2a.ts` | 热重载（写入即生效；用 bash 改则调 `reload_plugins`） |
+| `mode` / `autofrom` / `trust` / `block` | 聊天里 `/a2a …` 立刻生效（并落盘） |
+
+### 同机多 profile 的两个坑
+
+1. **端口必须分开**（default 7801 / dev 7802 / jragent 7803 / jtt 7804 / novel 7805）：
+   多个进程都绑 7801 时，单播回包只会打到其中一个 socket（组播因 SO_REUSEADDR 会复制给全部，
+   所以症状是「半通」——有人收到有人没收到）。
+2. **同 profile 多进程共用一份 `a2a.json`**：`-serve` 与 `-gateway` 都用 default 身份时，
+   两个进程各自持有同一对密钥、互相会看到「自己的包」。插件已显式忽略「同名 + 同公钥」的包，
+   但**并发写同一个 a2a.json 仍有风险** —— 生产上建议同 profile 只让一个进程开 a2a
+   （或给 `-serve` 用单独的 profile）。
+
+### 安全要点（别踩）
+
+- `mode=auto` = 收到消息直接喂 AI 输入；**必须配合 `trusted`（公钥确认）+ `auto_from` 白名单**。
+  单独开 auto 等于「谁都能驱动你的 Agent」。
+- `permission_mode=auto`（出厂默认）下 AI 能直接执行命令 —— auto 模式的入口务必只留给内网可信伙伴。
+- 未确认身份的消息一律降级（进 inbox 标 `[待确认配对]`/`[老节点]`/`[签名无效]`），**不投 AI**；
+  要人工 `/a2a accept <序号>` 才会交给 AI。
+- 通知与写入都限速（同 key 10 分钟 1 条通知、60s 6 条全局、收包每秒 300 包上限、pending 30 条、
+  peers 200 条）—— UDP 是无认证入站面，不限速就能被用来刷屏/打满磁盘。
