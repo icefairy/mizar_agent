@@ -1,4 +1,4 @@
-// @version 1.5.0
+// @version 1.6.0
 /**
  * A2A —— 局域网 P2P 智能体协作（自发现 + 消息 + 状态栏）
  *
@@ -16,6 +16,12 @@
  * 防环三件套：hops 上限（默认 2）+ 同一 id 只转发一次 + 不回传给来包地址。
  * 于是两侧节点互相看见时，对方的 addr 记的就是中转机地址 = 经由它的路由。
  * 关掉：/a2a relay off（纯端到端，不当别人的跳板）。
+ *
+ * 鉴权与降级（v1.6.0）：a2a.json 配了 secret 就必须验签（hello/beat/msg 都带
+ * sig=sha256(secret|t|id|from|to|body|ts)）。**验签不过的 msg 不丢弃，而是降级**：
+ * 进 inbox 并标 unverified，**永不自动投喂 AI**（要人 /a2a accept）；hello/beat
+ * 直接丢（不进 peer 表）；未验签的包也不转发。黑名单（blocklist）按
+ * 名字 / instance id / ip / mac 任一命中 → 整包丢弃（连 inbox 都不进）。
  *
  * 安全约定（manual 模式，默认）：**收到消息只进 inbox + 状态栏计数 + 主动提示
  * 用户（notify_user），绝不自动注入模型上下文**。用户必须主动 /a2a read <序号>
@@ -78,6 +84,11 @@ interface Msg {
   body: string;
   ts: number;
   read: boolean;
+  // unverified 该条来自「未通过验签」的包：只展示、**永不自动投喂 AI**
+  // （降级成手动：要 /a2a read 看、/a2a accept 才交给 AI）。
+  unverified?: boolean;
+  // fromIP 包的来源 IP（黑名单按 ip/mac 匹配要用）。
+  fromIP?: string;
 }
 
 interface A2AState {
@@ -93,6 +104,8 @@ interface A2AState {
   idle_show?: boolean; // manual 模式下「空闲时把消息全文直接显示给用户」（默认 true）
   peers: string[]; // 静态 peer 地址（"ip:port"）——跨网段时组播广播到不了，靠它单播捎带
   relay?: boolean; // 是否当跳板转发别人的包（默认 true；false = 纯端到端）
+  // blocklist 黑名单条目：名字 / ip / mac / instance-id 任一命中即屏蔽（连 inbox 都不进）
+  blocklist?: string[];
   relay_maxhops?: number; // 中转跳数上限（默认 2，范围 1~6）
   projects: Project[];
   current: string;
@@ -147,6 +160,8 @@ function loadState(): A2AState {
       .filter(function (x: string) { return x.length > 0; }),
     relay: o.relay === false || String(o.relay || "").toLowerCase() === "off" ? false : true,
     relay_maxhops: Number(o.relay_maxhops) > 0 ? Math.min(6, Math.floor(Number(o.relay_maxhops))) : 2,
+    blocklist: (Array.isArray(o.blocklist) ? o.blocklist : []).map(function (x: any) { return String(x || "").trim(); })
+      .filter(function (x: string) { return x.length > 0; }),
     projects: Array.isArray(o.projects) ? o.projects : [],
     current: String(o.current || ""),
     inbox: Array.isArray(o.inbox) ? o.inbox : [],
@@ -265,6 +280,100 @@ function verifyPacket(p: any): boolean {
   const sig = String(p.sig || "");
   if (!sig) return false;
   return sig === signPacket(p);
+}
+
+// ── 黑名单（名字 / id / ip / mac 任意命中即屏蔽）──────
+//
+// 目的：挡住垃圾信息（扫段脚本、同事机器上误开的节点、被冒名的包）。
+// 匹配规则（条目里含 ':' 且段数=6 或以 '-' 分隔 12 位 → 当 MAC；含 '.' → 当 IP；
+// 其它 → 当「名字或 instance id」）。支持末尾 '*' 前缀通配（如 192.168.1.*）。
+// ip→mac 用本机 ARP 表（ip neigh / arp -n）现查现用，查不到就只有 ip 能匹配。
+
+const macCache: Record<string, string> = {};
+
+function ipOf(addr: string): string {
+  const v = String(addr || "");
+  const i = v.lastIndexOf(":");
+  return i > 0 ? v.slice(0, i) : v;
+}
+
+// macOfIP 查本机 ARP 表里该 ip 的 mac（查不到返回 ""，结果缓存 60s 粒度）。
+function macOfIP(ip: string): string {
+  if (!ip) return "";
+  const hit = macCache[ip];
+  if (hit !== undefined) return hit;
+  let mac = "";
+  try {
+    if (typeof shell_exec === "function") {
+      let out = "";
+      try { out = String(shell_exec("ip neigh show " + ip) || ""); } catch (e) { out = ""; }
+      let m = out.match(/lladdr\s+([0-9a-fA-F:]{17})/);
+      if (!m) {
+        try { out = String(shell_exec("arp -a " + ip) || ""); } catch (e2) { out = ""; }
+        m = out.match(/([0-9a-fA-F]{2}(?:[:-][0-9a-fA-F]{2}){5})/);
+      }
+      if (m) mac = m[1].toLowerCase().replace(/-/g, ":");
+    }
+  } catch (e) { mac = ""; }
+  macCache[ip] = mac;
+  return mac;
+}
+
+// entryIsMAC 条目是否像 MAC；entryIsIP 是否像 IP（含通配）。
+function looksLikeMAC(v: string): boolean {
+  const x = v.trim().toLowerCase();
+  // 完整 6 段 MAC，或带通配的前缀写法（aa:bb:cc:* / aa:bb*）
+  if (/^([0-9a-f]{2}[:-]){5}[0-9a-f]{2}$/.test(x)) return true;
+  return /^([0-9a-f]{2}[:-])*[0-9a-f]{0,2}\*$/.test(x) && x.indexOf(":") >= 0;
+}
+function looksLikeIP(v: string): boolean {
+  const x = v.trim();
+  return /^[0-9]{1,3}(\.[0-9]{1,3}){3}(\*)?$/.test(x) || /^[0-9.]+\*$/.test(x);
+}
+
+// matchWild 条目支持末尾 '*' 前缀匹配。
+function matchWild(entry: string, val: string): boolean {
+  const e = entry.trim().toLowerCase();
+  const v = String(val || "").trim().toLowerCase();
+  if (!e || !v) return false;
+  if (e.slice(-1) === "*") return v.indexOf(e.slice(0, -1)) === 0;
+  return e === v;
+}
+
+// blockedBy 黑名单命中判定：名字 / instance id / ip / mac 任一命中就 true。
+// 返回命中的条目（空串 = 没命中），便于日志说明。
+function blockedBy(p: any, fromIP: string): string {
+  const bl = loadState().blocklist || [];
+  if (bl.length === 0) return "";
+  const from = String(p.from || p.name || "");
+  const inst = String(p.instance || "");
+  let mac = "";
+  for (let i = 0; i < bl.length; i++) {
+    const e = String(bl[i] || "").trim();
+    if (!e) continue;
+    if (looksLikeMAC(e)) {
+      if (!mac) mac = macOfIP(fromIP);
+      if (mac && matchWild(e, mac)) return e;
+      // 条目里带通配的 MAC（如 1c:67:*）也按 MAC 处理
+      continue;
+    }
+    if (looksLikeIP(e)) {
+      if (fromIP && matchWild(e, fromIP)) return e;
+      continue;
+    }
+    if (matchWild(e, from) || matchWild(e, inst)) return e;
+  }
+  return "";
+}
+
+let blockLogged = 0;
+
+function logBlocked(entry: string, from: string, fromIP: string): void {
+  blockLogged++;
+  if (blockLogged > 3) return; // 只记前 3 条，免得被刷屏
+  try {
+    log("a2a: 黑名单命中「" + entry + "」→ 丢弃 from=" + (from || "?") + (fromIP ? " ip=" + fromIP : ""));
+  } catch (e) { /* ignore */ }
 }
 
 let badSigLogged = 0;
@@ -589,7 +698,7 @@ function autoPrompt(m: Msg): string {
     "你是 " + s.name + (s.role ? "（" + s.role + "）" : "") + "）";
 }
 
-function handleMsg(p: any): void {
+function handleMsg(p: any, unverified?: boolean, fromIP?: string): void {
   const id = String(p.id || "");
   if (!id) return;
   if (seenId(id)) return;
@@ -606,13 +715,16 @@ function handleMsg(p: any): void {
     ts: Number(p.ts) || time_unix(),
     read: false,
   };
+  if (unverified) m.unverified = true;
+  if (fromIP) m.fromIP = fromIP;
   s.inbox.push(m);
   while (s.inbox.length > MAX_INBOX) s.inbox.shift();
   // mode=auto（可信环境集群）：不等用户 /a2a read，直接把这条消息喂进 AI 输入。
   // 注入成功就把该条标成已读（已经被处理了，不该再挂在未读计数里）。
   // 白名单 auto_from 非空时只对它列出的伙伴自动投喂（其余仍按 manual 待遇，等 /a2a accept）。
   let autoFed = false;
-  if (s.mode === "auto" && autoAllowed(m.from)) {
+  // 未通过验签的包降级为「只进 inbox」：绝不 auto 投喂（要人 /a2a accept 才交给 AI）。
+  if (s.mode === "auto" && !m.unverified && autoAllowed(m.from)) {
     autoFed = hostAIInput(autoPrompt(m), s.input_mode || "steer");
     if (autoFed) m.read = true;
   }
@@ -629,7 +741,13 @@ function handleMsg(p: any): void {
   }
   try {
     const brief = m.body.length > 40 ? m.body.slice(0, 40) + "…" : m.body;
-    if (shownIdle) {
+    if (m.unverified) {
+      // 未通过验签：降级提示（明确告知不可信，要人确认才交给 AI）
+      notify_user("⚠ A2A 消息 #" + s.inbox.length + " 来自 " + m.from +
+        (m.fromIP ? "（" + m.fromIP + "）" : "") +
+        " 未通过验签，已降级为「仅供参考」：" + brief.replace(/\n/g, " ") +
+        "  → /a2a read " + s.inbox.length + " 看全文，/a2a accept " + s.inbox.length + " 才交给 AI");
+    } else if (shownIdle) {
       // 已在对话区显示全文，toast 再补一条轻提示即可（用户可能正看着别处）
       notify_user("📨 A2A 消息 #" + s.inbox.length + " 来自 " + m.from + "（已显示在对话中）");
     } else if (autoFed) {
@@ -651,7 +769,7 @@ function handleMsg(p: any): void {
   } catch (e) { /* notify_user 不可用时静默 */ }
   try {
     log("a2a: 收到消息 " + id.slice(0, 8) + " 来自 " + m.from + " → " + to +
-      (autoFed ? "（自动交给 AI）" : ""));
+      (m.unverified ? "（未通过验签·已降级）" : "") + (autoFed ? "（自动交给 AI）" : ""));
   } catch (e) { /* ignore */ }
 }
 
@@ -661,9 +779,24 @@ function onPacket(data: string, fromAddr: string): void {
   if (!p || typeof p !== "object") return;
   if (p.instance === myInstance) return; // 自己发的包（组播环回）
   const t = String(p.t || "");
+  const fromIP = ipOf(fromAddr);
+  // 黑名单：名字 / instance id / ip / mac 任一命中 → 整包丢弃（连 inbox 都不进）
+  const blocked = blockedBy(p, fromIP);
+  if (blocked) {
+    logBlocked(blocked, String(p.from || p.name || ""), fromIP);
+    return;
+  }
   if (!verifyPacket(p)) {
+    // 验签不过 → **降级**（不再整包丢弃）：msg 仍进 inbox 但标 unverified，
+    // 永不自动投喂 AI（要人 /a2a accept）；hello/beat 直接丢（不进 peer 表，免得被冒名）；
+    // 也不转发（未验签的内容不该经我们扩散）。
     rejectBadSig(t, String(p.from || p.name || ""));
-    return; // 验签不过：整包丢弃（不更新 peer 表、不进 inbox、不转发）
+    if (t === "msg") {
+      const to = String(p.to || "");
+      const s = loadState();
+      if (toMatches(to, s)) handleMsg(p, true, fromIP);
+    }
+    return;
   }
   if (t === "hello") { handleHello(p, fromAddr); relayHelloBeat(p, fromAddr); return; }
   if (t === "beat") { handleBeat(p, fromAddr); relayHelloBeat(p, fromAddr); return; }
@@ -780,6 +913,7 @@ function cmdHelp(): string {
     "  /a2a accept <序号|id>         把那条消息直接交给 AI 执行（免复制粘贴；等价于当用户输入发出去）",
     "  /a2a secret [值|off]          报文签名密钥（设置后收发都验签，验不过的包直接丢弃）",
     "  /a2a autofrom <名字...|all>   auto 模式白名单（只有这些伙伴的消息才自动喂 AI）",
+    "  /a2a block [add|del|clear] <名字|ip|mac>   黑名单（任一命中即丢弃，不进 inbox）",
     "  /a2a send <to> <text>         发消息",
     "      to: <名字> | * (所有人) | #<项目id> | @ (当前项目)",
     "  /a2a project                  列出项目",
@@ -836,6 +970,9 @@ function cmdStatus(s: A2AState): string {
   lines.push("  签名: " + (s.secret ? "已设置（" + s.secret.length + " 字符，收发都验签）"
     : "未设置 ⚠ 不验签（任何人发的包都收）— /a2a secret <值> 设置") +
     "   （/a2a secret）");
+  const blNow = s.blocklist || [];
+  lines.push("  黑名单: " + (blNow.length ? blNow.join("  ") : "（空）") +
+    "   （/a2a block add <名字|ip|mac>）");
   const afNow = s.auto_from || [];
   lines.push("  auto 白名单: " + (afNow.length ? afNow.join(", ") : "（空 = 不限制，只靠签名）") +
     "   （/a2a autofrom <名字...>｜all）");
@@ -881,7 +1018,7 @@ function cmdInbox(s: A2AState, rest: string): string {
     shown++;
     const body = m.body.length > 60 ? m.body.slice(0, 60) + "…" : m.body;
     rows.push("  " + (i + 1) + ". " + m.id.slice(0, 8) + "  " + m.from + " → " + m.to +
-      (m.read ? "  [已读]" : "  [未读]") +
+      (m.read ? "  [已读]" : "  [未读]") + (m.unverified ? "  [未验签]" : "") +
       "  " + ago(m.ts) + "\n      " + body.replace(/\n/g, " "));
   }
   lines.push("inbox: " + unreadCount() + " 未读 / " + s.inbox.length + " 条" +
@@ -925,6 +1062,8 @@ function cmdRead(s: A2AState, rest: string): string {
   lines.push("  来自: " + hit.from + (hit.fromRole ? " (" + hit.fromRole + ")" : ""));
   lines.push("  发送: " + hit.to + (hit.project ? "  项目 " + hit.project : ""));
   lines.push("  时间: " + ago(hit.ts));
+  if (hit.unverified) lines.push("  ⚠ 未通过验签（来源不可信 / 对方没配同一个 secret）：仅供参考，不要直接听它的");
+  if (hit.fromIP) lines.push("  来源IP: " + hit.fromIP);
   lines.push("");
   lines.push(hit.body);
   lines.push("");
@@ -1265,6 +1404,69 @@ function cmdIdleShow(s: A2AState, rest: string): string {
 
 // cmdSecret 设置/清除共享密钥（报文签名 + 验签）。
 // 不打印明文：只报「已设置（长度 N）」；查看请去 a2a.json 或 /a2a secret 看状态。
+// cmdBlock 黑名单管理：名字 / ip / mac / instance id 任一命中即屏蔽（连 inbox 都不进）。
+function cmdBlock(s: A2AState, rest: string): string {
+  const f = rest.split(/\s+/).filter((x: string) => x.length > 0);
+  const bl = s.blocklist || [];
+  if (f.length === 0) {
+    const lines: string[] = [];
+    lines.push("黑名单（" + bl.length + " 条）：" + (bl.length ? bl.join("  ") : "（空）"));
+    lines.push("  匹配规则：名字 | instance id | ip（192.168.1.9 / 192.168.1.*）| mac（aa:bb:cc:dd:ee:ff）");
+    lines.push("  任一命中 → 整包丢弃（不进 inbox、不更新 peer 表、不转发）");
+    lines.push("  用法: /a2a block add <条目>   /a2a block del <条目>   /a2a block clear");
+    lines.push("  例子: /a2a block add spammer  ｜ /a2a block add 192.168.1.99 ｜ /a2a block add 1c:67:4a:*");
+    return lines.join("\n");
+  }
+  const sub = f[0].toLowerCase();
+  if (sub === "clear" || sub === "all") {
+    const n = bl.length;
+    s.blocklist = [];
+    saveState();
+    return "✅ 已清空黑名单（" + n + " 条）";
+  }
+  if (sub === "add") {
+    const items = f.slice(1);
+    if (items.length === 0) return "用法: /a2a block add <名字|ip|mac|id> [更多...]";
+    const added: string[] = [];
+    for (let i = 0; i < items.length; i++) {
+      const v = items[i].trim();
+      if (!v) continue;
+      if (bl.indexOf(v) >= 0) continue;
+      bl.push(v);
+      added.push(v);
+    }
+    if (added.length === 0) return "这些条目已在黑名单里";
+    s.blocklist = bl;
+    saveState();
+    return "✅ 已加入黑名单: " + added.join(", ") +
+      "\n（之后来自它们的包一律丢弃；匹配名字 / instance id / ip / mac 任一命中）";
+  }
+  if (sub === "del" || sub === "rm" || sub === "remove") {
+    const items = f.slice(1);
+    if (items.length === 0) return "用法: /a2a block del <条目>";
+    const removed: string[] = [];
+    for (let i = 0; i < items.length; i++) {
+      const idx = bl.indexOf(items[i]);
+      if (idx >= 0) {
+        bl.splice(idx, 1);
+        removed.push(items[i]);
+      }
+    }
+    if (removed.length === 0) return "黑名单里没有这些条目";
+    s.blocklist = bl;
+    saveState();
+    return "✅ 已从黑名单移除: " + removed.join(", ");
+  }
+  // 兼容简写：/a2a block <条目> 视为 add
+  if (bl.indexOf(f[0]) < 0) {
+    bl.push(f[0]);
+    s.blocklist = bl;
+    saveState();
+    return "✅ 已加入黑名单: " + f[0];
+  }
+  return "已在黑名单里: " + f[0];
+}
+
 // cmdAutoFrom auto 模式白名单：只有这些伙伴的消息才自动喂 AI，其余按 manual 待遇。
 // 空 = 不限制（只靠签名）。防的是「同一集群里某台节点被别人冒用/误发」。
 function cmdAutoFrom(s: A2AState, rest: string): string {
@@ -1337,7 +1539,7 @@ function cmdClear(s: A2AState): string {
  * a2a 局域网 P2P 协作（自发现 + 消息 + 状态栏）：与伙伴 peer 收发消息。用户主动查看，不自动注入模型上下文。
  * 用法: /a2a ｜ /a2a help 查看全部子命令
  * @timeout 30s
- * @complete peers discover heartbeat relay inbox read accept send project peer name role mode input idleshow clear help
+ * @complete peers discover heartbeat relay inbox read accept send project peer name role mode input idleshow secret autofrom block clear help
  * @complete project: add use del
  * @complete peer: add del
  * @complete heartbeat: off
@@ -1345,6 +1547,7 @@ function cmdClear(s: A2AState): string {
  * @complete mode: manual auto
  * @complete secret: off
  * @complete autofrom: all
+ * @complete block: add del clear
  * @complete input: steer queue
  * @complete idleshow: on off
  */
@@ -1374,6 +1577,7 @@ export function command_a2a(args: string): string {
   if (sub === "mode") return cmdMode(s, rest);
   if (sub === "input") return cmdInput(s, rest);
   if (sub === "idleshow" || sub === "idle_show") return cmdIdleShow(s, rest);
+  if (sub === "block" || sub === "黑名单") return cmdBlock(s, rest);
   if (sub === "secret" || sub === "密钥") return cmdSecret(s, rest);
   if (sub === "autofrom" || sub === "auto_from" || sub === "whitelist") return cmdAutoFrom(s, rest);
   if (sub === "clear") return cmdClear(s);
