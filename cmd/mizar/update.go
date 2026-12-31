@@ -6,8 +6,10 @@ package main
 //   - 版本源两个：GitHub Releases（海外）与 Gitee Releases（国内，快）。两者都查，取最高版本。
 //     任一失败不影响另一个；都失败就静默（启动检查不打扰用户）。
 //   - 下载优先走 Gitee（国内直连快），失败回退 GitHub。
-//   - 资产命名：base 版带 -upx 后缀（UPX 压过，~24MB），full 版带 -full 后缀（内嵌 Zig）。
+//   - 资产命名：base 版带 -upx 后缀（UPX 压过，~28MB），full 版带 -full 后缀（内嵌 Zig）。
 //     默认取 -upx；`/update full` 取 full 版。
+//   - 发布资产已**不再 xz**（裸二进制直传），但老 release 上还是 .xz：下载时先找裸名，
+//     找不到再回退 `<名>.xz` 并解压（兼容新旧两种 release）。
 //   - 替换前先跑一次 `<新二进制> -version` 自检，确认不是坏包/错架构。
 //   - Windows 上无法覆盖正在运行的 exe：写到 `<exe>.new` 并提示手动替换。
 
@@ -139,8 +141,9 @@ func latestVersion(timeout time.Duration, ua string) (releaseInfo, error) {
 	return best, nil
 }
 
-// updateAssetName 按当前平台拼资产文件名。
+// updateAssetName 按当前平台拼资产基名（不含 .xz）。
 // full=true 取内嵌 Zig 的 full 版（-full 后缀）；否则取 UPX 压过的 base 版（-upx 后缀）。
+// 新版 release 直传裸二进制；老 release 上同名带 .xz，由 pickUpdateAsset 回退匹配。
 func updateAssetName(goos, goarch, buildTag string, full bool) string {
 	var base string
 	switch {
@@ -154,9 +157,23 @@ func updateAssetName(goos, goarch, buildTag string, full bool) string {
 		base = "mizar-linux-amd64"
 	}
 	if full {
-		return base + "-full.xz"
+		return base + "-full"
 	}
-	return base + "-upx.xz"
+	return base + "-upx"
+}
+
+// pickUpdateAsset 在资产列表里找可下载项：先找裸名（新 release），
+// 找不到再回退 `<名>.xz`（老 release，下载后要解压）。
+// 返回资产名、直链、以及是否为 xz 压缩包。
+func pickUpdateAsset(assets []releaseAsset, baseName string) (name, url string, compressed, ok bool) {
+	if u, found := pickAsset(assets, baseName); found {
+		return baseName, u, false, true
+	}
+	xzName := baseName + ".xz"
+	if u, found := pickAsset(assets, xzName); found {
+		return xzName, u, true, true
+	}
+	return "", "", false, false
 }
 
 // pickAsset 在 release 资产列表里按名字找下载链接。
@@ -299,21 +316,22 @@ func runUpdate(full bool, ua string) (string, error) {
 		return fmt.Sprintf("✓ 已是最新版本 %s", version), nil
 	}
 
-	name := updateAssetName(runtime.GOOS, runtime.GOARCH, buildTag, full)
+	baseName := updateAssetName(runtime.GOOS, runtime.GOARCH, buildTag, full)
 	var sb strings.Builder
-	fmt.Fprintf(&sb, "🔔 发现新版本 %s（当前 %s），开始下载 %s …\n", info.Tag, version, name)
+	fmt.Fprintf(&sb, "🔔 发现新版本 %s（当前 %s），开始下载 %s …\n", info.Tag, version, baseName)
 
 	tmpDir, err := os.MkdirTemp("", "mizar-update-")
 	if err != nil {
 		return "", err
 	}
 	defer os.RemoveAll(tmpDir)
-	archive := filepath.Join(tmpDir, name)
+	archive := filepath.Join(tmpDir, baseName+".xz")
 	newBin := filepath.Join(tmpDir, "mizar.new")
 
 	// 下载：优先 Gitee（国内直连快），失败回退 GitHub。
+	// 裸二进制（新 release）直接落到 newBin；老 release 的 .xz 先落 archive 再解压。
 	var dlErr error
-	downloaded := false
+	unpacked := false
 	for _, cand := range []struct {
 		src    string
 		assets []releaseAsset
@@ -321,27 +339,32 @@ func runUpdate(full bool, ua string) (string, error) {
 		{"gitee", ge.Assets},
 		{"github", gh.Assets},
 	} {
-		url, ok := pickAsset(cand.assets, name)
+		name, url, compressed, ok := pickUpdateAsset(cand.assets, baseName)
 		if !ok {
 			continue
 		}
-		if err := downloadToFile(url, archive, 10*time.Minute, ua); err != nil {
+		dst := newBin
+		if compressed {
+			dst = archive
+		}
+		if err := downloadToFile(url, dst, 10*time.Minute, ua); err != nil {
 			dlErr = fmt.Errorf("%s: %w", cand.src, err)
 			continue
 		}
-		downloaded = true
-		fmt.Fprintf(&sb, "  下载完成（%s 源）\n", cand.src)
+		fmt.Fprintf(&sb, "  下载完成（%s 源，%s）\n", cand.src, name)
+		if compressed {
+			if err := decompressXZ(archive, newBin); err != nil {
+				return sb.String() + fmt.Sprintf("✗ 解压失败: %v", err), nil
+			}
+		}
+		unpacked = true
 		break
 	}
-	if !downloaded {
+	if !unpacked {
 		if dlErr == nil {
-			dlErr = fmt.Errorf("两个源都没找到资产 %s", name)
+			dlErr = fmt.Errorf("两个源都没找到资产 %s", baseName)
 		}
 		return sb.String() + fmt.Sprintf("✗ 下载失败: %v", dlErr), nil
-	}
-
-	if err := decompressXZ(archive, newBin); err != nil {
-		return sb.String() + fmt.Sprintf("✗ 解压失败: %v", err), nil
 	}
 	if err := os.Chmod(newBin, 0o755); err != nil {
 		return sb.String() + fmt.Sprintf("✗ 设置权限失败: %v", err), nil

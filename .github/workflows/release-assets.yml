@@ -1,24 +1,23 @@
 name: release-assets
 
-# 在 GitHub Actions 上构建产物、xz 压缩后上传到指定 release。
+# 在 GitHub Actions 上构建产物并上传到指定 release（**不做 xz 压缩**，
+# base 版已 UPX 压过 ~28MB，xz 再压收益有限还多一道解压步骤）。
 #
 # 每次 release 同时出**两种口径**的资产（本地 make release 默认 ZIG=0，
 # 需要哪种就下哪种）：
-#   base 版 —— 不带 Zig、**UPX 压缩过**，文件名带 -upx 后缀：mizar-linux-amd64-upx.xz 等（~24MB 未压前 → xz 后 ~15MB）
-#   full 版 —— 内嵌 Zig 工具链（可 /zig init 离线编译），文件名带 -full 后缀：mizar-linux-amd64-full.xz
-# 要 Win7 兼容版才勾 with_win7，同样出 base + full 两份（mizar-win7.exe-upx.xz / mizar-win7-full.exe.xz）。
+#   base 版 —— 不带 Zig、**UPX 压缩过**，文件名带 -upx 后缀：mizar-linux-amd64-upx 等（~28MB）
+#   full 版 —— 内嵌 Zig 工具链（可 /zig init 离线编译），文件名带 -full 后缀：mizar-linux-amd64-full
+# 要 Win7 兼容版才勾 with_win7，同样出 base + full 两份（mizar-win7.exe-upx / mizar-win7-full.exe）。
 #
 # 默认产物 4 个：
 #   linux-amd64 / linux-arm64 / windows-amd64.exe(官方 SDK, Win8.1+)
-#   / 以及它们各自的 .xz
 # Win7 SP1 兼容版（win7.exe，go-win7 补丁 SDK）**不随常规发版构建** —— 只有
 # workflow_dispatch 勾上 with_win7 才会编（build-win7.sh 还要现场 make.bash SDK，
 # 白花 3~5 分钟，而 99% 的发版用不上）。
 #
-# 为什么要压缩：产物含内嵌 Zig 工具链，未压缩 126/119/168 MB。本地上传到
-# uploads.github.com 的链路很不稳定（大文件常被 RST 或触发「60 秒无数据」超时），
-# xz -6 可压到 74/68/110 MB，配合 runner 的高速链路才能可靠完成。
-# 上传后会自动删除 release 上同名的未压缩资产，避免重复占位。
+# 为什么不再 xz：base 版 UPX 后已 ~28MB，xz 只能再压掉一点、却让用户多一步解压；
+# full 版本身未压缩（内嵌 Zig 归档已自身压缩），直接上传裸二进制即可。
+# 上传后会自动删除 release 上同名的 .xz 资产，避免新旧后缀重复占位。
 on:
   # 推版本 tag 就自动出包：发版 = `git push <remote> vX.Y.Z`，不用再手动点 Actions。
   push:
@@ -30,10 +29,6 @@ on:
         description: '目标 release tag（如 v0.7.0）；push tag 触发时用 tag 名本身'
         required: true
         default: 'v0.7.0'
-      keep_raw:
-        description: '额外保留未压缩产物（默认只留 .xz）'
-        type: boolean
-        default: false
       with_win7:
         description: '同时构建 Win7 SP1 兼容版（默认不发，明确要 Win7 才勾）'
         type: boolean
@@ -62,15 +57,12 @@ jobs:
 
       # 注意：`make release` 只编 linux-amd64 + windows-amd64（Makefile 里那条），
       # linux/arm64 是独立目标 `release-arm64`，必须显式跑，否则 Release 少一个架构。
-      #
-      # 同一组目标编两遍：先 base（ZIG=0，文件名保持 mizar-* 无后缀），
-      # 再 full（ZIG=1，同名覆盖后改名为 *-full）。release-tgz 在 runner 上
-      # 因 SFT_DIR 不存在自动跳过，不影响。
+      # release-tgz 在 runner 上因 SFT_DIR 不存在自动跳过，不影响。
       - name: 安装 upx
         run: sudo apt-get update -qq && sudo apt-get install -y -qq upx-ucl
 
       # 同一组目标编两遍：先 full（ZIG=1，UPX 自动为 0）改名 *-full，
-      # 再 base（ZIG=0，默认 UPX=1 → upx -9 压过）改名 *-upx。
+      # 再 base（ZIG=0，默认 UPX=1 → upx -1 压过）改名 *-upx。
       # 顺序不能反：ZIG=1 会覆盖同名产物。
       - name: 构建 full（带 Zig）+ base（UPX）两套产物
         run: |
@@ -108,23 +100,6 @@ jobs:
           ZIG=0 bash scripts/build-win7.sh
           mv dist/mizar-win7.exe dist/mizar-win7.exe-upx
 
-      - name: 压缩产物（xz -T0 -6，保留原文件供对比）
-        run: |
-          set -euo pipefail
-          for f in dist/mizar-linux-amd64-upx dist/mizar-linux-arm64-upx \
-                   dist/mizar-windows-amd64.exe-upx \
-                   dist/mizar-linux-amd64-full dist/mizar-linux-arm64-full \
-                   dist/mizar-windows-amd64.exe-full \
-                   dist/mizar-win7.exe-upx dist/mizar-win7-full.exe; do
-            [ -f "$f" ] || continue
-            xz -T0 -6 -k "$f"
-            before=$(stat -c %s "$f")
-            after=$(stat -c %s "$f.xz")
-            printf '%-28s %6s MB -> %6s MB (%.0f%%)\n' \
-              "$(basename "$f")" $((before/1048576)) $((after/1048576)) \
-              $(awk "BEGIN{print $after*100/$before}")
-          done
-
       - name: 产物清单
         run: ls -lh dist/
 
@@ -141,20 +116,23 @@ jobs:
             gh release create "$TAG" --title "$TAG" --generate-notes
           fi
 
-      - name: 上传压缩包到 release
+      - name: 上传产物到 release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ inputs.tag || github.ref_name }}
         run: |
           set -euo pipefail
-          for f in dist/*.xz; do
+          for f in dist/mizar-linux-amd64-upx dist/mizar-linux-arm64-upx \
+                   dist/mizar-windows-amd64.exe-upx \
+                   dist/mizar-linux-amd64-full dist/mizar-linux-arm64-full \
+                   dist/mizar-windows-amd64.exe-full \
+                   dist/mizar-win7.exe-upx dist/mizar-win7-full.exe; do
             [ -f "$f" ] || continue
             echo "uploading $f"
             gh release upload "$TAG" "$f" --clobber
           done
 
-      - name: 清理 release 上同名的未压缩资产
-        if: ${{ !inputs.keep_raw }}
+      - name: 清理 release 上旧的 .xz 同名资产
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ inputs.tag || github.ref_name }}
@@ -163,8 +141,8 @@ jobs:
                    mizar-windows-amd64.exe-upx mizar-win7.exe-upx \
                    mizar-linux-amd64-full mizar-linux-arm64-full \
                    mizar-windows-amd64.exe-full mizar-win7-full.exe; do
-            echo "removing raw asset: $n"
-            gh release delete-asset "$TAG" "$n" --yes || true
+            echo "removing stale asset: $n.xz"
+            gh release delete-asset "$TAG" "$n.xz" --yes || true
           done
 
       - name: 最终资产清单

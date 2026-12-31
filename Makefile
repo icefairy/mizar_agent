@@ -13,14 +13,13 @@
 #   make release-windows-win7    按需单独构建 Win7 兼容版 + 打 tgz
 #                                **只在用户明确要 Win7 版本时才跑**，常规发版不带它
 #   make release-windows-both    同时出两份 Windows（win10-native + win7-compat），同样只在明确要求时用
-#   make release-xz 默认两平台构建 + xz 压缩（发布上传用，体积减少 40%+）
 #   make upx       对 dist/ 现有产物补 UPX 压缩（常规发布已自动做 base 版，此目标用于补压/补装）
 #   make clean     清理 dist/
 #
 # 发布策略：默认只 strip（-s -w + -trimpath）；**base 版（ZIG=0，不带 Zig）默认 UPX 压缩**
 # （71MB → ~24MB，冷启动多 ~300ms 可接受），full 版（ZIG=1，带 Zig）默认不压（可 UPX=0/1 覆盖）。
-# 上传到 GitHub 的资产一律再走 xz 压缩（release-xz / CI），UPX 与 xz 叠加后
-# base 版 xz 后约 15MB 级，full 版约 70MB 级。
+# 发布资产**不再叠加 xz**（UPX 后 base 版已 ~28MB，xz 再压收益有限还多一步解压）：
+# base 版直接上传 UPX 后的裸二进制，full 版上传未压缩裸二进制（体积大，但仍走 GitHub Release）。
 #
 # 静态编译策略：项目无真实 import "C"，强制 CGO_ENABLED=0 产出纯静态二进制，
 # 不依赖宿主 GLIBC，可跨发行版部署（解决 CentOS 7 / glibc 2.17 报
@@ -55,7 +54,7 @@ upx_compress = @if [ "$(UPX)" = "1" ]; then if command -v upx >/dev/null 2>&1; t
 		echo "  UPX(-1): $(1)" && upx -1 -q $(1) || echo "  ⚠ UPX 压缩 $(1) 失败（保持未压状态继续）"; \
 	else echo "  ⚠ upx 未安装，跳过压缩 $(1)（apt install upx-ucl）"; fi; fi
 
-.PHONY: all build debug dynamic test build-zig release release-tgz release-amd64 release-arm64 release-windows release-windows-win7 release-windows-both release-xz release-xz-amd64 release-xz-arm64 release-xz-windows upx clean zig-fetch zig-embed zig-select zig-clean webui-css webui-css-watch icon
+.PHONY: all build debug dynamic test build-zig release release-tgz release-amd64 release-arm64 release-windows release-windows-win7 release-windows-both upx clean zig-fetch zig-embed zig-select zig-clean webui-css webui-css-watch icon
 
 all: build
 
@@ -219,40 +218,6 @@ upx: release
 
 clean:
 	rm -rf dist $(BINARY)
-
-# ---- release + xz 压缩（发布上传用）----
-# 为什么要压缩：内嵌 Zig 工具链后未压缩产物 126/119/168 MB，本地上传到
-# GitHub 的链路很容易被重置或触发「60 秒无数据」超时。xz -6 压到约 74/68/110 MB，
-# 传输量减少 40%+，成功率高得多。
-# 用法: make release-xz            （三平台）
-#       make release-xz-arm64     （只 arm64）
-release-xz: release
-	@for f in $(UPX_TARGETS); do \
-		[ -f "$$f" ] || continue; \
-		xz -T0 -6 -k -f "$$f" && \
-		printf "  %-28s %5s MB -> %5s MB\n" "$$(basename $$f)" \
-			$$(( $$(stat -c %s "$$f") / 1048576 )) \
-			$$(( $$(stat -c %s "$$f.xz") / 1048576 )); \
-	done
-	@echo "--- dist/ ---"
-	@ls -lh dist/*.xz | awk '{print $$5, $$9}'
-
-release-xz-arm64: release-arm64
-	@xz -T0 -6 -k -f dist/$(BINARY)-linux-arm64 && ls -lh dist/$(BINARY)-linux-arm64.xz | awk '{print $$5, $$9}'
-
-release-xz-amd64: release-amd64
-	@xz -T0 -6 -k -f dist/$(BINARY)-linux-amd64 && ls -lh dist/$(BINARY)-linux-amd64.xz | awk '{print $$5, $$9}'
-
-# 只压已存在的 Windows 产物；win7.exe 不在这里构建（要它就单独 make release-windows-win7）。
-release-xz-windows: release-windows
-	@for f in dist/$(BINARY)-windows-amd64.exe dist/$(BINARY)-win7.exe; do \
-		[ -f "$$f" ] || continue; \
-		xz -T0 -6 -k -f "$$f" && \
-		printf "  %-28s %5s MB -> %5s MB\n" "$$(basename $$f)" \
-			$$(( $$(stat -c %s "$$f") / 1048576 )) \
-			$$(( $$(stat -c %s "$$f.xz") / 1048576 )); \
-	done
-	@ls -lh dist/*.xz | awk '{print $$5, $$9}'
 
 # ---- Zig 工具链（内网现场编译用）----
 # 下载官方 Zig 归档到 ~/.cache/zig（优先复用本地缓存，不联网）。

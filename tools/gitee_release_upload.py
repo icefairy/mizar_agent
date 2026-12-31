@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""创建 Gitee Release 并上传本地构建的 xz 资产（Gitee CI/CD 收费，所以本地编译后上传）。
+"""创建 Gitee Release 并上传本地构建的 UPX 裸二进制资产（Gitee CI/CD 收费，所以本地编译后上传）。
 
 凭据：~/.mizar/gitee-token（Gitee 私人访问令牌，40 位；也可用环境变量 GITEE_TOKEN）。
 Gitee 是国内站，直连即可，不走代理。
@@ -27,13 +27,24 @@ OWNER = "icefairy"
 REPO = "mizar"
 API = f"https://gitee.com/api/v5/repos/{OWNER}/{REPO}"
 TOKEN_FILE = Path.home() / ".mizar" / "gitee-token"
-# Gitee 只传 base 版（UPX，3 平台，~21~24MB/个）。
+# Gitee 只传 base 版（UPX 后裸二进制，3 平台，~28MB/个；已成 xz 的老资产不再生成）。
+# 若 dist/ 里只有老 release 留下的 `<名>.xz`，会自动回退选它。
 # full 版（内嵌 Zig，66~107MB）超过 Gitee 发行版附件体积限制，不传 —— 要 full 去 GitHub 下。
 DEFAULT_ASSETS = [
-    "mizar-linux-amd64-upx.xz",
-    "mizar-linux-arm64-upx.xz",
-    "mizar-windows-amd64.exe-upx.xz",
+    "mizar-linux-amd64-upx",
+    "mizar-linux-arm64-upx",
+    "mizar-windows-amd64.exe-upx",
 ]
+
+
+def resolve_asset(name):
+    """在 dist/ 里找资产：优先裸名，找不到回退 `<名>.xz`；都没有返回裸名（便于报错提示）。"""
+    d = Path("dist")
+    if (d / name).is_file():
+        return str(d / name)
+    if (d / (name + ".xz")).is_file():
+        return str(d / (name + ".xz"))
+    return str(d / name)
 
 
 def load_token():
@@ -160,7 +171,7 @@ def main():
         notes = args.notes
         if args.notes_file:
             notes = Path(args.notes_file).read_text(encoding="utf-8")
-        assets = args.assets or [str(Path("dist") / a) for a in DEFAULT_ASSETS]
+        assets = args.assets or [resolve_asset(a) for a in DEFAULT_ASSETS]
         return cmd_create(s, args.tag, args.title, notes, assets)
     return cmd_upload(s, args.tag, args.assets)
 

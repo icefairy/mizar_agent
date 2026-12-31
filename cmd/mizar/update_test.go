@@ -11,7 +11,7 @@ import (
 	"github.com/ulikunitz/xz"
 )
 
-// TestUpdateAssetName 资产命名规则：base 版 -upx 后缀、full 版 -full 后缀，
+// TestUpdateAssetName 资产基名规则（不含 .xz）：base 版 -upx 后缀、full 版 -full 后缀，
 // 平台/架构/win7 构建标识都要正确映射。
 func TestUpdateAssetName(t *testing.T) {
 	cases := []struct {
@@ -19,19 +19,41 @@ func TestUpdateAssetName(t *testing.T) {
 		full              bool
 		want              string
 	}{
-		{"linux", "amd64", "", false, "mizar-linux-amd64-upx.xz"},
-		{"linux", "amd64", "", true, "mizar-linux-amd64-full.xz"},
-		{"linux", "arm64", "", false, "mizar-linux-arm64-upx.xz"},
-		{"linux", "arm64", "", true, "mizar-linux-arm64-full.xz"},
-		{"windows", "amd64", "win10-native", false, "mizar-windows-amd64.exe-upx.xz"},
-		{"windows", "amd64", "", true, "mizar-windows-amd64.exe-full.xz"},
-		{"windows", "amd64", "win7-compat", false, "mizar-win7.exe-upx.xz"},
-		{"windows", "amd64", "win7-compat", true, "mizar-win7.exe-full.xz"},
+		{"linux", "amd64", "", false, "mizar-linux-amd64-upx"},
+		{"linux", "amd64", "", true, "mizar-linux-amd64-full"},
+		{"linux", "arm64", "", false, "mizar-linux-arm64-upx"},
+		{"linux", "arm64", "", true, "mizar-linux-arm64-full"},
+		{"windows", "amd64", "win10-native", false, "mizar-windows-amd64.exe-upx"},
+		{"windows", "amd64", "", true, "mizar-windows-amd64.exe-full"},
+		{"windows", "amd64", "win7-compat", false, "mizar-win7.exe-upx"},
+		{"windows", "amd64", "win7-compat", true, "mizar-win7.exe-full"},
 	}
 	for _, c := range cases {
 		if got := updateAssetName(c.goos, c.goarch, c.tag, c.full); got != c.want {
 			t.Errorf("updateAssetName(%s,%s,%q,%v)=%q want %q", c.goos, c.goarch, c.tag, c.full, got, c.want)
 		}
+	}
+}
+
+// TestPickUpdateAsset 优先取裸二进制（新 release），缺失时回退老 release 的 .xz。
+func TestPickUpdateAsset(t *testing.T) {
+	newRel := []releaseAsset{
+		{Name: "mizar-linux-amd64-upx", URL: "https://x/raw"},
+		{Name: "mizar-linux-amd64-full", URL: "https://x/rawfull"},
+	}
+	n, u, comp, ok := pickUpdateAsset(newRel, "mizar-linux-amd64-upx")
+	if !ok || n != "mizar-linux-amd64-upx" || u != "https://x/raw" || comp {
+		t.Errorf("裸资产应命中且非压缩: %q %q %v %v", n, u, comp, ok)
+	}
+	oldRel := []releaseAsset{
+		{Name: "mizar-linux-amd64-upx.xz", URL: "https://x/xz"},
+	}
+	n, u, comp, ok = pickUpdateAsset(oldRel, "mizar-linux-amd64-upx")
+	if !ok || n != "mizar-linux-amd64-upx.xz" || u != "https://x/xz" || !comp {
+		t.Errorf("老 release 应回退 .xz 且标记压缩: %q %q %v %v", n, u, comp, ok)
+	}
+	if _, _, _, ok := pickUpdateAsset(oldRel, "mizar-linux-arm64-upx"); ok {
+		t.Error("两种名字都没有时应返回 false")
 	}
 }
 

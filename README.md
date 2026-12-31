@@ -13,7 +13,7 @@
 
 **开阳 (Mizar)** 是一个极简、零依赖、单文件、可自举的 AI Agent 框架。
 
-- **核心**：单个静态 Go 二进制（**默认内嵌 TinyCC 编译器**，仅 +0.8MB，开箱即可现场编译 C；可选内嵌 Zig 工具链，不嵌约 71MB、内嵌约 120~170MB，GitHub Release 提供 xz 预编译包；无运行时依赖，无需 npm / Python / Docker）
+- **核心**：单个静态 Go 二进制（**默认内嵌 TinyCC 编译器**，仅 +0.8MB，开箱即可现场编译 C；可选内嵌 Zig 工具链，不嵌约 71MB、内嵌约 120~170MB，GitHub Release 提供预编译包；无运行时依赖，无需 npm / Python / Docker）
 - **插件**：TypeScript / JavaScript 文件 —— 内嵌 esbuild 编译 TS，JS 免编译直跑 goja，支持热重载
 - **技能**：纯文本 SKILL.md 文件（兼容 Anthropic/Hermes 第三方技能生态）
 - **工具**：MCP 协议 —— 接入任意语言实现的 MCP 服务器
@@ -309,16 +309,18 @@ git push github main
 git tag -a vX.Y.Z -m "vX.Y.Z: <一句话>"
 git push github vX.Y.Z
 ```
-`.github/workflows/release-assets.yml` 监听 `v*` tag，编译打包并上传 GitHub Release（统一 `xz -T0 -6` 压缩后上传）。每次 release 同时出两种口径的资产：
+`.github/workflows/release-assets.yml` 监听 `v*` tag，编译打包并上传 GitHub Release（**不再叠加 xz**，直接上传裸二进制：base 版 UPX 后 ~28MB，xz 再压收益有限还多一道解压）。每次 release 同时出两种口径的资产：
 
-- **base 版**：不带 Zig（现场编译走内嵌 tcc）、**UPX 压缩过**，文件名带 `-upx` 后缀（如 `mizar-linux-amd64-upx.xz`，xz 后 ~15MB）
-- **full 版**：内嵌 Zig 工具链（可 `/zig init` 离线编译），文件名带 `-full` 后缀（如 `mizar-linux-amd64-full.xz`）
+- **base 版**：不带 Zig（现场编译走内嵌 tcc）、**UPX 压缩过**，文件名带 `-upx` 后缀（如 `mizar-linux-amd64-upx`，~28MB）
+- **full 版**：内嵌 Zig 工具链（可 `/zig init` 离线编译），文件名带 `-full` 后缀（如 `mizar-linux-amd64-full`）
+
+> 老 release 上的同名资产仍带 `.xz`；`/update` 先找裸名、找不到会自动回退 `.xz` 并解压（老版 mizar 的 `/update` 只认 `.xz`，升级到新版即可）。
 
 Win7 按需（`with_win7`）时同样两份。也可在 Actions 页面手动 `workflow_dispatch` 指定 tag 重跑。
 
 **Gitee 制品（本地编译上传，Gitee CI/CD 收费）**：发完 GitHub Release 后，在本机出资产并用
 `python3 tools/gitee_release_upload.py create vX.Y.Z --notes-file /tmp/notes.md` 上传到 Gitee Release
-（凭据 `~/.mizar/gitee-token`，Gitee 是国内站直连、不走代理）。**Gitee 只传 base 版（`-upx`，3 平台各 ~22MB）**——
+（凭据 `~/.mizar/gitee-token`，Gitee 是国内站直连、不走代理）。**Gitee 只传 base 版（`-upx` 裸二进制，3 平台各 ~28MB）**——
 full 版 66~107MB 超过 Gitee 附件体积限制，不传，要 full 去 GitHub 下。
 
 **自动更新**：`mizar` 启动时会异步查 GitHub + Gitee 的最新 Release，有新版会推一条轻提示；
@@ -359,7 +361,7 @@ make icon       # 重生成 Windows exe 图标 + DPI 清单（docs/logo.svg → 
 
 内网目标机不一定自带编译器。Mizar 可把官方 Zig 归档内嵌进二进制，`/zig init` 释放后即可现场编译 C/Zig（`zig cc` 也是 C 编译器），产物以独立进程运行——**不涉及 cgo，不破坏纯静态单文件部署模型**。
 
-- **默认不带 Zig、base 版默认 UPX**：`make build` / `make release` 默认 `ZIG=0`（不内嵌，产物小 50MB+）且 `UPX=1`（base 版 `upx -9` 压到 ~24MB）；要带 Zig 传 `ZIG=1`（此时 `UPX` 自动为 0，可显式 `UPX=1` 覆盖）。**GitHub / Gitee Release 同时带两种口径**：base（`-upx` 后缀）与 full（`-full` 后缀，内嵌 Zig），按需用哪份下哪份
+- **默认不带 Zig、base 版默认 UPX**：`make build` / `make release` 默认 `ZIG=0`（不内嵌，产物小 50MB+）且 `UPX=1`（base 版 `upx -1` 压到 ~28MB）；要带 Zig 传 `ZIG=1`（此时 `UPX` 自动为 0，可显式 `UPX=1` 覆盖）。**GitHub / Gitee Release 同时带两种口径**：base（`-upx` 后缀）与 full（`-full` 后缀，内嵌 Zig），按需用哪份下哪份
 - **一包一架构**：`ZIG=1` 时用 `scripts/zigdist-select.sh <平台>` 重排 `internal/zigboot/zigdist/`，每个二进制只带自己那份归档
 - **目标侧命令**：`/zig` 状态、`/zig init` 原子释放到 `~/.cache/mizar/zig/<平台>/`（`MIZAR_ZIG_CACHE` 可改，`-f` 强制）、`/zig path`、`/zig clean`、`/zig new-mcp ./myserver` 生成 MCP server 骨架
 - **发版侧命令**：`make zig-fetch` / `make zig-embed` / `make zig-clean`，或 `scripts/fetch-zig.sh --arch x86_64-linux|aarch64-linux|x86_64-windows`（32 路并发分片下载）

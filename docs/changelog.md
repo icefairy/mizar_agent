@@ -1,3 +1,22 @@
+## [未发布] — 2026-12-31 发布资产不再叠加 xz（UPX 后已够小）· `/update` 双后缀兼容
+
+### 🔧 改进
+
+- **发布资产去掉 xz 这一层**：base 版经 UPX 压缩后只有 ~28MB，xz 再压收益有限，
+  却让用户多一步解压、CI 多一轮耗时，还多几个重复占位资产。改动：
+  - `Makefile`：删掉 `release-xz` / `release-xz-amd64` / `release-xz-arm64` / `release-xz-windows` 目标与相关注释
+    （`make release` 仍默认 base 版 UPX，`UPX=0` 可关）。
+  - `.github/workflows/release-assets.yml`：不再 xz，直接上传裸二进制
+    （`mizar-linux-amd64-upx` / `-full` …）；上传后清理 release 上旧的同名 `.xz` 资产。
+    移除 `keep_raw` 输入（已无压缩/未压缩之分）。
+  - `tools/github_release_upload.py` / `tools/gitee_release_upload.py`：
+    默认资产名去掉 `.xz`，并 `resolve_asset` 优先裸名、缺失回退 `<名>.xz`（老 dist 仍可用）。
+  - `cmd/mizar/update.go`：`updateAssetName` 返回基名（无 `.xz`），新增 `pickUpdateAsset`
+    先找裸名、找不到回退 `.xz`（下载后解压）→ **同时兼容新老 release**；`cmd/mizar/update_test.go`
+    补 `TestPickUpdateAsset` 并更新命名用例。
+- 兼容性：老版本 mizar 的 `/update` 只认 `-upx.xz` 资产，新 release 上会报「没找到资产」，
+  手动下载或先升级一次即可。
+
 ## [v1.0.8] — 2026-12-31 a2a 安全加固（secret 签名 + auto 白名单）· `/a2a accept` 交给 AI 执行
 
 ### 🔒 安全

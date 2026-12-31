@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""创建 GitHub Release 并上传 dist/ 下的四个 xz 预编译资产。
+"""创建 GitHub Release 并上传 dist/ 下的预编译资产（裸二进制，UPX 压过的 base + 未压的 full）。
 凭据从 ~/.git-credentials 的 github.com 条目读取；代理从环境变量
 （MIZAR_PROXY/https_proxy/all_proxy）或私有文件 ~/.mizar/release-proxy 读取，
 仓库内不含任何代理账号密码。
@@ -28,13 +28,23 @@ CRED = Path.home() / ".git-credentials"
 PROXY_FILE = Path.home() / ".mizar" / "release-proxy"
 PROXY_ENVS = ("MIZAR_PROXY", "https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY")
 DEFAULT_ASSETS = [
-    "mizar-linux-amd64-upx.xz",
-    "mizar-linux-arm64-upx.xz",
-    "mizar-windows-amd64.exe-upx.xz",
-    "mizar-linux-amd64-full.xz",
-    "mizar-linux-arm64-full.xz",
-    "mizar-windows-amd64.exe-full.xz",
+    "mizar-linux-amd64-upx",
+    "mizar-linux-arm64-upx",
+    "mizar-windows-amd64.exe-upx",
+    "mizar-linux-amd64-full",
+    "mizar-linux-arm64-full",
+    "mizar-windows-amd64.exe-full",
 ]
+
+
+def resolve_asset(name):
+    """在 dist/ 里找资产：优先裸名（新 release 不再 xz），找不到回退 `<名>.xz` 老资产。"""
+    d = Path("dist")
+    if (d / name).is_file():
+        return str(d / name)
+    if (d / (name + ".xz")).is_file():
+        return str(d / (name + ".xz"))
+    return str(d / name)
 
 
 def load_proxy():
@@ -194,7 +204,7 @@ def main():
     notes = args.notes
     if args.notes_file:
         notes = Path(args.notes_file).read_text(encoding="utf-8")
-    assets = args.assets or [str(Path("dist") / a) for a in DEFAULT_ASSETS]
+    assets = args.assets or [resolve_asset(a) for a in DEFAULT_ASSETS]
     return create(s, args.tag, args.title, notes, assets, args.draft)
 
 
